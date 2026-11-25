@@ -7,6 +7,7 @@
 //! them it took 907 (measured 2026-11-18, Claude Code 2.1.316). `--bare` would be leaner
 //! but never reads the claude.ai login. Flags checked against `claude --help` and a real run.
 
+use byob_types::process::NoWindow as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -66,6 +67,7 @@ impl Provider for Claude {
 
     fn run(&self, req: &RunRequest<'_>, stop: &dyn Fn() -> bool, on_event: &mut dyn FnMut(AgentEvent)) {
         let mut cmd = Command::new(req.binary);
+        cmd.no_window();
         cmd.current_dir(req.cwd).env("PATH", proc::child_path(req.binary));
         cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
         cmd.args(["--tools", "", "--strict-mcp-config", "--safe-mode", "--setting-sources", "", "--no-session-persistence"]);

@@ -1,6 +1,7 @@
 //! Platforms without a sandbox yet (Windows, BSDs): refuse, unless the user opted into
 //! running unsandboxed.
 
+use byob_types::process::NoWindow as _;
 use std::ffi::{OsStr, OsString};
 use std::process::{Command, ExitCode};
 
@@ -23,6 +24,7 @@ pub fn run(policy: &Policy, program: &OsStr, args: &[OsString]) -> ExitCode {
         return fail(WHY);
     }
     let mut cmd = Command::new(program);
+    cmd.no_window();
     cmd.args(args);
     for name in &policy.remove_env {
         cmd.env_remove(name);

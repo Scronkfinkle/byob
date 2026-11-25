@@ -1,5 +1,8 @@
 //! byob desktop entry point.
 //!
+//! On Windows byob is a windowed program (no terminal opens with it); `byob-cli.exe`, next to
+//! it, runs it from a terminal with the terminal's input and output.
+//!
 //! ```text
 //! byob                         desktop window
 //! byob --serve [ADDR]          desktop window + browser access (default 127.0.0.1:7470)
@@ -74,6 +77,8 @@
 //! Chats live in `byob.db` (or, with `storage = "folder"`, in plain files); preferences in `settings.json` and the API key in `secrets.json`
 //! (all under `$BYOB_HOME` if set, else the platform config/data directories). Flags and
 //! `BYOB_API_KEY` override the files for this run; changing the endpoint in the UI saves it.
+// A console program on Windows opens a terminal window with it (tests keep theirs).
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 mod apphost;

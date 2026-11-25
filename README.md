@@ -76,7 +76,8 @@ browser UI and `byob-artifact-host`, which draws HTML apps inline; keep it next 
 `byob-slim-…` is byob alone. `cargo install` doesn't build the renderer; without it, HTML apps
 open in your browser with one click. On Linux byob needs no GUI toolkit (file dialogs go through
 the XDG desktop portal or zenity; without either, drop files onto the window), and the renderer
-draws with the system's OpenGL (Mesa).
+draws with the system's OpenGL (Mesa). On Windows, open `byob.exe`; from a terminal (`--help`,
+`--headless`, …) run `byob-cli.exe` instead, which is next to it and passes the terminal along.
 
 On macOS the builds aren't signed by an Apple developer yet. Fetched from a terminal, a release
 archive never meets Gatekeeper (use `x86_64` instead of `aarch64` on an Intel Mac):

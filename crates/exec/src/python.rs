@@ -4,6 +4,7 @@
 //! [`install_python_packages`](crate::InstallPythonPackages) with `uv`), then `python3` /
 //! `python` on `PATH`.
 
+use byob_types::process::NoWindow as _;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -79,6 +80,7 @@ pub fn system_python() -> Option<PathBuf> {
     }
     let launcher = which(OsStr::new("py"))?;
     let out = std::process::Command::new(launcher)
+        .no_window()
         .args(["-3", "-c", "import sys; print(sys.executable)"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

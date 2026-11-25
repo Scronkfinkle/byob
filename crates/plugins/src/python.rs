@@ -9,6 +9,7 @@
 //! they're a plain child process ([`run_script_unsandboxed`]). Either way: timeout,
 //! bounded output, process-group kill, and [`Access::Execute`] so the permission gate asks.
 
+use byob_types::process::NoWindow as _;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -79,6 +80,7 @@ impl ScriptOutcome {
 pub fn run_script_unsandboxed(run: &ScriptRun, cancelled: &dyn Fn() -> bool) -> Result<ScriptOutcome, String> {
     let Some((program, lead)) = run.program.split_first() else { return Err("no interpreter configured".into()) };
     let mut cmd = Command::new(program);
+    cmd.no_window();
     cmd.args(lead).arg(&run.script).args(&run.args).current_dir(&run.cwd).envs(&run.env);
     execute(cmd, run, cancelled)
 }

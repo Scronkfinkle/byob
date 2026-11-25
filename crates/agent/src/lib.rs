@@ -1279,7 +1279,7 @@ impl Engine {
             "windows" => ("explorer", vec![dir.into_os_string()]),
             _ => ("xdg-open", vec![dir.into_os_string()]),
         };
-        if let Err(e) = std::process::Command::new(program).args(args).spawn() {
+        if let Err(e) = byob_types::process::NoWindow::no_window(&mut std::process::Command::new(program)).args(args).spawn() {
             self.notice(client, format!("couldn't open the folder: {e}"));
         }
     }

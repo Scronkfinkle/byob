@@ -45,6 +45,7 @@ mod platform;
 #[path = "other.rs"]
 mod platform;
 
+use byob_types::process::NoWindow as _;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -93,6 +94,7 @@ impl Sandbox {
 
     fn probe_now(&self) -> Enforcement {
         let mut cmd = Command::new(&self.helper);
+        cmd.no_window();
         cmd.args([HELPER_ARG, PROBE_ARG]);
         let opts = RunOptions { timeout: Duration::from_secs(10), max_output: 16 * 1024, ..Default::default() };
         match run(cmd, &opts, &|| false) {
@@ -121,6 +123,7 @@ impl Sandbox {
         S: AsRef<OsStr>,
     {
         let mut cmd = Command::new(&self.helper);
+        cmd.no_window();
         cmd.args(self.argv(policy, program, args));
         cmd
     }

@@ -151,10 +151,12 @@ fn downloads_dir() -> Option<std::path::PathBuf> {
 #[cfg(not(target_arch = "wasm32"))]
 fn open_url(ctx: &egui::Context, tx: Sender<Outcome>, url: &str) {
     use std::process::Command;
+
+    use byob_types::process::NoWindow as _;
     let (ctx, url) = (ctx.clone(), url.to_owned());
     let _ = std::thread::Builder::new().name("byob-open".into()).spawn(move || {
         let (program, args) = open_command(std::env::consts::OS, &url);
-        let result = Command::new(program).args(&args).status();
+        let result = Command::new(program).no_window().args(&args).status();
         let outcome = match result {
             Ok(s) if s.success() => Ok(String::new()),
             Ok(_) | Err(_) => Err(format!("Couldn't open a browser; the app is at {url}")),

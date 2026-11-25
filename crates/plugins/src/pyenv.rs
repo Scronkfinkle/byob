@@ -14,6 +14,7 @@
 //! environment (`<venv>.lock`), and the other waits for it and uses what it built. A lock
 //! whose holder stopped refreshing it (a byob that died mid-build) is taken over.
 
+use byob_types::process::NoWindow as _;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -333,17 +334,21 @@ impl PyEnv {
         match &self.uv {
             Some(uv) => {
                 let mut c = Command::new(uv);
+                c.no_window();
                 c.arg("venv").arg("--quiet").arg("--python").arg(base).arg(&self.dir);
                 run(c, "uv venv", cancelled)?;
                 let mut c = Command::new(uv);
+                c.no_window();
                 c.args(["pip", "install", "--python"]).arg(python).args(self.offline.then_some("--offline")).args(&self.reqs);
                 run(c, "uv pip install", cancelled)?;
             }
             None => {
                 let mut c = Command::new(base);
+                c.no_window();
                 c.args(lead).args(["-m", "venv"]).arg(&self.dir);
                 run(c, "python -m venv", cancelled)?;
                 let mut c = Command::new(python);
+                c.no_window();
                 c.args(["-m", "pip", "install", "--disable-pip-version-check", "--no-input"]).args(self.offline.then_some("--no-index")).args(&self.reqs);
                 run(c, "pip install", cancelled)?;
             }

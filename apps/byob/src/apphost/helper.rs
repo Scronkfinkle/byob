@@ -6,6 +6,7 @@
 //! Liveness: the UI pings every [`PING_EVERY`]; the helper answers from the page's script
 //! thread, so a runaway script means no pongs and [`Helper::check`] reports it.
 
+use byob_types::process::NoWindow as _;
 use std::io::{self, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -69,6 +70,7 @@ impl Helper {
     /// app may use the internet (HTTPS).
     pub fn spawn(path: &Path, online: bool, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let mut cmd = Command::new(path);
+        cmd.no_window();
         if online {
             cmd.env(wire::NETWORK_ENV, "1");
         }

@@ -22,6 +22,7 @@ pub mod env;
 pub mod python;
 pub mod shell;
 
+use byob_types::process::NoWindow as _;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -241,6 +242,7 @@ impl Exec {
             }
             Mode::Unsandboxed => {
                 let mut c = Command::new(&job.program);
+                c.no_window();
                 c.args(&job.args);
                 c
             }

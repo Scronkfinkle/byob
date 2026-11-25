@@ -188,6 +188,11 @@ jobs:
           BYOB_ARTIFACT_HOST="$PWD/$exe" cargo test --release --locked -p byob --target ${{ matrix.target }} -- apphost::tests::clicking_a_canvas_does_not_highlight_it apphost::tests::the_bridge_carries_messages_both_ways --exact
       - name: Build (slim)
         run: cargo build --release --locked -p byob --no-default-features --target ${{ matrix.target }} --target-dir target/slim
+      # byob.exe is a windowed program (no terminal opens with it); byob-cli.exe runs it from a
+      # terminal with the terminal's input and output. Both archives get it.
+      - name: Build byob-cli (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked -p byob-cli --target ${{ matrix.target }}
       - name: Package
         id: package
         shell: bash
@@ -201,6 +206,7 @@ jobs:
             local name=$1 bin=$2 helper=${3:-} archive
             mkdir -p "$name"
             cp "$bin" "$name/"
+            if [[ "$RUNNER_OS" == Windows ]]; then cp "target/$TARGET/release/byob-cli.exe" "$name/"; fi
             cp LICENSE-MIT LICENSE-APACHE README.md "$name/"
             if [[ -n "$helper" ]]; then
               # byob finds it next to itself. It links Servo/SpiderMonkey (MPL-2.0): NOTICE says

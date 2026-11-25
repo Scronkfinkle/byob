@@ -50,6 +50,8 @@ const LAYERS: &[(&str, u8)] = &[
     ("byob-server", 5),
     ("byob-ui-egui", 5),
     ("byob", 6),
+    // byob from a terminal on Windows (byob.exe is windowed there): runs it with the console's I/O
+    ("byob-cli", 6),
     ("byob-web", 6),
     ("xtask", 9),
 ];

@@ -14,6 +14,7 @@
 //! process group of its own, killed with it. Faults reach the sink at most once a second
 //! (the rest are counted). Every thread runs under `catch_unwind`.
 
+use byob_types::process::NoWindow as _;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -593,6 +594,7 @@ type Spawned = (Child, ChildStdin, std::process::ChildStdout, std::process::Chil
 fn spawn(l: &Launch) -> Result<Spawned, String> {
     let Some((program, args)) = l.argv.split_first() else { return Err("no command to start".into()) };
     let mut cmd = Command::new(program);
+    cmd.no_window();
     cmd.args(args).current_dir(&l.cwd).envs(&l.env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // a group of its own, so what it starts is stopped with it
     #[cfg(unix)]

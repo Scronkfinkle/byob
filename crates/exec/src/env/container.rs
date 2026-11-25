@@ -21,6 +21,7 @@
 //! - byob's own sandbox (Landlock, Seatbelt) doesn't apply inside: the container is the
 //!   isolation. A container can only reach the workspace and byob's temp folder.
 
+use byob_types::process::NoWindow as _;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -98,6 +99,7 @@ impl Runtime {
     /// Run the CLI (outside byob's sandbox: it talks to the daemon, or is Podman itself).
     fn call<S: AsRef<std::ffi::OsStr>>(&self, args: &[S], timeout: Duration, cancelled: &dyn Fn() -> bool) -> Result<Outcome, String> {
         let mut cmd = Command::new(&self.program);
+        cmd.no_window();
         cmd.args(args);
         let opts = RunOptions { timeout, max_output: MAX_CLI_OUTPUT, ..Default::default() };
         byob_sandbox::run(cmd, &opts, cancelled).map_err(|e| format!("can't run {}: {e}", self.name()))

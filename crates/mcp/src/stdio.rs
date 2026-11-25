@@ -1,5 +1,6 @@
 //! stdio transport: a child process speaking newline-delimited JSON-RPC.
 
+use byob_types::process::NoWindow as _;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -103,6 +104,7 @@ pub(crate) struct StdioTransport {
 impl StdioTransport {
     pub fn spawn(cfg: &StdioConfig, router: Arc<Router>) -> Result<Self, McpError> {
         let mut cmd = Command::new(&cfg.command);
+        cmd.no_window();
         cmd.args(&cfg.args).envs(&cfg.env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(dir) = &cfg.cwd {
             cmd.current_dir(dir);

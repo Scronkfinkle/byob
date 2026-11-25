@@ -10,6 +10,7 @@
 //! A model must be passed: the config default may be one a ChatGPT account can't use
 //! (`gpt-5.6-sol` was refused with `model_not_found`).
 
+use byob_types::process::NoWindow as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -70,6 +71,7 @@ impl Provider for Codex {
 
     fn run(&self, req: &RunRequest<'_>, stop: &dyn Fn() -> bool, on_event: &mut dyn FnMut(AgentEvent)) {
         let mut cmd = Command::new(req.binary);
+        cmd.no_window();
         cmd.current_dir(req.cwd).env("PATH", proc::child_path(req.binary));
         cmd.args([
             "exec",

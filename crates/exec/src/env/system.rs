@@ -7,6 +7,7 @@
 //! It runs outside the sandbox: Homebrew writes its prefix (`/opt/homebrew`,
 //! `/home/linuxbrew/.linuxbrew`) and winget runs installers that may ask for elevation.
 
+use byob_types::process::NoWindow as _;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -112,6 +113,7 @@ impl SystemInstaller {
         let mut log = String::new();
         for args in self.commands(packages) {
             let mut cmd = Command::new(&self.program);
+            cmd.no_window();
             cmd.args(&args);
             if self.kind == Kind::Brew {
                 cmd.env("NONINTERACTIVE", "1").env("HOMEBREW_NO_ENV_HINTS", "1").env("HOMEBREW_NO_AUTO_UPDATE", "1");

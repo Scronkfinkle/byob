@@ -3,6 +3,7 @@
 //! timeout. Standard library only. The child's output is untrusted: lines and totals are
 //! capped and nothing here panics.
 
+use byob_types::process::NoWindow as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -168,6 +169,7 @@ fn wait(child: &mut Child, until: Instant) -> Option<i32> {
 /// start or took longer than `timeout`.
 pub fn output(binary: &Path, args: &[&str], timeout: Duration) -> Option<(i32, String)> {
     let mut cmd = Command::new(binary);
+    cmd.no_window();
     cmd.args(args).env("PATH", child_path(binary));
     let mut lines = String::new();
     let exit = run(cmd, "", timeout, &|| false, &mut |l| {

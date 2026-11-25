@@ -1,0 +1,20 @@
+[package]
+name = "byob-cli"
+description = "byob from a terminal on Windows: runs byob.exe (a windowed program) with this console's input and output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[[bin]]
+name = "byob-cli"
+path = "src/main.rs"
+
+[dependencies]
+ctrlc = "3"
+
+[lints]
+workspace = true
