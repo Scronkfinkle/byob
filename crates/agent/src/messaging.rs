@@ -220,14 +220,20 @@ fn command(text: &str) -> Option<(String, &str)> {
     (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| (name.to_ascii_lowercase(), rest.trim()))
 }
 
-/// 64 random bits (SipHash keyed from the OS's randomness, over a counter and the time).
+/// 64 random bits from the OS's secure random source (pairing codes and button tokens
+/// must not be guessable).
 fn random() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(N.fetch_add(1, Ordering::Relaxed));
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-    h.finish()
+    getrandom::u64().unwrap_or_else(|e| {
+        // Only if the OS can't give randomness at all: SipHash keyed by std from it, over a
+        // counter and the time (unpredictable in practice, but not promised to be).
+        log::warn!("the OS's random source failed ({e}); using a weaker one");
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        h.finish()
+    })
 }
 
 fn token() -> String {
@@ -1347,6 +1353,15 @@ pub const TEXT_ME: &str = "text_me";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn random_bits_are_all_used_and_do_not_repeat() {
+        let draws: Vec<u64> = (0..1000).map(|_| random()).collect();
+        let distinct: std::collections::HashSet<_> = draws.iter().collect();
+        assert_eq!(distinct.len(), draws.len());
+        assert_eq!(draws.iter().fold(0, |a, b| a | b), u64::MAX);
+        assert_eq!(draws.iter().fold(u64::MAX, |a, b| a & b), 0);
+    }
 
     #[test]
     fn commands_are_a_slash_and_a_word() {
