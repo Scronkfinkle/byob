@@ -54,7 +54,11 @@ impl Notifier {
     fn send(&mut self, note: Note) {
         let _ = &self.bus;
         let spawned = std::thread::Builder::new().name("byob-notify".into()).spawn(move || {
-            let shown = notify_rust::Notification::new().appname("byob").summary(&note.title).body(&note.body).show();
+            let mut n = notify_rust::Notification::new();
+            n.appname("byob").summary(&note.title).body(&note.body);
+            #[cfg(target_os = "windows")]
+            n.app_id(windows_app::id());
+            let shown = n.show();
             if let Err(e) = shown {
                 log::warn!("couldn't show a notification: {e}");
             }
@@ -68,6 +72,49 @@ impl Notifier {
     fn send(&mut self, note: Note) {
         let _ = &self.bus;
         log::info!("notification (no notifications here): {}: {}", note.title, note.body);
+    }
+}
+
+/// Windows shows a notification under the app its AppUserModelID names; without one of
+/// byob's own, notify-rust sends them as Windows PowerShell. An unpackaged program's ID is
+/// registered for the user under `HKCU\Software\Classes\AppUserModelId`, with the name shown.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod windows_app {
+    /// byob's AppUserModelID.
+    pub const ID: &str = "io.github.scronkfinkle.byob";
+
+    /// `reg.exe` arguments that register [`ID`] as byob for this user.
+    pub fn register_args() -> Vec<String> {
+        let key = format!(r"HKCU\Software\Classes\AppUserModelId\{ID}");
+        ["add", &key, "/v", "DisplayName", "/t", "REG_SZ", "/d", "byob", "/f"].map(str::to_owned).to_vec()
+    }
+
+    /// [`ID`], registered on first use (once per run; a failure is logged and the
+    /// notification still goes out).
+    #[cfg(target_os = "windows")]
+    pub fn id() -> &'static str {
+        static REGISTER: std::sync::Once = std::sync::Once::new();
+        REGISTER.call_once(|| {
+            use byob_types::process::NoWindow as _;
+            match std::process::Command::new("reg").args(register_args()).no_window().output() {
+                Ok(out) if out.status.success() => {}
+                Ok(out) => log::warn!("couldn't register byob for notifications: {}", String::from_utf8_lossy(&out.stderr).trim()),
+                Err(e) => log::warn!("couldn't register byob for notifications: {e}"),
+            }
+        });
+        ID
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// Regression: on Windows notifications came from "Windows PowerShell".
+        #[test]
+        fn byob_registers_its_own_name_for_notifications() {
+            assert_eq!(
+                super::register_args(),
+                ["add", r"HKCU\Software\Classes\AppUserModelId\io.github.scronkfinkle.byob", "/v", "DisplayName", "/t", "REG_SZ", "/d", "byob", "/f"]
+            );
+        }
     }
 }
 
