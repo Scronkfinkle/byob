@@ -384,6 +384,25 @@ fn always_on_a_runs_card_lets_the_routines_later_runs_go_on() {
     assert!(!w.home.path().join("routine-runs").join(format!("{}.json", r.id)).exists());
 }
 
+/// Regression: a deleted routine's run chats kept its name as their origin, so they stayed
+/// out of Recent and search with no routine page to reach them by ("Its past runs stay in
+/// your chats", Delete said). They become ordinary chats, and every client hears so.
+#[test]
+fn a_deleted_routines_runs_become_ordinary_chats() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    let r = w.save(Routine { when: vec![], ..daily("Notes", "08:00") });
+    w.model.calls("report", json!({"title": "A loom", "body": "At the Woolery."}));
+    w.model.says("Reported.");
+    w.tell(ClientMsg::RunRoutine { id: r.id.clone() });
+    let runs = w.finished(&r.id);
+    let chat = runs[0].chat.clone().unwrap();
+    assert_eq!(w.store().chat(&chat).unwrap().unwrap().origin.as_deref(), Some(r.id.as_str()));
+    w.tell(ClientMsg::DeleteRoutine { id: r.id.clone() });
+    w.wait(|m| matches!(m, ServerMsg::ChatUpdated(s) if s.id == chat && s.origin.is_none()).then_some(()));
+    assert_eq!(w.store().chat(&chat).unwrap().unwrap().origin, None);
+}
+
 /// Pause routines (the tray): nothing runs on schedule while paused, even across a restart;
 /// resumed, the slots that passed aren't made up, and the next one runs. Run now still works.
 #[test]

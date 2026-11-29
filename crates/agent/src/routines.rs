@@ -442,8 +442,38 @@ impl Engine {
         self.routines.list.remove(id).map_err(|e| format!("couldn't delete the routine: {e}"))?;
         self.routines.logs.remove(id);
         self.routines.queue.retain(|w| w.routine != id);
+        self.release_run_chats(id);
         self.routines_changed();
         Ok(format!("Deleted the routine {:?} (its run chats stay).", r.name))
+    }
+
+    /// A deleted routine's run chats become ordinary chats (in Recent and search): there's no
+    /// routine page to reach them by any more, and a routine made later with the same id
+    /// doesn't inherit them.
+    fn release_run_chats(&mut self, id: &str) {
+        const MAX_PAGES: usize = 50;
+        let mut runs = Vec::new();
+        let mut after = None;
+        for _ in 0..MAX_PAGES {
+            let page = match self.store.list_chats(byob_store::MAX_PAGE, after.as_ref()) {
+                Ok(page) => page,
+                Err(e) => {
+                    log::warn!("routine {id}: listing its run chats: {e}");
+                    break;
+                }
+            };
+            runs.extend(page.chats.iter().filter(|c| c.origin.as_deref() == Some(id)).map(|c| c.id.clone()));
+            match page.next {
+                Some(n) if !page.chats.is_empty() => after = Some(n),
+                _ => break,
+            }
+        }
+        for chat in runs {
+            match self.store.set_chat_origin(&chat, None) {
+                Ok(()) => self.chat_changed(&chat),
+                Err(e) => log::warn!("routine {id}: couldn't free its run chat {chat}: {e}"),
+            }
+        }
     }
 
     /// `ClientMsg::PauseRoutines`: saved; every client's state says so. Slots that pass
