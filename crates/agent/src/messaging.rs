@@ -870,7 +870,9 @@ impl Engine {
             match self.enqueue_from(chat, text) {
                 Ok(id) => {
                     self.messaging.queued.insert(id, from);
-                    self.deliver_to(key, peer, "byob is still working on that; your message goes in when it's done.".into(), Vec::new(), None, Link::note());
+                    // In the chat's thread, like every message about it (a reply to it goes on there).
+                    let link = Link::chat(chat, routine, Sent::Answer);
+                    self.deliver_to(key, peer, "byob is still working on that; your message goes in when it's done.".into(), Vec::new(), None, link);
                 }
                 Err(e) => self.deliver_to(key, peer, format!("Couldn't pass that on: {e}"), Vec::new(), None, Link::note()),
             }

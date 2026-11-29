@@ -340,6 +340,47 @@ fn new_starts_a_chat_from_the_phone_and_replies_go_on_with_it() {
     w.model.check();
 }
 
+/// A reply while its chat is still working waits its turn, and the note that says so is in
+/// the chat's thread like every message about it: a reply to the note goes on there too.
+#[test]
+fn the_note_that_a_reply_waits_is_in_its_chats_thread() {
+    let time = Time::new("2026-11-24 07:00");
+    let (mut w, phone) = world(&time);
+    w.pair(&phone);
+    let mut seen = phone.count();
+    w.model.says("Try the Ashford Kiwi.");
+    phone.text(ME, "/new Which spinning wheel for a beginner?", None);
+    let first = phone.next(&mut seen);
+    let chat = first["chat"].as_str().unwrap().to_owned();
+    w.settle();
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (go, go_rx) = std::sync::mpsc::channel::<()>();
+    w.model.answers(move |_| {
+        started_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        Answer::text("About $600.")
+    });
+    w.model.says("Yes, it folds.");
+    w.model.says("In wool.");
+    phone.text(ME, "How much?", Some(&format!("m{seen}")));
+    started.recv_timeout(PATIENCE).unwrap();
+    phone.text(ME, "Does it fold?", Some(&format!("m{seen}")));
+    let note = phone.next(&mut seen);
+    assert!(note["body"].as_str().unwrap().starts_with("byob is still working on that"), "{note}");
+    assert_eq!((note["chat"].as_str(), note["header"].is_string()), (Some(chat.as_str()), true), "in the chat's thread: {note}");
+    phone.text(ME, "And the yarn?", Some(&format!("m{seen}")));
+    let again = phone.next(&mut seen);
+    assert!(again["body"].as_str().unwrap().starts_with("byob is still working on that"), "a reply to the note waits too: {again}");
+    go.send(()).unwrap();
+    let mut answers = Vec::new();
+    for _ in 0..3 {
+        answers.push(phone.next(&mut seen)["body"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(answers, ["About $600.", "Yes, it folds.", "In wool."]);
+    w.settle();
+    w.model.check();
+}
+
 /// Unpaired while a chat it started is still working: the approval that chat then waits on,
 /// and its answer, don't go to the phone that isn't paired any more (a lost phone, or one
 /// replaced by pairing another).
