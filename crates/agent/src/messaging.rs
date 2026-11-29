@@ -90,6 +90,8 @@ struct Picks {
     channel: String,
     peer: String,
     chats: Vec<String>,
+    /// Which list this is, counting from the first (the oldest goes first).
+    n: u64,
 }
 
 /// Most chats `/chats` and `/find` offer.
@@ -191,6 +193,8 @@ pub(crate) struct Messaging {
     asked: BTreeMap<(String, String, String), u64>,
     /// Chats offered by `/chats` and `/find`, by their message's button token.
     picks: BTreeMap<String, Picks>,
+    /// Lists `/chats` and `/find` sent so far.
+    picks_made: u64,
     /// Peers who sent `/new` alone: their next message (not a reply) starts a chat.
     starting: std::collections::BTreeSet<(String, String)>,
     /// Queued messages (queue item ids) that came from a phone.
@@ -817,9 +821,11 @@ impl Engine {
         let t = token();
         let now = self.now_ms();
         let buttons = chats.iter().enumerate().map(|(i, c)| (format!("{t}:c{i}"), self.chat_label(c, now))).collect();
-        self.messaging.picks.insert(t, Picks { channel: key.to_owned(), peer: peer.to_owned(), chats: chats.into_iter().map(|c| c.id).collect() });
+        self.messaging.picks_made = self.messaging.picks_made.saturating_add(1);
+        let n = self.messaging.picks_made;
+        self.messaging.picks.insert(t, Picks { channel: key.to_owned(), peer: peer.to_owned(), chats: chats.into_iter().map(|c| c.id).collect(), n });
         while self.messaging.picks.len() > MAX_PICK_LISTS {
-            let Some(k) = self.messaging.picks.keys().next().cloned() else { break };
+            let Some(k) = self.messaging.picks.iter().min_by_key(|(_, p)| p.n).map(|(k, _)| k.clone()) else { break };
             self.messaging.picks.remove(&k);
         }
         let text = if words.is_empty() {

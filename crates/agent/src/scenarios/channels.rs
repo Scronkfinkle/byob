@@ -474,6 +474,41 @@ fn chats_and_find_pick_up_an_earlier_chat() {
     w.model.check();
 }
 
+/// byob remembers the latest 20 lists `/chats` sent; older ones go first, so a tap on any of
+/// the latest works (a random one went, the one just sent too).
+#[test]
+fn a_tap_on_any_of_the_latest_chat_lists_works() {
+    let time = Time::new("2026-11-24 07:00");
+    let (mut w, phone) = world(&time);
+    w.pair(&phone);
+    let mut seen = phone.count();
+    w.model.says("Try the Ashford Kiwi.");
+    phone.text(ME, "/new Which spinning wheel for a beginner?", None);
+    phone.next(&mut seen);
+    w.settle();
+    // Under the per-minute cap: a minute later every few messages.
+    let mut minute = 0;
+    let mut tick = |i: usize| {
+        if i % (MAX_INBOUND_PER_MINUTE - 1) == 0 {
+            minute += 1;
+            time.set(&format!("2026-11-24 07:{minute:02}"));
+        }
+    };
+    let mut lists = Vec::new();
+    for i in 0..25 {
+        tick(i);
+        phone.text(ME, "/chats", None);
+        lists.push(phone.next(&mut seen)["buttons"][0]["id"].as_str().unwrap().to_owned());
+    }
+    for (i, button) in lists.iter().rev().take(20).enumerate() {
+        tick(i);
+        phone.says(json!({"type": "inbound", "channel": "chat", "peer": ME, "button": button}));
+        let m = phone.next(&mut seen);
+        assert!(m["body"].as_str().unwrap().starts_with("Last: Try the Ashford Kiwi."), "list {} from the end: {m}", i + 1);
+    }
+    w.model.check();
+}
+
 /// A read-only routine's run wants to write a file: the phone gets Allow/Deny; Allow lets the
 /// run go on. A must-confirm call (making a routine) gets no buttons: open byob to confirm.
 #[test]
