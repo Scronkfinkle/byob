@@ -489,7 +489,7 @@ fn a_tap_on_any_of_the_latest_chat_lists_works() {
     // Under the per-minute cap: a minute later every few messages.
     let mut minute = 0;
     let mut tick = |i: usize| {
-        if i % (MAX_INBOUND_PER_MINUTE - 1) == 0 {
+        if i.is_multiple_of(MAX_INBOUND_PER_MINUTE - 1) {
             minute += 1;
             time.set(&format!("2026-11-24 07:{minute:02}"));
         }
