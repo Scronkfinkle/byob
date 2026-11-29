@@ -450,6 +450,29 @@ fn a_pruned_runs_empty_folder_goes_and_one_with_files_stays() {
     assert!(kept.join("found.md").exists(), "a folder with something in it stays");
 }
 
+/// A run chat the person pinned isn't deleted beyond the routine's keep, nor counted in it.
+#[test]
+fn a_pinned_run_chat_is_kept() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    let r = w.save(Routine { keep: 1, when: vec![], ..daily("Notes", "08:00") });
+    let mut chats = vec![];
+    for i in 0..3 {
+        w.model.says("Nothing new.");
+        w.tell(ClientMsg::RunRoutine { id: r.id.clone() });
+        let chat = w.finished(&r.id)[0].chat.clone().unwrap();
+        if i == 0 {
+            w.tell(ClientMsg::PinChat { id: chat.clone(), pinned: true });
+            w.wait(|m| matches!(m, ServerMsg::ChatUpdated(c) if c.id == chat && c.pinned_at.is_some()).then_some(()));
+        }
+        chats.push(chat);
+    }
+    let exists = |w: &World, c: &str| w.store().chat(c).unwrap().is_some();
+    assert!(exists(&w, &chats[0]), "pinned: kept");
+    assert!(!exists(&w, &chats[1]), "beyond keep");
+    assert!(exists(&w, &chats[2]), "the latest");
+}
+
 /// "Always, everywhere" in an ordinary chat doesn't widen a read-only routine: the call its
 /// routine doesn't allow still waits for a person (as it's refused in a read-only chat).
 #[test]

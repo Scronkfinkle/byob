@@ -802,7 +802,9 @@ impl Engine {
     fn prune_runs(&mut self, r: &Routine) {
         let keep = usize::try_from(r.keep).unwrap_or(usize::MAX);
         let Some(log) = self.routines.logs.get(&r.id) else { return };
-        let with_chats: Vec<String> = log.runs.iter().filter(|x| !x.status.active()).filter_map(|x| x.chat.clone()).collect();
+        // A pinned run chat is the person's to keep: neither deleted nor counted.
+        let pinned = |c: &str| self.store.chat(c).ok().flatten().is_some_and(|row| row.pinned_at.is_some());
+        let with_chats: Vec<String> = log.runs.iter().filter(|x| !x.status.active()).filter_map(|x| x.chat.clone()).filter(|c| !pinned(c)).collect();
         let excess = with_chats.len().saturating_sub(keep);
         if excess == 0 {
             return;
