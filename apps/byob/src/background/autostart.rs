@@ -25,7 +25,9 @@ fn program() -> Result<PathBuf, String> {
 /// next update and garbage collection, so it's the `byob` on `PATH` that a profile links into
 /// the store (e.g. `~/.nix-profile/bin/byob`, `/run/current-system/sw/bin/byob`), kept as
 /// that link rather than followed; `PATH` folders inside the store itself (`nix shell`) are
-/// skipped. Nothing like that: `exe`.
+/// skipped. Nothing like that: `exe`. A Nix package wraps byob (`wrapProgram`: the program is
+/// `bin/.byob-wrapped`, and `bin/byob` a script that sets its library path and runs it), and
+/// profiles don't link the hidden file, so it's the wrapper that's looked for and started.
 fn stable_program(exe: &Path, appimage: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>, store: &Path) -> PathBuf {
     if let Some(appimage) = appimage.filter(|p| !p.is_empty()) {
         return PathBuf::from(appimage);
@@ -34,13 +36,19 @@ fn stable_program(exe: &Path, appimage: Option<std::ffi::OsString>, path: Option
         return exe.to_owned();
     }
     let name = exe.file_name().unwrap_or_else(|| "byob".as_ref());
+    let wrapper = name.to_str().and_then(|n| n.strip_prefix('.')).and_then(|n| n.strip_suffix("-wrapped")).filter(|n| !n.is_empty());
+    let exe = match wrapper.map(|n| exe.with_file_name(n)) {
+        Some(w) if executable(&w) => w,
+        _ => exe.to_owned(),
+    };
+    let name = exe.file_name().unwrap_or(name);
     let linked = path.iter().flat_map(std::env::split_paths).map(|dir| dir.join(name)).find(|candidate| {
         candidate.is_absolute()
             && !candidate.starts_with(store)
             && executable(candidate)
             && std::fs::canonicalize(candidate).is_ok_and(|real| real.starts_with(store))
     });
-    linked.unwrap_or_else(|| exe.to_owned())
+    linked.unwrap_or(exe)
 }
 
 #[cfg(unix)]
@@ -347,6 +355,34 @@ mod tests {
         // Outside the store, and from an AppImage, nothing changes.
         assert_eq!(stable_program(&elsewhere, None, path(&[&profile]), &store), elsewhere);
         assert_eq!(stable_program(&exe, Some("/apps/byob.AppImage".into()), path(&[&profile]), &store), PathBuf::from("/apps/byob.AppImage"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wrapped_nix_install_starts_its_wrapper_not_the_hidden_program() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        let root = real.as_path();
+        let store = root.join("nix/store");
+        let bin = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // The flake's package: wrapProgram moved byob to .byob-wrapped; bin/byob is the script.
+        let exe = store.join("aaa-byob-0.3.12/bin/.byob-wrapped");
+        let wrapper = store.join("aaa-byob-0.3.12/bin/byob");
+        bin(&exe);
+        bin(&wrapper);
+        // A profile links the wrapper, not the hidden file.
+        let profile = root.join("home/.nix-profile/bin");
+        std::fs::create_dir_all(&profile).unwrap();
+        symlink(&wrapper, profile.join("byob")).unwrap();
+        let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
+        assert_eq!(stable_program(&exe, None, path(&[&profile]), &store), profile.join("byob"));
+        // In no profile (`nix run`): the wrapper still, which sets the library path.
+        assert_eq!(stable_program(&exe, None, None, &store), wrapper);
     }
 
     #[test]
