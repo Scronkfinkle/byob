@@ -243,6 +243,10 @@ impl Routines {
             return None;
         };
         let view = (!ed.is_new()).then(|| self.get(&ed.id).cloned()).flatten();
+        // On/off isn't the form's: its switch acts at once, so Save keeps what it says now.
+        if let Some(v) = &view {
+            ed.saved.enabled = v.routine.enabled;
+        }
         let mut action = None;
         let page_w = (ui.available_width() - 48.0).clamp(240.0, 1040.0);
         let wide = page_w >= 760.0;

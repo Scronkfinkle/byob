@@ -195,6 +195,26 @@ fn a_changed_routine_saves_or_discards() {
     assert_eq!(app.routines.editor.as_ref().map(|e| e.name.as_str()), Some("Loom bargains"));
 }
 
+/// Regression: turning a routine off with its switch while the form had unsaved changes,
+/// then saving them, turned it back on (the form sent the routine as it was opened).
+#[test]
+fn saving_changes_keeps_the_switch_as_it_is() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_routines(four(sidebar::now_ms()));
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(app.open_panel("routine:loom"));
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    if let Some(e) = &mut app.routines.editor {
+        e.name = "Loom bargains".into();
+    }
+    app.routines.set_enabled("loom", false);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Save");
+    let saved = crate::routines::page::sent_saves(&sent(&fake));
+    assert_eq!(saved.first().map(|r| (r.name.as_str(), r.enabled)), Some(("Loom bargains", false)));
+}
+
 /// Run chats stay out of Recent and search; viewing one says whose run it is, and Open
 /// routine goes to its page.
 #[test]
