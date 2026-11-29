@@ -283,6 +283,14 @@ fn the_sidebar_dot_shows_a_report_you_havent_seen() {
     // Remembered on the device.
     let saved: sidebar::SidebarPrefs = serde_json::from_str(&serde_json::to_string(&app.sidebar_prefs()).unwrap()).unwrap();
     assert!(saved.routines_seen.contains_key("loom"));
+    // Regression: a run that ended while its routine's page was open put the dot there.
+    assert!(app.open_panel("routine:loom"));
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    fake.inbox.lock().unwrap().push(ServerMsg::Routines { items: four(sidebar::now_ms() + 120_000) });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let others = ["inbox", "harvest"].iter().any(|id| app.routines.unseen(id));
+    assert!(others && !app.routines.unseen("loom"), "the routine in view is seen; the others aren't");
 }
 
 /// On a phone the page is one column: every routine still has its switch and ⋯ in view,

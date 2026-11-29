@@ -487,7 +487,12 @@ impl Routines {
                 self.mark_all_seen();
                 self.list_page(ui, t, ctx)
             }
-            View::Routine(_) | View::New => self.routine_page(ui, t, ctx, more),
+            View::Routine(id) => {
+                // A run that ends while its page is open is seen there.
+                self.mark_seen(&id);
+                self.routine_page(ui, t, ctx, more)
+            }
+            View::New => self.routine_page(ui, t, ctx, more),
         };
         self.delete_dialog(ui.ctx(), t);
         action
