@@ -468,6 +468,13 @@ fn model_roles(main: &InferenceConfig, settings: &Settings, secrets: &Secrets) -
         .collect()
 }
 
+/// Where a login launch (`--background`) starts: the home folder. The OS starts it anywhere
+/// (Windows' Run key in `C:\Windows\System32`, launchd in `/`), and new chats without a saved
+/// workspace work in the current directory.
+fn login_dir(args: &Args, home: Option<PathBuf>) -> Option<PathBuf> {
+    home.filter(|h| args.background && args.workspace.is_none() && h.is_dir())
+}
+
 /// `--workspace`, else the saved default, else the current directory.
 fn workspace(args: &Args, settings: &Settings) -> Result<Option<PathBuf>, String> {
     let (dir, from_flag) = match (&args.workspace, &settings.workspace) {
@@ -539,6 +546,11 @@ fn run() -> Result<(), String> {
     tokens::install();
     if std::env::var_os(byob_store::HOME_ENV).is_none() {
         byob_store::Paths::migrate_from_yah();
+    }
+    if let Some(home) = login_dir(&args, std::env::home_dir())
+        && let Err(e) = std::env::set_current_dir(&home)
+    {
+        log::warn!("couldn't start in {}: {e}", home.display());
     }
     let saved = load_saved();
     let storage = storage_settings(&args, &saved.settings);
@@ -956,6 +968,20 @@ mod tests {
         assert_eq!(roles["same"].api, Some(ApiKind::Anthropic));
         assert_eq!(roles["elsewhere"].api, None);
         assert_eq!(roles["own"].api, Some(ApiKind::Anthropic));
+    }
+
+    /// Regression: a login launch on Windows starts in `C:\Windows\System32` (launchd: `/`),
+    /// and new chats worked there.
+    #[test]
+    fn a_login_launch_starts_in_the_home_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let argv = |a: &[&str]| parse_args_from(a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().into_iter()).unwrap();
+        let h = || Some(home.path().to_path_buf());
+        assert_eq!(login_dir(&argv(&["--background"]), h()), h());
+        assert_eq!(login_dir(&argv(&[]), h()), None, "started by hand: where it was started");
+        assert_eq!(login_dir(&argv(&["--background", "--workspace", "."]), h()), None, "a workspace given stays as given");
+        assert_eq!(login_dir(&argv(&["--background"]), Some(home.path().join("gone"))), None);
+        assert_eq!(login_dir(&argv(&["--background"]), None), None);
     }
 
     #[test]
