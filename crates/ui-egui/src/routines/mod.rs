@@ -297,6 +297,12 @@ pub fn short(text: &str, max: usize) -> String {
     out
 }
 
+/// A report's Markdown body as a preview: its words on one line (no `**` or `#`), cut to
+/// `max` characters.
+pub fn preview(body: &str, max: usize) -> String {
+    short(&crate::markdown::plain_text(body), max)
+}
+
 // ---- time in words ---------------------------------------------------------------------
 
 /// This device's offset from UTC at `ms`, in seconds.
@@ -1053,6 +1059,14 @@ mod tests {
         assert_eq!(r.take(), vec![ClientMsg::ListRoutineRuns { id: "b".into() }]);
         r.apply(&ServerMsg::Routines { items: vec![view("a", None)] });
         assert_eq!(r.view, View::List);
+    }
+
+    /// Regression: a run's two lines of report in the runs list showed its Markdown marks
+    /// ("**Tonight:** partly cloudy").
+    #[test]
+    fn a_reports_preview_shows_words_not_marks() {
+        assert_eq!(preview("**Tonight (Sat 28 Nov):** partly cloudy,\n\n- low 2°C", 400), "Tonight (Sat 28 Nov): partly cloudy, low 2°C");
+        assert_eq!(preview("**abcdef**", 4), "abc…");
     }
 
     #[test]

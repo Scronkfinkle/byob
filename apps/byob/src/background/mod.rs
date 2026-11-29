@@ -112,8 +112,9 @@ pub fn note_for(kind: RoutineEventKind, name: &str, title: &str, body: &str) -> 
     match kind {
         RoutineEventKind::Waiting if title.is_empty() => (format!("{name} is waiting for you"), short(body, 200)),
         RoutineEventKind::Waiting | RoutineEventKind::Failed => (short(title, 120), short(body, 200)),
-        _ if title.starts_with(name) => (short(title, 120), short(body, 300)),
-        _ => (short(&format!("{name}: {title}"), 120), short(body, 300)),
+        // A report's body is Markdown; a notification shows text as is.
+        _ if title.starts_with(name) => (short(title, 120), short(&byob_ui_egui::markdown::plain_text(body), 300)),
+        _ => (short(&format!("{name}: {title}"), 120), short(&byob_ui_egui::markdown::plain_text(body), 300)),
     }
 }
 
@@ -650,6 +651,11 @@ mod tests {
         assert_eq!(
             n(RoutineEventKind::Reported, "Schacht Wolf Pup 8S, 20% off", "$1,040 at The Woolery"),
             ("Loom deals: Schacht Wolf Pup 8S, 20% off".into(), "$1,040 at The Woolery".into())
+        );
+        assert_eq!(
+            n(RoutineEventKind::Reported, "Paris: clear", "**Tonight:** partly cloudy,\n- low 2°C").1,
+            "Tonight: partly cloudy, low 2°C",
+            "a report's Markdown as its words"
         );
         assert_eq!(n(RoutineEventKind::Reported, "Loom deals: nothing new", "").0, "Loom deals: nothing new", "not named twice");
         assert_eq!(n(RoutineEventKind::Waiting, "Loom deals is waiting for you", "It wants to: send an email").0, "Loom deals is waiting for you");

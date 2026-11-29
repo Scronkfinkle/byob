@@ -184,6 +184,26 @@ pub fn parse(src: &str) -> Vec<Block> {
     out
 }
 
+/// Markdown as the plain words a reader sees (no `**`, `#`, `[…](…)`): for one-line
+/// previews and notifications, which show text as is. Blocks and line breaks become spaces.
+pub fn plain_text(src: &str) -> String {
+    let mut out = String::new();
+    let space = |out: &mut String| {
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    };
+    for ev in Parser::new_ext(src, options()) {
+        match ev {
+            Event::Text(s) | Event::Code(s) | Event::InlineMath(s) | Event::DisplayMath(s) => out.push_str(&s),
+            Event::SoftBreak | Event::HardBreak | Event::Rule | Event::Start(Tag::Item) => space(&mut out),
+            Event::End(tag) if !is_inline_end(tag) => space(&mut out),
+            _ => {}
+        }
+    }
+    out.trim_end().to_owned()
+}
+
 type Events<'a> = std::iter::Peekable<Parser<'a>>;
 
 fn is_inline_tag(tag: &Tag<'_>) -> bool {
@@ -903,6 +923,17 @@ mod tests {
 
     fn para(text: &str) -> Block {
         Block::Paragraph(Inline::plain(text))
+    }
+
+    /// A routine's report as a preview line or a notification shows its words, not its marks.
+    #[test]
+    fn plain_text_drops_the_marks() {
+        assert_eq!(
+            plain_text("**Tonight (Sat 28 Nov):** partly cloudy,\nlow about 2°C.\n\n- Rain *likely* tomorrow\n- See [the forecast](https://example.com) `now`"),
+            "Tonight (Sat 28 Nov): partly cloudy, low about 2°C. Rain likely tomorrow See the forecast now"
+        );
+        assert_eq!(plain_text("## Heading\nText"), "Heading Text");
+        assert_eq!(plain_text(""), "");
     }
 
     #[test]

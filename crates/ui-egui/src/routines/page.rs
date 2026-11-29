@@ -488,7 +488,7 @@ fn run_item(ui: &mut Ui, t: &Tokens, run: &RunRecord, now: i64, (w, i): (f32, us
         (None, RunStatus::Failed) => (format!("{lead} {rest}"), false),
         _ => (rest, false),
     };
-    let body = run.report.as_ref().map(|r| short(&r.body, 400)).filter(|b| !b.is_empty());
+    let body = run.report.as_ref().map(|r| super::preview(&r.body, 400)).filter(|b| !b.is_empty());
     let mut meta = when_ms(run.started, now);
     if made_up(run) {
         meta.push_str(" · made up after byob was closed or asleep");
