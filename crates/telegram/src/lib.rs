@@ -6,7 +6,8 @@
 //! The engine owns pairing, the allowlist and routing (see the channel messages in
 //! `docs/plugins-backend.md`); this backend only moves messages:
 //!
-//! - **In**: text from private chats (never groups, never bots) becomes `inbound`; a button
+//! - **In**: text from private chats (never groups, never bots) becomes `inbound` (the paired
+//!   person's photo, voice message or sticker too, without text); a button
 //!   press (`callback_query`) becomes `inbound` with `button`; `/start CODE` (the pairing deep
 //!   link) or a message that is just a pairing code becomes `pair_claim`. The engine checks
 //!   every code and every sender. Once it has said who is paired (`channel_peers`), messages
@@ -435,8 +436,14 @@ impl Poller {
             return;
         }
         let Some((peer, name)) = Self::sender(m.get("from")) else { return };
-        let Some(text) = m.get("text").or_else(|| m.get("caption")).and_then(Value::as_str).map(|t| chars(t, MAX_TEXT)) else { return };
         let known = self.shared.known(&peer);
+        let text = match m.get("text").or_else(|| m.get("caption")).and_then(Value::as_str) {
+            Some(t) => chars(t, MAX_TEXT),
+            // A photo, voice message or sticker from the paired person: passed on without
+            // text, so byob can say it reads only text (rather than nothing happening).
+            None if known == Some(true) => String::new(),
+            None => return,
+        };
         let trimmed = text.trim();
         let start = trimmed.strip_prefix("/start").filter(|rest| rest.is_empty() || rest.starts_with(' ')).map(str::trim);
         let code = match start {

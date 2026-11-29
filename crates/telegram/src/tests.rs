@@ -162,6 +162,23 @@ fn pairing_codes_go_to_byob_and_unknown_senders_are_dropped_once_peers_are_known
     assert!(h.of("log").iter().any(|l| l["text"].as_str().unwrap().contains("aren't paired")));
 }
 
+/// A photo, voice message or sticker from the paired person is passed on without text (byob
+/// answers that it reads only text); a stranger's is dropped.
+#[test]
+fn the_paired_persons_messages_without_text_are_passed_on_empty() {
+    let mut h = start();
+    h.peers(&["777"]);
+    let voice = |update: i64, from: i64| {
+        json!({"update_id": update, "message": {"message_id": update, "from": {"id": from, "is_bot": false, "first_name": "Ada"},
+            "chat": {"id": from, "type": "private"}, "voice": {"file_id": "v", "duration": 3}, "reply_to_message": {"message_id": 55}}})
+    };
+    h.server.push(Next::Updates(vec![voice(1, 777), voice(2, 666)]));
+    h.drain();
+    let inbound = h.of("inbound");
+    assert_eq!(inbound.len(), 1, "{inbound:#?}");
+    assert_eq!((inbound[0]["peer"].as_str(), inbound[0]["text"].as_str(), inbound[0]["reply_to"].as_str()), (Some("777"), Some(""), Some("55")));
+}
+
 #[test]
 fn button_presses_are_passed_on_and_answered() {
     let mut h = start();
