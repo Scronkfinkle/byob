@@ -173,9 +173,9 @@ cheap. `cargo xtask layers` fails if one of our crates depends directly on `toki
 ## Layers
 
 ```
-L6  apps/byob (desktop, --serve, --headless) · apps/byob-web (wasm)
+L6  apps/byob (desktop, --serve, --headless) · apps/byob-web (wasm) · apps/byob-cli (byob from a Windows terminal)
 L5  server (HTTP + WebSocket) · ui-egui (wasm-safe)
-L4  agent: engine, turns, tool loop, permissions, approvals · sheets (native spreadsheets backend) · web-tools (web_search/web_fetch backend) · mail (IMAP/SMTP backend) · help (byob_help over the user docs)
+L4  agent: engine, turns, tool loop, permissions, approvals · sheets (native spreadsheets backend) · web-tools (web_search/web_fetch backend) · memory (memory.md backend) · calendar (CalDAV backend) · mail (IMAP/SMTP backend) · telegram, ntfy (channel backends) · help (byob_help over the user docs)
 L3  plugins: manifests, skills, connectors → adapted into Tools · exec (run_command, run_python, install_packages, workspace environments)
 L2  tools (Tool trait, Registry, built-in tools) · mcp (blocking MCP client) · sandbox
 L1  protocol (wasm-safe) · llm (OpenAI-compatible and Anthropic Messages client) · store (SQLite or folder) · artifact-wire (helper protocol) · when (times, zones, RRULEs, schedules)
