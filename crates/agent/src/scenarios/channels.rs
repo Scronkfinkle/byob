@@ -340,6 +340,49 @@ fn new_starts_a_chat_from_the_phone_and_replies_go_on_with_it() {
     w.model.check();
 }
 
+/// Unpaired while a chat it started is still working: the approval that chat then waits on,
+/// and its answer, don't go to the phone that isn't paired any more (a lost phone, or one
+/// replaced by pairing another).
+#[test]
+fn an_unpaired_phone_gets_nothing_more_from_chats_it_started() {
+    let time = Time::new("2026-11-24 07:00");
+    let (mut w, phone) = world(&time);
+    w.pair(&phone);
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (go, go_rx) = std::sync::mpsc::channel::<()>();
+    w.model.answers(move |_| {
+        started_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        Answer::call("create_routine", json!({"name": "Plans", "instructions": "Check the plans."}))
+    });
+    w.model.says("Made it.");
+    phone.text(ME, "/new Check the plans every day", None);
+    started.recv_timeout(PATIENCE).unwrap();
+    w.tell(ClientMsg::UnpairPhone);
+    w.phone_where(|s| s.phone.is_none());
+    let before = phone.count();
+    go.send(()).unwrap();
+    let chat = w.store().list_chats(10, None).unwrap().chats.first().unwrap().id.clone();
+    let deadline = Instant::now() + PATIENCE;
+    let card = loop {
+        w.open_chat(&chat);
+        if let Some(id) = w.seen.entries.iter().flat_map(|e| &e.steps).find(|s| s.status == StepStatus::Waiting).map(|s| s.id) {
+            break id;
+        }
+        assert!(Instant::now() < deadline, "the chat never waited on its approval");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    w.tell(ClientMsg::Approve { step: card, answer: byob_protocol::ApprovalAnswer::Allow });
+    while w.model.unused() > 0 {
+        assert!(Instant::now() < deadline, "the chat never went on");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    w.settle();
+    let after: Vec<Value> = phone.sent.lock().unwrap()[before..].to_vec();
+    assert!(after.is_empty(), "sent to a phone that isn't paired: {after:?}");
+    w.model.check();
+}
+
 /// `/chats` lists the latest chats as buttons and `/find` the ones that match; a tap posts
 /// the chat's last answer in its thread, and a reply to that goes on in the chat.
 #[test]

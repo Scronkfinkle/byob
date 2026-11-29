@@ -1100,6 +1100,8 @@ impl Engine {
     pub(crate) fn phone_waiting(&mut self, entry: u64, step: &Step) {
         let Some(run) = self.turns.get(&entry) else { return };
         let (routine, from, chat) = (run.routine.clone(), run.phone.clone(), run.chat.clone());
+        // A phone unpaired (or replaced) since it started the turn gets nothing more.
+        let from = from.filter(|f| self.messaging.file.paired(&f.channel, &f.peer));
         let texts = routine.as_deref().is_some_and(|r| self.texts_me(r));
         let target = match (&from, texts, self.messaging.file.phone.clone()) {
             (Some(f), _, _) => FromPhone { channel: f.channel.clone(), peer: f.peer.clone() },
@@ -1162,6 +1164,9 @@ impl Engine {
         error: Option<&str>,
         stopped: bool,
     ) {
+        if !self.messaging.file.paired(&from.channel, &from.peer) {
+            return log::info!("channel {}: a turn from a phone that isn't paired any more ended; its answer stays in byob", from.channel);
+        }
         let text = if stopped {
             "Stopped.".to_owned()
         } else if let Some(e) = error {
