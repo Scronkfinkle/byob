@@ -107,7 +107,8 @@ impl Routines {
     }
 
     /// After a new list: a routine just made opens; the one in view follows its saved form
-    /// (unless you're changing it) and its runs are asked for again when a run changed.
+    /// (unless you're changing it, or the engine took your Save) and its runs are asked for
+    /// again when a run changed.
     fn listed(&mut self) {
         if let Some(before) = &self.creating
             && let Some(new) = self.items.iter().find(|v| !before.contains(&v.routine.id))
@@ -126,7 +127,7 @@ impl Routines {
         };
         let id = id.clone();
         if let Some(e) = &mut self.editor
-            && !e.changed()
+            && (!e.changed() || (e.sent && v.routine != *e.saved()))
         {
             *e = page::Editor::of(&v.routine);
         }

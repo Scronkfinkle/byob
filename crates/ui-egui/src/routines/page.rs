@@ -90,6 +90,8 @@ pub struct Editor {
     pub missed: Missed,
     /// Why Save didn't go (a field is missing).
     problem: Option<String>,
+    /// Save was pressed: the engine's next different copy of the routine is the saved one.
+    pub(super) sent: bool,
 }
 
 impl Editor {
@@ -109,6 +111,7 @@ impl Editor {
             model: r.model.clone(),
             missed: r.missed,
             problem: None,
+            sent: false,
         }
     }
 
@@ -122,6 +125,11 @@ impl Editor {
             e.when = s.when.clone();
         }
         e
+    }
+
+    /// The routine as saved when the form was filled.
+    pub(super) fn saved(&self) -> &Routine {
+        &self.saved
     }
 
     pub fn is_new(&self) -> bool {
@@ -414,6 +422,7 @@ impl Routines {
                 match ed.routine() {
                     Ok(r) => {
                         ed.problem = None;
+                        ed.sent = !new;
                         self.save(r);
                     }
                     Err(e) => ed.problem = Some(e),

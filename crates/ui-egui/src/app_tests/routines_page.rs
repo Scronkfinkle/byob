@@ -179,6 +179,20 @@ fn a_changed_routine_saves_or_discards() {
     let saved = crate::routines::page::sent_saves(&sent(&fake));
     assert_eq!(saved.first().map(|r| (r.id.as_str(), r.name.as_str())), Some(("loom", "Loom bargains")));
     assert_eq!(saved.first().map(|r| r.when.clone()), Some(sched("FREQ=DAILY")), "an untouched schedule is kept word for word");
+    // Regression: once the engine had it, Save and Discard stayed (the form still compared
+    // itself with the routine as it was before), and the schedule's "Next" never came back.
+    // A list that comes before the engine took the save leaves the form as it is.
+    let mut items = four(sidebar::now_ms());
+    fake.inbox.lock().unwrap().push(ServerMsg::Routines { items: items.clone() });
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(plugins::tests::has(&page, "Discard"), "not saved yet");
+    assert_eq!(app.routines.editor.as_ref().map(|e| e.name.as_str()), Some("Loom bargains"));
+    items[0].routine = saved[0].clone();
+    fake.inbox.lock().unwrap().push(ServerMsg::Routines { items });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(!plugins::tests::has(&page, "Discard") && !plugins::tests::has(&page, "Save"), "saved: nothing to save");
+    assert_eq!(app.routines.editor.as_ref().map(|e| e.name.as_str()), Some("Loom bargains"));
 }
 
 /// Run chats stay out of Recent and search; viewing one says whose run it is, and Open
