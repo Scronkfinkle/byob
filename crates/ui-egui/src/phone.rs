@@ -149,8 +149,9 @@ impl Phone {
         };
         ui.label(RichText::new(format!("{}: {what}.", c.title)).color(t.text_dim));
 
-        // Paired: who, status, test, unpair.
-        if let Some(p) = &state.phone {
+        // Paired: who, status, test, unpair (and the setting, to change it: a refused bot
+        // token says to check it).
+        if let Some(p) = state.phone.as_ref().filter(|_| !self.changing) {
             let who = if !c.two_way {
                 format!("Texts go to {}", p.title)
             } else if p.name.is_empty() {
@@ -177,6 +178,7 @@ impl Phone {
                 )
                 .wrap(),
             );
+            self.change_link(ui, &c);
             return out;
         }
 
@@ -255,11 +257,16 @@ impl Phone {
                 }
             }
         }
+        self.change_link(ui, &c);
+        out
+    }
+
+    /// "Change the bot token": the field again.
+    fn change_link(&mut self, ui: &mut Ui, c: &ChannelOption) {
         let change = format!("Change the {}", c.setting_label.as_deref().unwrap_or("setting").to_lowercase());
         if c.setting.is_some() && ui.link(RichText::new(change).small()).clicked() {
             self.changing = true;
         }
-        out
     }
 }
 
@@ -322,5 +329,36 @@ mod tests {
             pairing: Some(Pairing::default()),
         }));
         assert!(p.ready());
+    }
+
+    /// Regression: paired, with the bot token refused ("check it…"), there was no way to
+    /// change the token short of unpairing. The link is there, and opens the field.
+    #[test]
+    fn a_paired_phone_can_change_its_token() {
+        let mut p = Phone::default();
+        let mut refused = telegram(true);
+        refused.ok = false;
+        refused.status = Some("Telegram refused the bot token".into());
+        p.apply(&ServerMsg::Phone(PhoneState {
+            channels: vec![refused],
+            phone: Some(PhoneView { channel: "telegram:telegram".into(), title: "Telegram".into(), name: "@jesse".into(), paired_at: 1 }),
+            pairing: None,
+        }));
+        let ctx = egui::Context::default();
+        let drawn = |p: &mut Phone| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                p.ui(ui, &Tokens::dark());
+            });
+            out.textures_delta.clear();
+            crate::plugins::tests::texts_of(&out).into_iter().map(|(s, _)| s).collect::<Vec<_>>()
+        };
+        let texts = drawn(&mut p);
+        assert!(texts.iter().any(|s| s == "Change the bot token") && texts.iter().any(|s| s == "Unpair"), "{texts:?}");
+        p.changing = true;
+        let texts = drawn(&mut p);
+        assert!(texts.iter().any(|s| s.starts_with("Paste the bot token")) && texts.iter().any(|s| s == "Cancel"), "{texts:?}");
+        p.token = "123:new".into();
+        assert!(matches!(p.save_token().as_slice(), [ClientMsg::SetPluginSetting { .. }, _]));
+        assert!(!p.changing, "saved: back to the paired phone");
     }
 }
