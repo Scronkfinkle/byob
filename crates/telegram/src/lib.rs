@@ -42,7 +42,7 @@ pub const ID: &str = "telegram";
 pub const CHANNEL: &str = "telegram";
 /// The environment variable that points it at another Bot API server (a fake, in tests).
 pub const API_ENV: &str = "BYOB_TELEGRAM_API";
-/// Telegram's own limit on a message's text (characters).
+/// Telegram's own limit on a message's text (UTF-16 units, as it counts: an emoji is two).
 pub const MAX_TEXT: usize = 4096;
 /// Messages passed on per sender per minute; more are dropped.
 pub const MAX_PER_MINUTE: usize = 20;
@@ -148,6 +148,19 @@ fn chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// The start of `s` that is at most `max` UTF-16 units (how Telegram counts a text's
+/// length: an emoji is two), never half a character.
+fn utf16_units(s: &str, max: usize) -> &str {
+    let mut units = 0usize;
+    for (i, c) in s.char_indices() {
+        units = units.saturating_add(c.len_utf16());
+        if units > max {
+            return s.get(..i).unwrap_or(s);
+        }
+    }
+    s
+}
+
 /// A pairing code as the user may have typed it (spaces, dashes, lower case), if it is one:
 /// 8 characters of A–Z and 2–9.
 pub fn as_code(text: &str) -> Option<String> {
@@ -186,7 +199,7 @@ impl Telegram {
         let api = self.api()?;
         let to = text_of(params.get("to")).filter(|t| chat_id_ok(t)).ok_or("deliver needs `to`, a Telegram chat id")?;
         let text = params.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).ok_or("deliver needs `text`")?;
-        let mut body = json!({"chat_id": to, "text": chars(text, MAX_TEXT)});
+        let mut body = json!({"chat_id": to, "text": utf16_units(text, MAX_TEXT)});
         let buttons = params.get("buttons").and_then(Value::as_array).cloned().unwrap_or_default();
         if !buttons.is_empty() {
             let mut row = Vec::new();

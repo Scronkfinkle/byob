@@ -215,6 +215,23 @@ fn deliver_sends_plain_text_with_buttons_and_says_which_message() {
     assert!(h.tg.request("deliver", &json!({"to": "../etc", "text": "x"}), &out).is_err());
 }
 
+/// Telegram counts a text's length in UTF-16 units, so an emoji is two: a long text with
+/// emoji in it (every message about a chat starts with 🔁 or 💬) is cut to fit, not refused.
+#[test]
+fn a_long_text_with_emoji_is_cut_to_what_telegram_takes() {
+    let mut h = start();
+    let out = h.out.clone();
+    let text = format!("🔁 Loom deals\n\n{}", "y".repeat(MAX_TEXT));
+    h.tg.request("deliver", &json!({"to": "777", "text": text}), &out).unwrap();
+    let sent = h.server.calls("sendMessage")[0]["text"].as_str().unwrap().to_owned();
+    assert!(sent.starts_with("🔁 Loom deals\n\nyyy"), "{sent}");
+    assert_eq!(sent.encode_utf16().count(), MAX_TEXT);
+    let emoji = "💬".repeat(MAX_TEXT);
+    h.tg.request("deliver", &json!({"to": "777", "text": emoji}), &out).unwrap();
+    let sent = h.server.calls("sendMessage")[1]["text"].as_str().unwrap().to_owned();
+    assert_eq!((sent.encode_utf16().count(), sent.chars().count()), (MAX_TEXT, MAX_TEXT / 2), "never half an emoji");
+}
+
 #[test]
 fn a_rate_limited_send_waits_and_tries_again() {
     let mut h = start();
