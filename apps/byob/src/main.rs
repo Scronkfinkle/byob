@@ -660,6 +660,11 @@ fn claim_instance(paths: Option<&Paths>, args: &Args, bus: &background::Bus) -> 
         Ok(Claim::Taken(running)) if args.headless => {
             Err(format!("byob is already running on {} (pid {}); quit it first, or give this one its own BYOB_HOME", paths.data_dir.display(), running.pid))
         }
+        // A login launch finding byob already running: nothing to show.
+        Ok(Claim::Taken(running)) if args.background => {
+            eprintln!("byob: already running (pid {})", running.pid);
+            Ok(Started::HandedOver)
+        }
         Ok(Claim::Taken(running)) => {
             running.send(&Request::Show).map_err(|e| format!("byob is already running (pid {}), but: {e}", running.pid))?;
             eprintln!("byob: already running (pid {}); showed its window", running.pid);
@@ -982,6 +987,29 @@ mod tests {
         assert_eq!(login_dir(&argv(&["--background", "--workspace", "."]), h()), None, "a workspace given stays as given");
         assert_eq!(login_dir(&argv(&["--background"]), Some(home.path().join("gone"))), None);
         assert_eq!(login_dir(&argv(&["--background"]), None), None);
+    }
+
+    /// A second launch shows the running byob's window; a login launch (`--background`)
+    /// leaves it hidden (regression: it popped the window up at login).
+    #[test]
+    fn a_login_launch_leaves_a_running_byob_hidden() {
+        use background::instance::{Claim, Request, claim};
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::at(home.path());
+        let Claim::First(first) = claim(&paths.data_dir).unwrap() else { panic!("the folder was free") };
+        let (tx, rx) = std::sync::mpsc::channel();
+        first
+            .listen(move |r| {
+                tx.send(r).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let argv = |a: &[&str]| parse_args_from(a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().into_iter()).unwrap();
+        let (bus, _events) = background::Bus::new();
+        assert!(matches!(claim_instance(Some(&paths), &argv(&["--background"]), &bus), Ok(Started::HandedOver)));
+        assert!(rx.try_recv().is_err(), "nothing asked of the running byob");
+        assert!(matches!(claim_instance(Some(&paths), &argv(&[]), &bus), Ok(Started::HandedOver)));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(Request::Show));
     }
 
     #[test]
