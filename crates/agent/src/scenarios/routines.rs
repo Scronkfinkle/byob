@@ -421,3 +421,25 @@ fn paused_routines_skip_their_slots_and_resume_without_making_them_up() {
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].slot, Some(ms("2026-11-22 08:00")));
 }
+
+/// "Always, everywhere" in an ordinary chat doesn't widen a read-only routine: the call its
+/// routine doesn't allow still waits for a person (as it's refused in a read-only chat).
+#[test]
+fn a_global_grant_doesnt_let_a_read_only_run_write() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    let r = w.save(Routine { when: vec![], ..daily("Notes", "08:00") });
+    w.store().grant(&byob_store::GrantScope::Global, "write_file").unwrap();
+    w.model.calls("write_file", json!({"path": "found.md", "content": "a loom"}));
+    w.model.says("Couldn't save it.");
+    w.tell(ClientMsg::RunRoutine { id: r.id.clone() });
+    let (_, chat, _, _) = w.event(RoutineEventKind::Waiting);
+    let chat = chat.unwrap();
+    w.open_chat(&chat);
+    let card =
+        w.seen.entries.iter().flat_map(|e| &e.steps).find(|s| s.tool == "write_file" && s.status == StepStatus::Waiting).map(|s| s.id).expect("the card");
+    w.tell(ClientMsg::Approve { step: card, answer: ApprovalAnswer::Deny });
+    let runs = w.finished(&r.id);
+    assert_eq!(runs[0].status, RunStatus::Quiet);
+    assert!(!w.store().chat(&chat).unwrap().unwrap().workspace.join("found.md").exists(), "it didn't write");
+}

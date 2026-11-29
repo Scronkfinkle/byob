@@ -1855,10 +1855,16 @@ impl Engine {
             let _ = reply.send(turn::Verdict::Deny("stopped".into()));
             return;
         };
-        let granted = self.store.is_allowed(&run.chat, &step.tool).unwrap_or_else(|e| {
+        let stored = self.store.is_allowed(&run.chat, &step.tool).unwrap_or_else(|e| {
             log::error!("reading grants: {e}");
             false
-        }) || run.routine.as_deref().is_some_and(|r| self.routine_grants(r, &step.tool));
+        });
+        // A run asks where its routine's mode would refuse; only the routine's own grants
+        // answer those, not ones made in ordinary chats ("Always, everywhere").
+        let granted = match run.routine.as_deref() {
+            Some(r) => self.routine_grants(r, &step.tool) || (stored && self.routine_takes_grants(r, step.access)),
+            None => stored,
+        };
         let always = step.ask.as_ref().map(|a| a.always);
         match permissions::decide_ask(&run.policy, granted, step.access, always) {
             permissions::Gate::Allow => {

@@ -696,6 +696,13 @@ impl Engine {
         self.routines.list.get(routine).is_some_and(|r| r.grants.iter().any(|g| g == tool))
     }
 
+    /// Grants made outside the routine (in a chat, or everywhere) count for its runs' calls of
+    /// `access`: only where its mode asks (a chat in that mode would ask too), not where the
+    /// mode refuses and a run asks instead (see [`run_policy`]).
+    pub(crate) fn routine_takes_grants(&self, routine: &str, access: byob_protocol::ToolAccess) -> bool {
+        self.routines.list.get(routine).is_some_and(|r| Policy::for_approvals(r.allowed).rule(access) != Rule::Deny)
+    }
+
     /// Deny run approvals nobody answered in [`APPROVAL_TIMEOUT_MS`].
     fn expire_waits(&mut self, now: i64) {
         if self.pending.is_empty() {
