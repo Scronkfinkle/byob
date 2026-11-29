@@ -637,30 +637,33 @@ fn approval_card(ui: &mut egui::Ui, t: &Tokens, step: &Step, agent: Option<&str>
 /// the value wrapped in full (a routine's whole instructions), in a box that scrolls.
 fn plain_fields(ui: &mut egui::Ui, t: &Tokens, fields: &[(String, String)]) {
     let id = ui.next_auto_id();
-    egui::ScrollArea::vertical().id_salt(id).max_height(ARGS_MAX_HEIGHT * 1.5).auto_shrink([false, true]).show(ui, |ui| {
-        let w = ui.available_width();
-        // Names in a column beside their values; under them where that leaves too little room.
-        let key_w = if w < 420.0 { 0.0 } else { 130.0 };
-        for (k, v) in fields {
-            if key_w == 0.0 {
-                ui.label(RichText::new(k).small().color(t.text_dim));
-                ui.add(egui::Label::new(RichText::new(v).color(t.text)).selectable(true).wrap());
-                ui.add_space(4.0);
-                continue;
-            }
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(egui::vec2(key_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(key_w);
-                    ui.label(RichText::new(k).color(t.text_dim));
-                });
-                ui.allocate_ui_with_layout(egui::vec2(w - key_w - 8.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(w - key_w - 8.0);
+    egui::ScrollArea::vertical().id_salt(id).max_height(ARGS_MAX_HEIGHT * 1.5).min_scrolled_height(ARGS_MAX_HEIGHT * 1.5).auto_shrink([false, true]).show(
+        ui,
+        |ui| {
+            let w = ui.available_width();
+            // Names in a column beside their values; under them where that leaves too little room.
+            let key_w = if w < 420.0 { 0.0 } else { 130.0 };
+            for (k, v) in fields {
+                if key_w == 0.0 {
+                    ui.label(RichText::new(k).small().color(t.text_dim));
                     ui.add(egui::Label::new(RichText::new(v).color(t.text)).selectable(true).wrap());
+                    ui.add_space(4.0);
+                    continue;
+                }
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(key_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(key_w);
+                        ui.label(RichText::new(k).color(t.text_dim));
+                    });
+                    ui.allocate_ui_with_layout(egui::vec2(w - key_w - 8.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(w - key_w - 8.0);
+                        ui.add(egui::Label::new(RichText::new(v).color(t.text)).selectable(true).wrap());
+                    });
                 });
-            });
-            ui.add_space(3.0);
-        }
-    });
+                ui.add_space(3.0);
+            }
+        },
+    );
 }
 
 /// A question the model asks (`ask_user`): its options as buttons, a field for the user's
@@ -807,23 +810,26 @@ fn preview(ui: &mut egui::Ui, t: &Tokens, p: &Preview) {
         // A must-confirm card carries its arguments whole (up to 100 KB): they scroll.
         Preview::Args { fields, code, more } => {
             let id = ui.next_auto_id();
-            egui::ScrollArea::vertical().id_salt(id).max_height(ARGS_MAX_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
-                if let Some(code) = code {
-                    code_frame(ui, t, |ui| {
-                        ui.add(egui::Label::new(RichText::new(code).monospace().small().color(t.code_text)).selectable(true).wrap());
-                    });
-                }
-                if !fields.is_empty() {
-                    ui.add_space(2.0);
-                    egui::Grid::new(id.with("fields")).num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
-                        for (k, v) in fields {
-                            ui.label(RichText::new(k).small().color(t.text_dim));
-                            ui.add(egui::Label::new(RichText::new(v).small().color(t.text)).selectable(true).wrap());
-                            ui.end_row();
-                        }
-                    });
-                }
-            });
+            egui::ScrollArea::vertical().id_salt(id).max_height(ARGS_MAX_HEIGHT).min_scrolled_height(ARGS_MAX_HEIGHT).auto_shrink([false, true]).show(
+                ui,
+                |ui| {
+                    if let Some(code) = code {
+                        code_frame(ui, t, |ui| {
+                            ui.add(egui::Label::new(RichText::new(code).monospace().small().color(t.code_text)).selectable(true).wrap());
+                        });
+                    }
+                    if !fields.is_empty() {
+                        ui.add_space(2.0);
+                        egui::Grid::new(id.with("fields")).num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
+                            for (k, v) in fields {
+                                ui.label(RichText::new(k).small().color(t.text_dim));
+                                ui.add(egui::Label::new(RichText::new(v).small().color(t.text)).selectable(true).wrap());
+                                ui.end_row();
+                            }
+                        });
+                    }
+                },
+            );
             more_line(ui, t, *more, "arguments");
         }
         Preview::Other => {}
@@ -1062,6 +1068,47 @@ mod tests {
         run(vec![Event::Text("Both, please".into())]);
         let enter = Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         assert_eq!(run(vec![enter]).1, Some(ClientMsg::AnswerQuestion { step: 7, text: "Both, please".into() }));
+    }
+
+    /// Regression: a must-confirm card low in a long chat (little of the first screen left
+    /// below it) squeezed its fields into a box a few lines tall, so a new routine's card
+    /// hid "Tells you" and "If byob is closed" behind a scroll nobody saw. The card is as
+    /// tall wherever it sits.
+    #[test]
+    fn a_confirm_cards_fields_dont_shrink_low_in_a_chat() {
+        use egui::{Pos2, Rect};
+        let mut card = step(3, StepStatus::Waiting);
+        card.tool = "create_routine".into();
+        card.ask = Some(Box::new(byob_protocol::Ask {
+            text: "Create the routine Paris weather?".into(),
+            card: Some(byob_protocol::CardWords { access: "Sets up a routine".into(), allow: Some("Create routine".into()), deny: Some("Not now".into()) }),
+            ..Default::default()
+        }));
+        let fields = ["Routine", "When", "Does", "It can", "It can't", "Tells you", "If byob is closed"].map(|k| (k.to_owned(), format!("{k}: a value")));
+        let mut args = step(4, StepStatus::Waiting);
+        args.access = ToolAccess::Execute;
+        args.preview = Some(Preview::Args { fields: fields.to_vec(), code: Some("ls -la\npwd\n".into()), more: 0 });
+        card.preview = Some(Preview::Args { fields: fields.to_vec(), code: None, more: 0 });
+        for s in [card, args] {
+            let e = entry(vec![s]);
+            let height = |above: f32| {
+                let ctx = egui::Context::default();
+                let mut cache = markdown::Cache::default();
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 800.0));
+                let mut h = 0.0;
+                for _ in 0..2 {
+                    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                        ui.add_space(above);
+                        h = ui.scope(|ui| body(ui, &Tokens::dark(), &e, false, &mut cache, &mut |_, _| {})).response.rect.height();
+                    });
+                    out.textures_delta.clear();
+                }
+                h
+            };
+            let (top, low) = (height(0.0), height(760.0));
+            assert!(low >= top - 1.0, "{}: {top} tall at the top, {low} low in the chat", e.steps[0].tool);
+            assert!(top < 400.0, "{}: a short card stays short ({top})", e.steps[0].tool);
+        }
     }
 
     /// A long run of tool rows scrolls in a box about [`MAX_ROWS`] tall; a short one doesn't.
