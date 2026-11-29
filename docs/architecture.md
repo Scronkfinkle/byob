@@ -613,15 +613,37 @@ the plugin's settings; the password is a secret setting. Blocking `imap` (over o
 stream) and lettre's sync SMTP transport; mail-parser for MIME. Details, limits and the live
 test: `docs/mail.md`.
 
+### Routines (bundled `routines` plugin)
+
+Saved instructions the engine carries out by itself (`byob_types::routine`,
+`crates/agent/src/routines.rs`). `<config>/routines.json` holds them (synced to every client,
+protocol cap `routines`); `<data>/routine-runs/<id>.json` each one's run records and
+`last_slot`, the last scheduled time it handled (`byob_store::routines`; both read leniently:
+an entry that can't be read is kept aside, not the file lost). The scheduler runs on the
+engine's tick: however many slots passed while byob was closed or asleep, a routine runs once,
+for the latest (`missed: skip`: only a slot at most 15 minutes old). A run is a new chat with
+`origin` = the routine (schema v7), the instructions plus earlier report titles as its message,
+and the `report` tool (an 80-character title, a 2,000-character Markdown body); one run per
+routine at a time, at most two at once. What the routine allows runs without asking; anything
+else waits for a person (a card, a notification, the tray, a text) and is denied after 12
+hours. Pause routines (`ClientMsg::PauseRoutines`, settings.json) skips slots, Run now still
+works. The bundled `routines` plugin's tools (`create_routine`, `update_routine`,
+`delete_routine`, `list_routines`, `run_routine`; `crates/agent/src/routine_tools.rs`) let the
+model make and change them; creating, changing and deleting one is must-confirm, and the card
+says the routine in plain words. Schedules come from `byob-when` (L1): RRULE-style rules, at
+most every 15 minutes, described in plain words.
+
 ### Channels and My phone (bundled `telegram` plugin)
 
 A plugin can declare `channels` (see `docs/plugins-backend.md`, Channels): ways byob reaches
 the user outside the app. The engine (`crates/agent/src/messaging.rs`) owns pairing (one-time
 codes), the allowlist of paired peers and "My phone" (`<config>/channels.json`, global), and
-routes what comes back: a button answers its approval (never a must-confirm one), a reply
-continues the chat of the message it answers (a normal turn, the answer texted back; queued
-while the chat is busy), anything else gets a note of what a phone can do (it can't start new
-work in v1); strangers get nothing. Routines with Text me (`channels: ["phone"]`) text their
+routes what comes back: a button answers its approval or question (must-confirm calls too:
+their text says everything the call will do, as the card does), a reply continues the chat of
+the message it answers (a normal turn, the answer texted back; queued while the chat is busy),
+`/new` starts a chat, `/chats` and `/find WORDS` list chats as buttons (a tap posts the chat's
+last answer in its thread), and anything else gets a note of what a phone can do; strangers
+get nothing. Routines with Text me (`channels: ["phone"]`) text their
 reports and the approvals their runs wait on; runs get `text_me`. Caps: 10 texts a day per
 routine (then one batch), 30 an hour overall, 10 inbound a minute per peer. Deliveries go
 through one courier thread (backend requests block). Protocol: `ServerMsg::Phone`,
@@ -1630,7 +1652,7 @@ metadata and the UI's per-device pane prefs name only chat and artifact ids.
   `message_added`, `message_delta` (one per ~250 ms batch), `message_updated`,
   `message_finished` (error, stats, and the final text lengths), `message_interrupted`,
   `message_undone`, `messages_deleted`, `step_added`/`step_finished`/`steps_deleted`,
-  `grant`, `undo_op`/`undo_cleared`, `compaction_added` (`n`, `through` = last message
+  `grant`, `origin` (the routine whose run the chat is), `undo_op`/`undo_cleared`, `compaction_added` (`n`, `through` = last message
   number covered, summary, token figures, focus, manual), `deleted`. A `messages_deleted`
   drops the compactions covering any removed message (as SQLite does); `chat.md` shows each
   as a "— context compacted —" note after the last message it covers, with the summary in a

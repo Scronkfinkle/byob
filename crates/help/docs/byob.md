@@ -116,6 +116,15 @@ Appearance (light or dark, themes, accent, messages, theme files), Text & layout
 fonts, density, accessibility), Colors and, in the desktop app, System (keep running in the
 background, start at login). Back or Esc returns to the chat as you left it.
 
+**Routines** (Routines in the sidebar, or just ask: "every morning, look for a better price on
+a loom"): instructions byob carries out by itself, on a schedule (every day, weekdays, chosen
+days, every few hours, a day of the month) or when you press Run now. Each run is a chat of its
+own, filed under its routine, that ends with a short report; Tell me says when you hear about it
+(when it finds something, after every run, or never) and how (a notification, or Text me). On
+its own a run does only what the routine may (Read only unless you choose more); anything else
+waits for you on a card, up to 12 hours. Runs missed while byob was closed happen once when
+it's back (or are skipped, under More). The tray's menu runs one now or pauses them all.
+
 **In the background** (Settings → System): closing the window hides it to the tray and byob
 goes on, so routines keep running (Keep running in the background: Always; or only When
 routines are on, or Never). Its tray icon opens it again (a click) or quits it (its menu). Without a tray, open byob again: a second launch brings

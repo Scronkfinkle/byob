@@ -47,7 +47,7 @@ pub struct Topic {
 pub static TOPICS: &[Topic] = &[
     Topic {
         name: "byob",
-        summary: "Installing byob, connecting a model (Connect a model, presets, API keys), the command line, the browser UI and Tailscale, workspaces, plugins.",
+        summary: "Installing byob, connecting a model (Connect a model, presets, API keys), the command line, the browser UI and Tailscale, workspaces, routines, running in the background, My phone (Telegram, ntfy), plugins.",
         aliases: &["readme", "install", "setup", "use", "usage", "start", "getting-started"],
         text: include_str!("../docs/byob.md"),
     },
