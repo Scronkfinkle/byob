@@ -254,8 +254,10 @@ impl Routines {
         self.logs.get(id).and_then(|l| l.last_slot)
     }
 
+    /// The earliest due time; a routine waiting for a run slot is left out (its slot is due
+    /// already, and it starts when another run ends).
     fn refresh_wake(&mut self) {
-        self.wake_at = self.list.items().iter().filter_map(|r| next_due(r, self.last_slot(&r.id))).min();
+        self.wake_at = self.list.items().iter().filter(|r| !self.queued(&r.id)).filter_map(|r| next_due(r, self.last_slot(&r.id))).min();
     }
 
     fn running(&self, routine: &str) -> bool {
@@ -931,6 +933,20 @@ mod tests {
         assert_eq!(next_due(&off, None), None);
         let manual = Routine { when: vec![], ..daily("08:00") };
         assert_eq!(due(&manual, None, utc("2026-11-24 09:30")), None);
+    }
+
+    /// A due run waiting for a free slot isn't due again: the tick (every 250 ms) doesn't
+    /// wake for it and send every client the routines each time until a slot frees up.
+    #[test]
+    fn a_queued_run_doesnt_keep_the_scheduler_awake() {
+        let now = utc("2026-11-21 08:00");
+        let mut rs = Routines::open(None, Arc::new(move || at_ms(now).unwrap()));
+        rs.list.put(daily("08:00")).unwrap();
+        rs.refresh_wake();
+        assert_eq!(rs.wake_at, Some(now));
+        rs.queue.push_back(Waiting { routine: "r".into(), cause: RunCause::Schedule, slot: Some(now) });
+        rs.refresh_wake();
+        assert_eq!(rs.wake_at, None, "nothing else is due");
     }
 
     #[test]
