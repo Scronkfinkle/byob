@@ -326,7 +326,7 @@ start at login and nothing else):
   something calls `request_repaint` (the engine's messages, the `Bus`). On a close request
   it decides with `KeepRunning::hides_on_close(routines_on)` (the engine's `keep_running`,
   saved in settings.json and sent in `EngineState`; until the state arrives, closing quits:
-  `when-routines-are-on` (default), `always`, `never`; `routines_on` is the engine's
+  `always` (default), `when-routines-are-on`, `never`; `routines_on` is the engine's
   `EngineState::routines_active`): hide (`CancelClose` + `Visible(false)`) or let the close through.
   Quit byob (tray) or Ctrl/Cmd+Q sets `quitting` and sends `Close`, which goes through.
   `--background` (login launches) hides the window at the first frame if closing would.
