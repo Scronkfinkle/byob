@@ -225,10 +225,18 @@ pub(crate) struct Routines {
 
 impl Routines {
     pub(crate) fn open(paths: Option<&Paths>, clock: Clock) -> Self {
-        let list = byob_store::Routines::open(paths).value;
+        let mut list = byob_store::Routines::open(paths).value;
+        let now = ms(clock());
+        // One written by hand (no creation time) starts from now, not from 1970.
+        let unstamped: Vec<Routine> = list.items().iter().filter(|r| r.created_at <= 0).cloned().collect();
+        for r in unstamped {
+            let id = r.id.clone();
+            if let Err(e) = list.put(Routine { created_at: now, ..r }) {
+                log::warn!("routine {id}: couldn't save its creation time: {e}");
+            }
+        }
         let ids: Vec<String> = list.items().iter().map(|r| r.id.clone()).collect();
         let mut logs = RunLogs::open(paths, ids.iter().map(String::as_str)).value;
-        let now = ms(clock());
         // Runs that were going when byob stopped are over.
         for id in &ids {
             if logs.get(id).is_some_and(|l| l.runs.iter().any(|r| r.status.active())) {
@@ -959,6 +967,26 @@ mod tests {
         rs.queue.push_back(Waiting { routine: "r".into(), cause: RunCause::Schedule, slot: Some(now) });
         rs.refresh_wake();
         assert_eq!(rs.wake_at, None, "nothing else is due");
+    }
+
+    /// A routine written by hand (no `created_at`, no first day) starts from when byob first
+    /// reads it, not from 1970 (a run "for" a 1980 slot at once, then a skipped run per tick
+    /// while the scheduler walks to today).
+    #[test]
+    fn a_hand_written_routine_starts_from_when_byob_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let text = r#"{"routines":[{"id":"r","name":"Deals","instructions":"Find deals.","when":[{"type":"schedule","rule":"FREQ=DAILY","at":"08:00","zone":"UTC"}]}]}"#;
+        std::fs::create_dir_all(paths.routines().parent().unwrap()).unwrap();
+        std::fs::write(paths.routines(), text).unwrap();
+        let now = utc("2026-11-21 09:00");
+        let rs = Routines::open(Some(&paths), Arc::new(move || at_ms(now).unwrap()));
+        let r = rs.list.get("r").unwrap();
+        assert_eq!(r.created_at, now);
+        assert_eq!(due(r, None, now), None, "the 8:00 before it was read isn't due");
+        assert_eq!(next_due(r, None), Some(utc("2026-11-22 08:00")));
+        let again = Routines::open(Some(&paths), Arc::new(move || at_ms(now + 3_600_000).unwrap()));
+        assert_eq!(again.list.get("r").unwrap().created_at, now, "saved");
     }
 
     #[test]
