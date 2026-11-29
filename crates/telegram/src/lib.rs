@@ -58,6 +58,11 @@ const MAX_BUTTONS: usize = 8;
 const MAX_NAME: usize = 64;
 /// Most paired peers kept for the filter.
 const MAX_PEERS: usize = 1000;
+/// Most updates one poll asks for. Telegram's default (100) of the longest messages, each
+/// with the message it replies to, can be more than byob reads of an answer
+/// (`api::MAX_BODY`); a cut-off answer can't be read, so the same batch would come back
+/// forever and nothing would get through.
+const POLL_LIMIT: u64 = 10;
 /// How long one long poll waits.
 pub const POLL_SECS: u64 = 25;
 /// The setup hint when there's no token.
@@ -334,7 +339,7 @@ impl Poller {
                 }),
                 Some(_) => self
                     .api
-                    .poll(&json!({"offset": self.offset, "timeout": self.secs, "allowed_updates": ["message", "callback_query"]}))
+                    .poll(&json!({"offset": self.offset, "limit": POLL_LIMIT, "timeout": self.secs, "allowed_updates": ["message", "callback_query"]}))
                     .map(|v| v.as_array().cloned().unwrap_or_default()),
             };
             let wait = match result {

@@ -109,10 +109,19 @@ fn answer(st: &Arc<Mutex<State>>, path: &str, body: Value) -> (u16, Value) {
         "getUpdates" => {
             let wait = Duration::from_secs(body["timeout"].as_u64().unwrap_or(0)).min(Duration::from_millis(500));
             let end = Instant::now() + wait;
+            // At most `limit` at once (Telegram's default and most: 100); the rest come next.
+            let limit = usize::try_from(body["limit"].as_u64().unwrap_or(100).clamp(1, 100)).unwrap();
             loop {
-                if let Some(next) = st.lock().unwrap().updates.pop_front() {
+                let next = st.lock().unwrap().updates.pop_front();
+                if let Some(next) = next {
                     return match next {
-                        Next::Updates(u) => (200, json!({"ok": true, "result": u})),
+                        Next::Updates(mut u) => {
+                            if u.len() > limit {
+                                let rest = u.split_off(limit);
+                                st.lock().unwrap().updates.push_front(Next::Updates(rest));
+                            }
+                            (200, json!({"ok": true, "result": u}))
+                        }
                         Next::Error(status, v) => (status, v),
                     };
                 }

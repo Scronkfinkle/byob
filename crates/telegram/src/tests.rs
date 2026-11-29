@@ -126,6 +126,19 @@ fn private_texts_are_passed_on_once_and_the_offset_moves_on() {
     assert_eq!(menu[0]["commands"][0], json!({"command": "new", "description": "Start a new chat"}));
 }
 
+/// Long messages piled up while byob was off (a stranger's too): each answer stays well
+/// under what byob reads of one, so the poller never gets stuck re-reading a cut-off batch.
+#[test]
+fn a_backlog_of_long_messages_is_read_in_batches_that_fit() {
+    let h = start();
+    h.until("connected", |s| kinds(s, "channel_status") == 1);
+    let long = "x".repeat(120 * 1024);
+    let backlog: Vec<Value> = (1..=40).map(|i| text(i, 1000 + i, &long)).collect();
+    h.server.push(Next::Updates(backlog));
+    h.until("the whole backlog", |s| kinds(s, "inbound") == 40);
+    assert!(h.server.calls("getUpdates").iter().all(|b| b["limit"].as_u64().is_some_and(|l| l <= 20)), "a small batch is asked for");
+}
+
 #[test]
 fn pairing_codes_go_to_byob_and_unknown_senders_are_dropped_once_peers_are_known() {
     let mut h = start();
