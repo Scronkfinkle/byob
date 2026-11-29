@@ -284,7 +284,9 @@ impl Routines {
     fn view(&self, r: &Routine, now: i64) -> RoutineView {
         let last = self.last_slot(&r.id);
         let scheduled = schedules(r).into_iter().flatten().next().map(|s| s.runs_in_30_days(at_ms(now).unwrap_or_default()));
-        let mut last_run = self.logs.get(&r.id).and_then(|l| l.runs.last().cloned());
+        // The run going, if any (slots skipped meanwhile come after it), else the latest.
+        let runs = self.logs.get(&r.id).map(|l| l.runs.as_slice()).unwrap_or_default();
+        let mut last_run = runs.iter().rev().find(|x| x.status.active()).or(runs.last()).cloned();
         if self.queued(&r.id) && !self.running(&r.id) {
             last_run = Some(RunRecord { status: RunStatus::Queued, started: now, ..RunRecord::default() });
         }
@@ -967,6 +969,26 @@ mod tests {
         rs.queue.push_back(Waiting { routine: "r".into(), cause: RunCause::Schedule, slot: Some(now) });
         rs.refresh_wake();
         assert_eq!(rs.wake_at, None, "nothing else is due");
+    }
+
+    /// A slot skipped while a run waits for a person doesn't hide that it waits: clients
+    /// (the routine's page, the tray's attention) read the latest run's status.
+    #[test]
+    fn a_skipped_slot_doesnt_hide_a_run_waiting_for_you() {
+        let now = utc("2026-11-21 09:00");
+        let mut rs = Routines::open(None, Arc::new(move || at_ms(now).unwrap()));
+        rs.list.put(daily("08:00")).unwrap();
+        rs.logs
+            .update("r", |l| {
+                l.runs.push(RunRecord { chat: Some("c".into()), started: now - 3_600_000, status: RunStatus::Waiting, ..RunRecord::default() });
+                l.runs.push(RunRecord { started: now, finished: Some(now), status: RunStatus::Skipped, ..RunRecord::default() });
+            })
+            .unwrap();
+        let v = rs.view(rs.list.get("r").unwrap(), now);
+        assert_eq!(v.last_run.map(|r| (r.status, r.chat)), Some((RunStatus::Waiting, Some("c".into()))));
+        rs.logs.update("r", |l| l.runs[0].status = RunStatus::Quiet).unwrap();
+        let v = rs.view(rs.list.get("r").unwrap(), now);
+        assert_eq!(v.last_run.map(|r| r.status), Some(RunStatus::Skipped), "once it's over, the latest record");
     }
 
     /// A routine written by hand (no `created_at`, no first day) starts from when byob first
