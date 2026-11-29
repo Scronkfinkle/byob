@@ -3,14 +3,17 @@
 Push a tag `vX.Y.Z` matching `version` in `Cargo.toml`. `.github/workflows/release.yml` builds
 every platform and publishes a GitHub release with, per target, `byob-…` (browser UI and the
 HTML app renderer), `byob-slim-…`, and on macOS `byob-<version>-<target>.dmg`, each with a
-`.sha256`. Running the workflow by hand (`gh workflow run release.yml --ref BRANCH`) builds the
+`.sha256`. On Windows both archives also hold `byob-cli.exe` (`apps/byob-cli`, not published to
+crates.io): `byob.exe` is a windowed program, and this runs it from a terminal. Running the workflow by hand (`gh workflow run release.yml --ref BRANCH`) builds the
 same files as run artifacts and publishes nothing.
 
 Checklist:
 1. Bump `version` in `Cargo.toml` (the workspace and its `byob-*` dependencies),
    `crates/artifact-wire/Cargo.toml`, `host/artifact-host/Cargo.toml` and `flake.nix`; update
-   both lockfiles; bump `v=` in the README's macOS `curl` line and every version number
-   in `site/index.html` (the byob.chat download links; `cargo xtask ci` fails until it matches).
+   both lockfiles; bump `v=` in the README's macOS `curl` line (then `cargo xtask help-docs`,
+   which copies the README into `crates/help`) and every version number in `site/index.html`
+   (the byob.chat download links and the "New in" line; `cargo xtask ci` fails until it
+   matches).
 2. `cargo xtask ci`, commit, push, and wait for CI. CI also runs `cargo xtask browser-smoke`
    as a job of its own: it builds the browser UI, opens it in headless Chromium against
    `byob --headless` and fails unless the app starts, connects and draws (`ci` only compiles
