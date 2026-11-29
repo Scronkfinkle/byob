@@ -471,3 +471,27 @@ fn a_global_grant_doesnt_let_a_read_only_run_write() {
     assert_eq!(runs[0].status, RunStatus::Quiet);
     assert!(!w.store().chat(&chat).unwrap().unwrap().workspace.join("found.md").exists(), "it didn't write");
 }
+
+/// A scheduled run waiting for a free slot doesn't start once its routine is turned off or
+/// routines are paused.
+#[test]
+fn a_queued_scheduled_run_doesnt_start_once_turned_off_or_paused() {
+    let time = Time::new("2026-11-20 07:00");
+    let mut w = time.world();
+    for name in ["One", "Two", "Three", "Four"] {
+        w.save(daily(name, "08:00"));
+    }
+    for _ in 0..2 {
+        w.model.answers(|_| Answer::text("still looking around ".repeat(20)).slowly(Duration::from_millis(40)));
+    }
+    time.set("2026-11-20 08:00");
+    let queued = |v: &RoutineView| v.last_run.as_ref().is_some_and(|r| r.status == RunStatus::Queued);
+    w.routines_where(|items| items.iter().filter(|v| queued(v)).count() == 2);
+    w.tell(ClientMsg::SetRoutineEnabled { id: "three".into(), enabled: false });
+    w.tell(ClientMsg::PauseRoutines { paused: true });
+    w.routines_where(|items| items.iter().filter(|v| v.last_run.as_ref().is_some_and(|r| r.status == RunStatus::Quiet)).count() == 2);
+    w.settle();
+    assert!(w.runs("three").is_empty(), "turned off");
+    assert!(w.runs("four").is_empty(), "paused");
+    assert_eq!(w.model.unused(), 0);
+}
