@@ -10,7 +10,7 @@ use byob_protocol::{ApprovalAnswer, Preview};
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 
 use super::*;
-use crate::routines::NOBODY_ANSWERED;
+use crate::routines::{NOBODY_ANSWERED, RAN_TOO_LONG};
 
 /// A clock the scenario moves. Each engine start gets its own reading of it; an engine from
 /// before a restart (whose thread lingers) sees the epoch, so it never runs anything again.
@@ -536,4 +536,41 @@ fn a_queued_scheduled_run_doesnt_start_once_turned_off_or_paused() {
     assert!(w.runs("three").is_empty(), "turned off");
     assert!(w.runs("four").is_empty(), "paused");
     assert_eq!(w.model.unused(), 0);
+}
+
+/// A run that's still going after an hour of work is stopped as failed, and says why; the
+/// hours it waited for an approval don't count.
+#[test]
+fn a_run_still_going_after_an_hour_of_work_is_stopped() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    w.save(daily("Slow", "08:00"));
+    w.model.answers(|_| Answer::text("still looking around ".repeat(400)).slowly(Duration::from_millis(20)));
+    time.set("2026-11-24 08:00");
+    w.routines_where(|items| items[0].last_run.as_ref().is_some_and(|r| r.status == RunStatus::Running));
+    time.set("2026-11-24 08:59");
+    w.settle();
+    assert_eq!(w.runs("slow")[0].status, RunStatus::Running, "59 minutes is fine");
+    time.set("2026-11-24 09:00");
+    let (routine, _, title, body) = w.event(RoutineEventKind::Failed);
+    assert_eq!((routine.as_str(), title.as_str(), body.as_str()), ("slow", "Slow failed", RAN_TOO_LONG));
+    let runs = w.finished("slow");
+    assert_eq!(runs[0].status, RunStatus::Failed);
+    assert_eq!(runs[0].error.as_deref(), Some(RAN_TOO_LONG));
+}
+
+#[test]
+fn hours_waiting_for_an_approval_dont_count_toward_the_hour() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    w.save(daily("Notes", "08:00"));
+    w.model.calls("write_file", json!({"path": "found.md", "content": "a loom"}));
+    w.model.answers(|_| Answer::text("Couldn't save it."));
+    time.set("2026-11-24 08:00");
+    w.routines_where(|items| items[0].last_run.as_ref().is_some_and(|r| r.status == RunStatus::Waiting));
+    time.set("2026-11-24 19:00");
+    w.settle();
+    assert_eq!(w.runs("notes")[0].status, RunStatus::Waiting, "11 hours waiting isn't working");
+    time.set("2026-11-24 20:00");
+    assert_eq!(w.finished("notes")[0].status, RunStatus::Quiet);
 }

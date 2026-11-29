@@ -46,6 +46,11 @@ pub fn system_clock() -> Clock {
 pub const MAX_RUNNING: usize = 2;
 /// How long a run waits for a person to answer an approval card before it's denied.
 pub const APPROVAL_TIMEOUT_MS: i64 = 12 * 60 * 60 * 1000;
+/// Longest a run works before it's stopped as failed (ms); time waiting for an approval
+/// doesn't count (that has [`APPROVAL_TIMEOUT_MS`]).
+pub const RUN_LIMIT_MS: i64 = 60 * 60 * 1000;
+/// Why a run stopped by [`RUN_LIMIT_MS`] failed.
+pub const RAN_TOO_LONG: &str = "it was still going after an hour, so byob stopped it";
 /// A `missed: skip` routine still runs a slot this old (ms): byob was busy, not away.
 pub const ON_TIME_MS: i64 = 15 * 60 * 1000;
 /// Most slots walked to find the latest one due (a 15-minute schedule over a month).
@@ -207,6 +212,21 @@ pub(crate) struct Active {
     pub(crate) report: Option<Report>,
     /// Approval cards of the run waiting for a person.
     pub(crate) waiting: usize,
+    /// When it started, how long it has waited for a person in all, and since when it waits
+    /// now (ms): what counts toward [`RUN_LIMIT_MS`].
+    started: i64,
+    waited: i64,
+    waiting_since: Option<i64>,
+    /// Stopped by [`RUN_LIMIT_MS`].
+    too_long: bool,
+}
+
+impl Active {
+    /// How long it has worked by `now` (ms), its waits for a person left out.
+    fn worked(&self, now: i64) -> i64 {
+        let waiting = self.waiting_since.map_or(0, |since| now.saturating_sub(since));
+        now.saturating_sub(self.started).saturating_sub(self.waited).saturating_sub(waiting)
+    }
 }
 
 /// Routines, their run logs and the runs going now.
@@ -531,6 +551,7 @@ impl Engine {
     pub(crate) fn routines_tick(&mut self) {
         let now = self.now_ms();
         self.expire_waits(now);
+        self.stop_long_runs(now);
         if self.routines.wake_at.is_none_or(|w| w > now) {
             return;
         }
@@ -642,7 +663,9 @@ impl Engine {
                 app_context: BTreeMap::new(),
             },
         );
-        self.routines.active.insert(chat.clone(), Active { routine: id.to_owned(), report: None, waiting: 0 });
+        self.routines
+            .active
+            .insert(chat.clone(), Active { routine: id.to_owned(), report: None, waiting: 0, started: now, waited: 0, waiting_since: None, too_long: false });
         let rec = RunRecord { chat: Some(chat.clone()), started: now, status: RunStatus::Running, cause, slot, ..RunRecord::default() };
         if let Err(e) = self.routines.logs.update(id, |l| l.runs.push(rec)) {
             log::warn!("routine {id}: couldn't record its run: {e}");
@@ -700,8 +723,10 @@ impl Engine {
     /// An approval card of a run's turn is waiting for a person.
     pub(crate) fn routine_waiting(&mut self, entry: u64, step_title: &str) {
         let Some(chat) = self.turns.get(&entry).filter(|t| t.routine.is_some()).map(|t| t.chat.clone()) else { return };
+        let now = self.now_ms();
         let Some(a) = self.routines.active.get_mut(&chat) else { return };
         a.waiting = a.waiting.saturating_add(1);
+        a.waiting_since.get_or_insert(now);
         let routine = a.routine.clone();
         self.set_run_status(&chat, RunStatus::Waiting);
         if let Some(r) = self.routines.list.get(&routine).cloned() {
@@ -713,9 +738,13 @@ impl Engine {
     /// An approval card of a run's turn was answered (or denied).
     pub(crate) fn routine_answered(&mut self, entry: u64) {
         let Some(chat) = self.turns.get(&entry).filter(|t| t.routine.is_some()).map(|t| t.chat.clone()) else { return };
+        let now = self.now_ms();
         let Some(a) = self.routines.active.get_mut(&chat) else { return };
         a.waiting = a.waiting.saturating_sub(1);
         if a.waiting == 0 {
+            if let Some(since) = a.waiting_since.take() {
+                a.waited = a.waited.saturating_add(now.saturating_sub(since));
+            }
             self.set_run_status(&chat, RunStatus::Running);
         }
     }
@@ -763,13 +792,30 @@ impl Engine {
         }
     }
 
+    /// Stop runs that worked longer than [`RUN_LIMIT_MS`] (a model or tool that hangs would
+    /// keep its routine, and a run slot, forever).
+    fn stop_long_runs(&mut self, now: i64) {
+        let over: Vec<String> =
+            self.routines.active.iter().filter(|(_, a)| !a.too_long && a.worked(now) >= RUN_LIMIT_MS).map(|(chat, _)| chat.clone()).collect();
+        for chat in over {
+            if let Some(a) = self.routines.active.get_mut(&chat) {
+                a.too_long = true;
+                log::warn!("routine {}: its run went on for over an hour; stopping it", a.routine);
+            }
+            self.stop_chat(&chat);
+        }
+    }
+
     // ---- endings -------------------------------------------------------------------------
 
     /// A run's turn ended (`finish_turn`).
     pub(crate) fn routine_turn_finished(&mut self, chat: &str, routine: &str, error: Option<&str>, stopped: bool, tokens: u64) {
         let now = self.now_ms();
-        let report = self.routines.active.remove(chat).and_then(|a| a.report);
-        let status = if stopped {
+        let (report, too_long) = self.routines.active.remove(chat).map_or((None, false), |a| (a.report, a.too_long));
+        let error = if too_long { Some(RAN_TOO_LONG) } else { error };
+        let status = if too_long {
+            RunStatus::Failed
+        } else if stopped {
             RunStatus::Stopped
         } else if error.is_some() {
             RunStatus::Failed
