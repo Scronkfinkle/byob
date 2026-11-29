@@ -753,6 +753,7 @@ dependencies = [
  "nix",
  "notify-rust",
  "png",
+ "rfd",
  "serde",
  "serde_json",
  "skrifa 0.44.0",

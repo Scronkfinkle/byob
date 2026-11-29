@@ -73,6 +73,10 @@ ab_glyph_rasterizer.workspace = true
 tray-icon.workspace = true
 notify-rust.workspace = true
 
+# A startup error in a message box when byob.exe was opened without a terminal.
+[target.'cfg(windows)'.dependencies]
+rfd.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 
