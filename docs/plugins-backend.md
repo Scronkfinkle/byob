@@ -288,7 +288,7 @@ backend sends:
 
 | type | fields | meaning |
 |---|---|---|
-| `inbound` | `channel`, `peer` (immutable id), `peer_name`?, `text`? or `button`? (a button's id), `reply_to`? (the message answered) | something a person sent. byob drops it unless the peer is paired; a button answers the approval it was sent for (never a must-confirm call: "open byob to confirm"); a reply continues that message's chat (the answer goes back); anything else gets a note of what works from a phone. Text is cut to 4000 characters; at most 10 a minute per peer |
+| `inbound` | `channel`, `peer` (immutable id), `peer_name`?, `text`? or `button`? (a button's id), `reply_to`? (the message answered) | something a person sent. byob drops it unless the peer is paired; a button answers the approval or question it was sent for (must-confirm calls too: their text says all the card does); a reply continues that message's chat (the answer goes back); `/new`, `/chats`, `/find` and `/help` are commands; anything else gets a note of what works from a phone. Without `text` (a photo), it gets "only text" back. Text is cut to 4000 characters; at most 10 a minute per peer |
 | `pair_claim` | `channel`, `peer`, `peer_name`?, `code` | someone sent a code (Telegram: `/start CODE` or the code itself). Only a waiting code pairs; that person becomes My phone |
 | `channel_status` | `channel`, `ok`, `text` | how it's doing ("Connected as @my_byob_bot", "Telegram refused the bot token"), shown in Settings → My phone |
 
