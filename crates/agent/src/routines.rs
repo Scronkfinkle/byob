@@ -792,8 +792,13 @@ impl Engine {
         }
         let gone: Vec<String> = with_chats.into_iter().take(excess).filter(|c| !self.chat_busy(c)).collect();
         for chat in &gone {
+            let own = self.unattached_root.join(chat);
+            let folder = self.chat_folder_of(chat);
             if let Err(e) = self.remove_chat(chat) {
                 log::warn!("routine {}: couldn't delete an old run chat: {e}", r.id);
+            } else if folder.as_ref() == Some(&own) {
+                // A run's folder of its own, if it left nothing there (else what it made stays).
+                let _ = std::fs::remove_dir(&own);
             }
         }
         let _ = self.routines.logs.update(&r.id, |l| {

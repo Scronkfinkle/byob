@@ -422,6 +422,34 @@ fn paused_routines_skip_their_slots_and_resume_without_making_them_up() {
     assert_eq!(runs[0].slot, Some(ms("2026-11-22 08:00")));
 }
 
+/// A pruned run's own folder goes with its chat when the run left nothing in it (so a
+/// frequent routine doesn't leave thousands of empty folders for the Library to walk); one
+/// with files in it stays.
+#[test]
+fn a_pruned_runs_empty_folder_goes_and_one_with_files_stays() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    let r = w.save(Routine { keep: 1, when: vec![], allowed: byob_types::config::Approvals::AllowEdits, ..daily("Notes", "08:00") });
+    let folder = |w: &World, chat: &str| w.store().chat(chat).unwrap().unwrap().workspace;
+    let run = |w: &mut World| {
+        w.tell(ClientMsg::RunRoutine { id: r.id.clone() });
+        let chat = w.finished(&r.id)[0].chat.clone().unwrap();
+        (folder(w, &chat), chat)
+    };
+    w.model.says("Nothing new.");
+    let (empty, first) = run(&mut w);
+    assert!(empty.is_dir());
+    w.model.calls("write_file", json!({"path": "found.md", "content": "a loom"}));
+    w.model.says("Saved.");
+    let (kept, second) = run(&mut w);
+    assert!(w.store().chat(&first).unwrap().is_none(), "pruned");
+    assert!(!empty.exists(), "its empty folder went with it");
+    w.model.says("Nothing new.");
+    run(&mut w);
+    assert!(w.store().chat(&second).unwrap().is_none(), "pruned");
+    assert!(kept.join("found.md").exists(), "a folder with something in it stays");
+}
+
 /// "Always, everywhere" in an ordinary chat doesn't widen a read-only routine: the call its
 /// routine doesn't allow still waits for a person (as it's refused in a read-only chat).
 #[test]
