@@ -273,6 +273,18 @@ fn join(parent: Option<&str>, name: &str) -> String {
     }
 }
 
+/// Give `shape` the color `fill` if it's a filled rect covering all of `element` (the
+/// element's background); whether it was one.
+fn recolor_background(shape: &mut Shape, element: Rect, fill: Option<Color32>) -> bool {
+    match (shape, fill) {
+        (Shape::Rect(r), Some(c)) if r.fill != Color32::TRANSPARENT && r.rect.expand(1.5).contains_rect(element) => {
+            r.fill = c;
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Text without icon-font glyphs (private-use characters), trimmed.
 pub fn clean(text: &str) -> String {
     text.chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).collect::<String>().trim().to_owned()
@@ -774,6 +786,7 @@ impl Fluid {
                 // The zoomed part this is in (if it isn't moved itself).
                 let zoomed = std::iter::successors(Some(i), |&k| els[k].parent).find(|&k| els[k].zoom != 1.0).map(|k| els[k].rect).filter(|_| e.offset_free());
                 let glow = e.rule.as_ref().and_then(|r| r.motion.as_deref()) == Some("glow");
+                let bg = e.rule.as_ref().and_then(|r| r.fill.as_deref()).and_then(doc::parse_color);
                 ctx.graphics_mut(|g| {
                     let Some(l) = g.get_mut(layer) else { return };
                     l.mutate_shape(egui::layers::ShapeIdx(n), |cs| {
@@ -783,6 +796,9 @@ impl Fluid {
                         }
                         // While editing, hidden things show faintly (to be found and shown again).
                         let opacity = if hidden { opacity * 0.25 } else { opacity };
+                        // The element's own background (a filled rect over all of it, like a
+                        // panel's): a fill drawn under it wouldn't show, so it takes the color.
+                        let backs = recolor_background(&mut cs.shape, rect, bg.map(|c| c.gamma_multiply(opacity)));
                         let mut rect = rect;
                         if let (Some(galley), Shape::Text(ts)) = (new_galley.clone(), &mut cs.shape) {
                             ts.galley = galley;
@@ -800,7 +816,7 @@ impl Fluid {
                         if let Some(r) = &fill {
                             let mut under = Vec::new();
                             let radius = r.radius.unwrap_or(6.0);
-                            if let Some(c) = r.fill.as_deref().and_then(doc::parse_color) {
+                            if let Some(c) = r.fill.as_deref().and_then(doc::parse_color).filter(|_| !backs) {
                                 under.push(Shape::rect_filled(rect.expand(3.0), radius, c.gamma_multiply(opacity)));
                             }
                             let outline = r.outline.as_deref().and_then(doc::parse_color);
@@ -1253,6 +1269,49 @@ mod tests {
             }
         }
         assert!(fastest < std::time::Duration::from_millis(300), "{fastest:?}");
+    }
+
+    /// Regression: a fill was drawn under an element's first shape, so a part with an opaque
+    /// background of its own (the sidebar's panel) stayed as it was ("make the sidebar red").
+    #[test]
+    fn a_fill_recolors_an_opaque_background() {
+        let ctx = Context::default();
+        install(&ctx);
+        let mut doc = FluidDoc::default();
+        doc::apply(&mut doc, &serde_json::json!({"set": [{"path": "sidebar", "fill": "#ff0000"}]}), "you");
+        with(&ctx, |f| f.doc = Arc::new(doc));
+        let red = Color32::from_rgb(255, 0, 0);
+        let mut area = Rect::NOTHING;
+        let mut found = false;
+        for _ in 0..4 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                region(ui, "sidebar", |ui| {
+                    let r = ui.max_rect();
+                    ui.painter().rect_filled(r, 0, Color32::from_gray(40));
+                    ui.set_min_size(r.size());
+                    ui.label("New chat");
+                    area = r;
+                });
+            });
+            out.textures_delta.clear();
+            found = out.shapes.iter().any(|cs| matches!(&cs.shape, Shape::Rect(r) if r.fill == red && r.rect.expand(1.5).contains_rect(area)));
+        }
+        assert!(found, "the panel's background is red");
+    }
+
+    #[test]
+    fn recoloring_leaves_shapes_that_are_not_the_background() {
+        let el = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 40.0));
+        let red = Some(Color32::RED);
+        let mut small = Shape::rect_filled(Rect::from_min_size(Pos2::ZERO, Vec2::new(20.0, 20.0)), 0, Color32::GRAY);
+        let mut hollow = Shape::rect_stroke(el, 0, egui::Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Inside);
+        let mut back = Shape::rect_filled(el, 0, Color32::GRAY);
+        assert!(!recolor_background(&mut small, el, red));
+        assert!(!recolor_background(&mut hollow, el, red));
+        assert!(!recolor_background(&mut back, el, None));
+        assert!(recolor_background(&mut back, el, red));
+        assert!(matches!(back, Shape::Rect(r) if r.fill == Color32::RED));
     }
 
     #[test]

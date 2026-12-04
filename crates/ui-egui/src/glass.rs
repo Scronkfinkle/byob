@@ -22,6 +22,13 @@ pub fn fill(t: &Tokens) -> Color32 {
     if t.dark { mix(t.panel_bg, Color32::WHITE, 0.045) } else { mix(t.panel_bg, Color32::WHITE, 0.62) }
 }
 
+/// The chat list's fill: the glass fill, or `sidebar_bg` as it is when a theme or the user
+/// made it something other than the panel color (lifted toward white, a light theme's red
+/// would read as pink).
+pub fn sidebar_fill(t: &Tokens) -> Color32 {
+    if t.sidebar_bg == t.panel_bg { fill(t) } else { t.sidebar_bg }
+}
+
 /// A translucent overlay of the text color: rows' hover, pressed and selected tints.
 fn tint(t: &Tokens, alpha: f32) -> Color32 {
     t.text_strong.gamma_multiply(alpha)
@@ -67,7 +74,7 @@ pub fn hairline(painter: &Painter, t: &Tokens, y: f32, left: f32, right: f32) {
 /// Paint glass filling `rect` edge to edge (the chat list): the fill, the sheen fading
 /// down from the top, and a hairline on its right where it meets the chat.
 pub fn panel(painter: &Painter, t: &Tokens, rect: Rect) {
-    painter.rect_filled(rect, 0, fill(t));
+    painter.rect_filled(rect, 0, sidebar_fill(t));
     let sheen = if t.dark { Color32::from_white_alpha(10) } else { Color32::from_white_alpha(130) };
     vertical_gradient(painter, Rect::from_min_max(rect.min, pos2(rect.right(), (rect.top() + SHEEN_H).min(rect.bottom()))), sheen, Color32::TRANSPARENT);
     let edge = if t.dark { Color32::from_black_alpha(120) } else { Color32::from_black_alpha(22) };
@@ -101,6 +108,17 @@ mod tests {
             assert_ne!(glass, t.app_bg, "dark={}", t.dark);
             assert!(contrast(t.text, glass) >= 4.5, "dark={}: body text on glass", t.dark);
             assert!(contrast(t.text_faint, glass) >= 2.0, "dark={}: faint text on glass", t.dark);
+        }
+    }
+
+    /// Regression: the chat list was always the panel color lifted, so `color.sidebar_bg`
+    /// ("make the sidebar red") was saved and changed nothing.
+    #[test]
+    fn the_chat_list_takes_a_sidebar_color_of_its_own() {
+        for mut t in [Tokens::dark(), Tokens::light()] {
+            assert_eq!(sidebar_fill(&t), fill(&t), "dark={}: unset, it's glass", t.dark);
+            t.sidebar_bg = Color32::from_rgb(0xb9, 0x1c, 0x1c);
+            assert_eq!(sidebar_fill(&t), t.sidebar_bg, "dark={}", t.dark);
         }
     }
 

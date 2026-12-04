@@ -1518,7 +1518,7 @@ impl ByobApp {
             .size_range(130.0..=420.0)
             // Edge to edge; the list draws its glass and the hairline where it meets the chat.
             .show_separator_line(false)
-            .frame(cockpit::framed(ui.ctx(), egui::Frame::NONE.fill(glass::fill(t))))
+            .frame(cockpit::framed(ui.ctx(), egui::Frame::NONE.fill(glass::sidebar_fill(t))))
             .show(ui, |ui| self.sidebar.show(ui, t, false));
         cockpit::mark(ui.ctx(), r.response.rect);
         let width = r.response.rect.width();
