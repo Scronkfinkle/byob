@@ -1394,8 +1394,17 @@ impl ByobApp {
         // Beside the chat, the list runs the full height and carries the window controls;
         // the header spans only the chat. Settings and maximized views have no list.
         self.sidebar_docked = list_open && !narrow && !self.show_settings && !self.artifacts.is_maximized() && self.artifacts.web_mut().maximized().is_none();
-        if self.sidebar_docked && !fluid::collapsed(ui.ctx(), "sidebar") {
+        let list_hidden = self.sidebar_docked && fluid::collapsed(ui.ctx(), "sidebar");
+        if self.sidebar_docked && !list_hidden {
             self.chat_list_panel(ui, &t);
+        } else if !list_hidden && !(narrow && list_open) && fluid::moves_out(ui.ctx(), "sidebar") {
+            // Closed (or out of the way), with something moved out of it (a button put in
+            // the header): drawn off screen, so that something stays where it was put.
+            let w = if self.sidebar_last_w > 0.0 { self.sidebar_last_w } else { t.knobs.sidebar_width };
+            let screen = ui.ctx().content_rect();
+            let at = egui::Rect::from_min_size(screen.min, egui::vec2(w, screen.height()));
+            let sent = fluid::ghost(ui, "sidebar", at, |ui| self.sidebar.show(ui, &t, false));
+            self.send_all(sent);
         }
         if !fluid::collapsed(ui.ctx(), "header") {
             self.header(ui);
@@ -2390,6 +2399,61 @@ mod app_tests {
             frame(&ctx, &mut app, 1100.0);
         }
         assert!(app.header_rects.chats.is_positive(), "the list hidden, the header has them");
+    }
+
+    /// One frame with `events`; where the text `label` is drawn on screen, if it is.
+    fn drawn_at(ctx: &egui::Context, app: &mut ByobApp, label: &str, events: Vec<egui::Event>) -> Option<egui::Rect> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 700.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().find_map(|cs| {
+            let mut stack = vec![&cs.shape];
+            while let Some(s) = stack.pop() {
+                match s {
+                    egui::Shape::Vec(v) => stack.extend(v),
+                    egui::Shape::Text(t) if t.galley.job.text.trim() == label => {
+                        let r = t.visual_bounding_rect();
+                        if screen.intersects(r) && cs.clip_rect.intersects(r) {
+                            return Some(r);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        })
+    }
+
+    /// Regression: Plugins moved from the sidebar to the top of the window vanished when the
+    /// sidebar was closed (it's the sidebar that draws it).
+    #[test]
+    fn a_sidebar_button_moved_to_the_top_stays_when_the_sidebar_closes() {
+        let ctx = egui::Context::default();
+        let mut app = crowded_app();
+        fluid::doc::apply(&mut app.prefs.fluid, &serde_json::json!({"set": [{"path": "sidebar/button:Plugins", "dx": 600, "dy": -230}]}), "you");
+        for _ in 0..60 {
+            drawn_at(&ctx, &mut app, "Plugins", vec![]);
+        }
+        let paths: Vec<String> =
+            fluid::with(&ctx, |f| f.elements.iter().map(|e| e.path.clone()).filter(|p| p.contains("Plugins")).collect()).unwrap_or_default();
+        assert!(paths.iter().any(|p| p == "sidebar/button:Plugins"), "{paths:?}");
+        let open = drawn_at(&ctx, &mut app, "Plugins", vec![]).expect("drawn while the sidebar is open");
+        assert!(open.left() > 500.0 && open.top() < 60.0, "at the top: {open:?}");
+        app.sidebar.toggle();
+        for _ in 0..4 {
+            drawn_at(&ctx, &mut app, "Plugins", vec![]);
+        }
+        assert!(!app.sidebar.is_open(false));
+        let closed = drawn_at(&ctx, &mut app, "Plugins", vec![]).expect("still drawn with the sidebar closed");
+        assert!(closed.center().distance(open.center()) < 2.0, "{open:?} → {closed:?}");
+        // And it still works.
+        let at = closed.center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+            drawn_at(&ctx, &mut app, "Plugins", events);
+        }
+        assert_eq!(app.page, Page::Plugins);
     }
 
     /// The composer in a state: a reply running or not, a queued message being edited or

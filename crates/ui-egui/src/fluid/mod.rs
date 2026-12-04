@@ -156,6 +156,8 @@ pub struct Fluid {
     scans: u32,
     /// AccessKit turned on (by fluid; it's left on).
     accesskit: bool,
+    /// Regions drawn off screen this pass for what was moved out of them (see [`ghost`]).
+    ghosts: Vec<String>,
 }
 
 impl Default for Fluid {
@@ -183,6 +185,7 @@ impl Default for Fluid {
             warm_until: None,
             scans: 0,
             accesskit: false,
+            ghosts: Vec::new(),
         }
     }
 }
@@ -254,6 +257,51 @@ pub fn region<R: Default>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> 
         });
     }
     r.inner
+}
+
+/// How far off screen a [`ghost`] is drawn (never where the pointer goes, nor where input
+/// is sent to be lost).
+const GHOST: Vec2 = Vec2::new(-20_000.0, 0.0);
+
+/// Does a change move something out of the region `name` (a top-level one: `sidebar`), so
+/// that while it isn't shown it should still be drawn as a [`ghost`]?
+pub fn moves_out(ctx: &Context, name: &str) -> bool {
+    with(ctx, |f| {
+        let moves = |doc: &FluidDoc| {
+            doc.rules.iter().any(|(path, r)| {
+                let under = path.split_once('/').is_some_and(|(first, _)| first == "**" || doc::glob(first, name));
+                under && !r.is_hidden() && (r.offset() != Vec2::ZERO || r.place.is_some())
+            })
+        };
+        moves(&f.doc) || moves(f.base())
+    })
+    .unwrap_or(false)
+}
+
+/// The region `name` while it isn't shown (a closed sidebar): drawn far off screen as if
+/// at `rect`, so what was moved out of it (a button put in the header) is still drawn and
+/// clicked where it was moved to. The rest of it is out of sight and out of the pointer's
+/// way. Only worth it when [`moves_out`]. `add` draws it as when shown, [`region`] `name`
+/// included.
+pub fn ghost<R>(ui: &mut Ui, name: &str, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let parent = with(&ctx, |f| f.stack.last().cloned()).flatten();
+    with(&ctx, |f| f.ghosts.push(join(parent.as_deref(), name)));
+    let at = rect.translate(GHOST);
+    egui::Area::new(Id::unique(("fluid-ghost", name)))
+        .order(egui::Order::Background)
+        .fixed_pos(at.min)
+        .constrain(false)
+        .show(&ctx, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                // Widgets out of their clip aren't painted, and there'd be nothing to move.
+                ui.set_clip_rect(at);
+                ui.set_min_size(at.size());
+                add(ui)
+            })
+            .inner
+        })
+        .inner
 }
 
 /// Name `rect` (drawn already, on `layer`) as the element `name`, nested in the region
@@ -581,6 +629,8 @@ impl Fluid {
         let t = self.time();
         let pointer = ctx.pointer_latest_pos();
         let mut busy = false;
+        // In a ghost (drawn off screen): brought back by GHOST, with what's in it, when moved.
+        let mut back = vec![false; els.len()];
         for i in 0..els.len() {
             // Globs match the full label too (long ones aren't in the path).
             let named = (!els[i].is_region() && !els[i].label.is_empty() && slug(&els[i].label).is_none()).then(|| {
@@ -594,7 +644,7 @@ impl Fluid {
                 }
                 (b, u) => u.or(b),
             };
-            let (parent_t, parent_o, parent_h) = match els[i].parent {
+            let (mut parent_t, parent_o, parent_h) = match els[i].parent {
                 Some(p) => (els[p].transform, els[p].opacity, els[p].hidden),
                 None => (TSTransform::IDENTITY, 1.0, false),
             };
@@ -602,6 +652,19 @@ impl Fluid {
             // An inserted element is moved and placed where its area is drawn (see
             // inserts::show): really there, not drawn elsewhere than laid out.
             let insert = els[i].is_insert();
+            // Moved out of a part that isn't shown (drawn off screen as a ghost): moved from
+            // where it would be, so it's where it was put. The rest stays out of sight.
+            back[i] = els[i].parent.is_some_and(|p| back[p]);
+            if !back[i]
+                && !insert
+                && self.ghosts.iter().any(|g| els[i].path.strip_prefix(g.as_str()).is_some_and(|rest| rest.starts_with('/')))
+                && rule.as_ref().is_some_and(|r| {
+                    r.offset() != Vec2::ZERO || r.place.as_deref().and_then(|p| p.split_once(':')).is_some_and(|(_, target)| last.contains_key(target))
+                })
+            {
+                back[i] = true;
+                parent_t = TSTransform::from_translation(-GHOST) * parent_t;
+            }
             if insert {
                 off = Vec2::ZERO;
             }
@@ -880,7 +943,7 @@ impl Fluid {
 /// element blown up thousands of times (or shrunk to nothing) would stall the painter.
 fn bounded(mut t: TSTransform) -> TSTransform {
     t.scaling = if t.scaling.is_finite() { t.scaling.clamp(0.05, 20.0) } else { 1.0 };
-    let fit = |v: f32| if v.is_finite() { v.clamp(-20_000.0, 20_000.0) } else { 0.0 };
+    let fit = |v: f32| if v.is_finite() { v.clamp(-500_000.0, 500_000.0) } else { 0.0 };
     t.translation = Vec2::new(fit(t.translation.x), fit(t.translation.y));
     t
 }
@@ -952,6 +1015,7 @@ impl egui::Plugin for Fluid {
     fn on_begin_pass(&mut self, _ui: &mut Ui) {
         self.stack.clear();
         self.regions.clear();
+        self.ghosts.clear();
     }
 
     fn on_end_pass(&mut self, ui: &mut Ui) {
@@ -1314,9 +1378,81 @@ mod tests {
         assert!(matches!(back, Shape::Rect(r) if r.fill == Color32::RED));
     }
 
+    /// One pass: the `side` region at the left (shown, or a ghost), a button `Go` in it, and
+    /// `events`. Whether Go was clicked, and the text drawn on screen with where.
+    fn side_pass(ctx: &Context, shown: bool, events: Vec<egui::Event>) -> (bool, Vec<(String, Rect)>) {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let side = Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 600.0));
+        let mut clicked = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            let go = |ui: &mut Ui| {
+                ui.add_space(100.0);
+                clicked |= ui.button("Go").clicked();
+            };
+            if shown {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(side), |ui| region(ui, "side", go));
+            } else {
+                ghost(ui, "side", side, |ui| region(ui, "side", go));
+            }
+        });
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            let mut found = Vec::new();
+            collect_text(&cs.shape, LayerId::background(), &mut found);
+            texts.extend(found.into_iter().filter(|t| cs.clip_rect.intersects(t.1) && screen.intersects(t.1)).map(|t| (t.0, t.1)));
+        }
+        (clicked, texts)
+    }
+
+    fn click(at: Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        vec![vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]]
+    }
+
+    /// Regression: a button moved out of the sidebar (into the header) vanished when the
+    /// sidebar was closed: it's drawn by the sidebar, and a closed one draws nothing.
+    #[test]
+    fn what_was_moved_out_of_a_closed_part_stays_where_it_was_put() {
+        let ctx = Context::default();
+        install(&ctx);
+        let mut doc = FluidDoc::default();
+        doc::apply(&mut doc, &serde_json::json!({"set": [{"path": "side/button:Go", "dx": 400}]}), "you");
+        with(&ctx, |f| f.doc = Arc::new(doc));
+        assert!(moves_out(&ctx, "side") && !moves_out(&ctx, "composer"));
+        // Open, until the move has eased in.
+        for _ in 0..60 {
+            side_pass(&ctx, true, vec![]);
+        }
+        let go = |texts: &[(String, Rect)]| texts.iter().find(|t| t.0 == "Go").map(|t| t.1);
+        let (_, texts) = side_pass(&ctx, true, vec![]);
+        let open_at = go(&texts).expect("Go is drawn while open");
+        assert!(open_at.left() > 380.0, "moved: {open_at:?}");
+        // Closed: the same place, still drawn, and nothing of the rest.
+        for _ in 0..4 {
+            side_pass(&ctx, false, vec![]);
+        }
+        let (_, texts) = side_pass(&ctx, false, vec![]);
+        let closed_at = go(&texts).expect("Go is still drawn while closed");
+        assert!(closed_at.center().distance(open_at.center()) < 1.0, "{open_at:?} → {closed_at:?}");
+        assert_eq!(texts.len(), 1, "only Go: {texts:?}");
+        // Clicked where it's drawn; where the closed part was, nothing.
+        let mut clicked = false;
+        for events in click(closed_at.center()) {
+            clicked |= side_pass(&ctx, false, events).0;
+        }
+        assert!(clicked, "Go clicks where it's drawn");
+        let mut clicked = false;
+        for events in click(Pos2::new(closed_at.center().x - 400.0, closed_at.center().y)) {
+            clicked |= side_pass(&ctx, false, events).0;
+        }
+        assert!(!clicked, "nothing left where it was laid out");
+    }
+
     #[test]
     fn nested_scales_stay_drawable() {
         let t = bounded(TSTransform::new(Vec2::new(f32::INFINITY, 1e9), 6f32.powi(40)));
-        assert!(t.scaling <= 20.0 && t.translation.x == 0.0 && t.translation.y <= 20_000.0);
+        assert!(t.scaling <= 20.0 && t.translation.x == 0.0 && t.translation.y <= 500_000.0);
     }
 }
