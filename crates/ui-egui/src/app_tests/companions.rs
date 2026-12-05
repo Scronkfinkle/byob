@@ -212,6 +212,7 @@ fn the_page_lists_companions_and_opens_one() {
 fn the_new_flow_saves_the_look_and_reads_only() {
     let ctx = egui::Context::default();
     let (fake, mut app) = with_companions(&ALL);
+    assert!(!app.open_panel("companion-new"), "not before the engine listed them (a script's chat would open over it)");
     texts(&ctx, &mut app, 1100.0, vec![]);
     assert!(app.open_panel("companion-new"));
     let look = texts(&ctx, &mut app, 1100.0, vec![]);

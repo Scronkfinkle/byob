@@ -1153,6 +1153,8 @@ impl ByobApp {
             "footer-menu" => self.sidebar.open_footer_menu(),
             "projects" => self.page = Page::Projects,
             "routines" => self.open_routines(None),
+            // Once the engine listed them (a script's panel waits for the chat it opens first).
+            "companions" | "companion-new" if !self.companions.listed => return false,
             "companions" => self.open_companions(None),
             "companion-new" => {
                 self.companions.start_new();
@@ -3083,6 +3085,8 @@ mod app_tests {
             ServerMsg::State(state(Link::Ok, true)),
             ServerMsg::Workspaces { items: vec![ws], current: Some("w".into()), root: "/home/me/byob-workspaces".into(), support: Default::default() },
             ServerMsg::ChatOpened { chat: None, workspace: Some("w".into()) },
+            // The companions' panels open once the engine listed them.
+            ServerMsg::Companions { items: vec![], rooms: vec![] },
         ]);
         let ctx = egui::Context::default();
         let mut app = ByobApp::new(Box::new(fake.clone()), "test");

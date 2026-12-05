@@ -198,7 +198,7 @@ fn look_step(ui: &mut Ui, t: &Tokens, f: &mut Form) {
         ui.spacing_mut().item_spacing.x = 24.0;
         ui.vertical(|ui| {
             let shown = if f.name.trim().is_empty() { "?" } else { f.name.trim() };
-            avatar::avatar(ui, &f.look, shown, 88.0, None);
+            avatar::avatar(ui, &f.look, f.name.trim(), 88.0, None);
             ui.add_space(4.0);
             ui.label(RichText::new(shown).strong().color(t.text_strong));
         });

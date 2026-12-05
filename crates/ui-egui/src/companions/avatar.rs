@@ -54,7 +54,7 @@ const OUTLINE: &str = "phosphor";
 
 /// A name's hash: the same name always gets the same color and blob.
 fn hash(name: &str) -> u32 {
-    name.to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b))
+    name.trim().to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b))
 }
 
 /// Its color: its own, or one of the Spaces' colors picked by its name.
@@ -201,6 +201,7 @@ mod tests {
         assert_eq!(color(&own, "Wren"), Color32::from_rgb(255, 0, 0));
         let none = Look::default();
         assert_eq!(color(&none, "Wren"), color(&none, "wren"), "by name, case aside");
+        assert_eq!(color(&none, " Wren "), color(&none, "Wren"), "the New flow's preview, as typed, is the saved name's color");
         assert!(COLORS[..7].iter().any(|c| crate::sidebar::space_color(c, Color32::BLACK) == color(&none, "Robin")));
         // A broken color falls back to the name's.
         assert_eq!(color(&Look { color: "red".into(), ..Look::default() }, "Wren"), color(&none, "Wren"));
