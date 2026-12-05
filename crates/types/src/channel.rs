@@ -6,6 +6,10 @@
 //!
 //! The engine keeps them in `<config>/channels.json` ([`ChannelsFile`]), global (not per
 //! project). This module is the pure part: keys, codes, limits, the file's shape.
+//!
+//! What texts the phone is a [`Source`]: a routine (`routine:<id>`) or a companion
+//! (`companion:<id>`). Its daily cap, held lines and the messages it sent are kept by source;
+//! files from before companions keyed them by the bare routine id, which still reads.
 
 use std::collections::BTreeMap;
 
@@ -30,8 +34,12 @@ pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Most held lines kept per routine (older ones are dropped, and the batch says so).
 pub const MAX_HELD: usize = 50;
 /// Most messages to My phone in any hour, from everything together (a safety net against a
-/// loop; replies to the user's own messages count too).
+/// loop; replies to the user's own messages count too). Approvals don't count here: they
+/// have [`APPROVAL_HOURLY_CAP`] of their own, so a chatty routine or companion can't crowd
+/// out a question that blocks work.
 pub const HOURLY_CAP: usize = 30;
+/// Most approval texts to My phone in any hour (apart from [`HOURLY_CAP`]).
+pub const APPROVAL_HOURLY_CAP: usize = 30;
 
 /// Longest inbound text the engine keeps (characters); the rest is cut.
 pub const MAX_INBOUND_CHARS: usize = 4000;
@@ -96,6 +104,60 @@ pub fn cut(text: &str, max: usize) -> String {
     out
 }
 
+/// What texts the phone: a routine (`routine:<id>`) or a companion (`companion:<id>`). Read
+/// from a bare id (how files before companions named a routine) as that routine.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct Source(String);
+
+/// The prefix of a routine's [`Source`].
+pub const ROUTINE_SOURCE: &str = "routine:";
+/// The prefix of a companion's [`Source`].
+pub const COMPANION_SOURCE: &str = "companion:";
+
+impl Source {
+    pub fn routine(id: &str) -> Self {
+        Self(format!("{ROUTINE_SOURCE}{id}"))
+    }
+
+    pub fn companion(id: &str) -> Self {
+        Self(format!("{COMPANION_SOURCE}{id}"))
+    }
+
+    /// A stored source: `routine:<id>`, `companion:<id>`, any other `kind:rest` as it is, or a
+    /// bare routine id (files before companions).
+    pub fn read(s: &str) -> Self {
+        if s.contains(':') { Self(s.to_owned()) } else { Self::routine(s) }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The routine it is.
+    pub fn routine_id(&self) -> Option<&str> {
+        self.0.strip_prefix(ROUTINE_SOURCE).filter(|r| !r.is_empty())
+    }
+
+    /// The companion it is.
+    pub fn companion_id(&self) -> Option<&str> {
+        self.0.strip_prefix(COMPANION_SOURCE).filter(|r| !r.is_empty())
+    }
+}
+
+impl<'de> Deserialize<'de> for Source {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(Self::read(&s))
+    }
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// A person paired on a channel: their immutable platform id (Telegram's numeric user id,
 /// not the @username, which they can change and someone else can take).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +193,8 @@ pub enum Sent {
     Answer,
     /// Pairing, help and test messages: nothing to continue.
     Note,
+    /// byob's thanks for a thumbs up or down: a reply to it says why.
+    Feedback,
     #[serde(other)]
     Other,
 }
@@ -145,8 +209,9 @@ pub struct Delivered {
     pub reference: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub routine: Option<String>,
+    /// Who it was from (`routine` in files before companions: a bare routine id).
+    #[serde(default, alias = "routine", skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
     #[serde(default)]
     pub kind: Sent,
     #[serde(default)]
@@ -164,12 +229,13 @@ pub struct ChannelsFile {
     /// The latest messages delivered (newest last, at most [`MAX_RECENT`]).
     #[serde(default)]
     pub recent: Vec<Delivered>,
-    /// When each routine texted My phone (ms), within the last day: the daily cap.
+    /// When each source texted My phone (ms), within the last day: the daily cap.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub sent: BTreeMap<String, Vec<i64>>,
-    /// Lines held back by the daily cap, by routine (they go out as one message).
+    pub sent: BTreeMap<Source, Vec<i64>>,
+    /// Lines held back (by the daily cap, or a companion's quiet hours), by source (they go
+    /// out as one message).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub held: BTreeMap<String, Vec<String>>,
+    pub held: BTreeMap<Source, Vec<String>>,
 }
 
 impl ChannelsFile {
@@ -246,5 +312,25 @@ mod tests {
             serde_json::from_str(r#"{"peers":[{"channel":"a:b","peer":"9"}],"recent":[{"channel":"a:b","peer":"9","ref":"5","kind":"teleport"}]}"#).unwrap();
         assert_eq!(back.recent[0].kind, Sent::Other);
         assert!(back.paired("a:b", "9") && !back.paired("a:b", "8"));
+    }
+
+    /// A channels.json from before companions (routines by their bare id) still reads, as
+    /// routine sources, and is written back with the new keys.
+    #[test]
+    fn an_old_file_with_routine_keys_reads_as_routine_sources() {
+        let old = r#"{"peers":[{"channel":"a:b","peer":"9"}],
+            "recent":[{"channel":"a:b","peer":"9","ref":"5","chat":"c1","routine":"loom","kind":"report"}],
+            "sent":{"loom":[1,2]},"held":{"loom":["a find"]}}"#;
+        let f: ChannelsFile = serde_json::from_str(old).unwrap();
+        assert_eq!(f.recent[0].source, Some(Source::routine("loom")));
+        assert_eq!(f.sent.get(&Source::routine("loom")), Some(&vec![1, 2]));
+        assert_eq!(f.held.get(&Source::routine("loom")), Some(&vec!["a find".to_owned()]));
+        let text = serde_json::to_string(&f).unwrap();
+        assert!(text.contains(r#""source":"routine:loom""#) && text.contains(r#""routine:loom":[1,2]"#), "{text}");
+        assert_eq!(serde_json::from_str::<ChannelsFile>(&text).unwrap(), f, "and reads back the same");
+        let wren = Source::companion("wren");
+        assert_eq!((wren.companion_id(), wren.routine_id()), (Some("wren"), None));
+        assert_eq!(Source::read("companion:wren"), wren);
+        assert_eq!(Source::read("loom").routine_id(), Some("loom"));
     }
 }

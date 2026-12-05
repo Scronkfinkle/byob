@@ -21,10 +21,21 @@
 //!   Anything else gets a note: reply to go on, or `/new`. `/chats` lists the latest chats
 //!   and `/find WORDS` the ones that match, as buttons; a tap posts the chat's last answer in
 //!   its thread, and a reply to that goes on there. `/help` (and `/start`) says what works.
-//! - **Delivery.** Reports of routines whose Tell me includes Text me, approvals their runs
-//!   wait on, `text_me` (runs only), answers to the phone's messages. Off the engine thread,
-//!   in order, through one courier thread. Per routine at most [`DAILY_CAP`] texts a day
-//!   (beyond that they're held and go as one message); at most [`HOURLY_CAP`] an hour overall.
+//! - **Companions.** `@name text` and `/to name text` go to that companion's home chat as a
+//!   turn of yours (its persona, your chat's rules); a message that isn't a reply goes to the
+//!   only companion that reaches My phone, or with several a picker asks which (or a new
+//!   chat); `/companions` lists them as buttons. Its texts start with its glyph and name, and
+//!   `deliver` gets `sender {name, glyph}`.
+//! - **Delivery.** Reports of routines whose Tell me includes Text me, a companion's digests
+//!   (with 👍 / 👎: feedback on the digest, and a reply to the thanks says why), approvals
+//!   runs and companions working alone wait on (Allow, Deny, "Always for Wren" for a
+//!   companion, never for a must-confirm call), `text_me` (runs and companions' own work),
+//!   answers to the phone's messages. Off the engine thread, in order, through one courier
+//!   thread. Per source (a routine, a companion: [`Source`]) at most [`DAILY_CAP`] texts a day
+//!   (beyond that they're held and go as one message), and a companion's texts but approvals
+//!   wait out its quiet hours the same way; at most [`HOURLY_CAP`] an hour overall, approvals
+//!   apart ([`APPROVAL_HOURLY_CAP`]), so a chatty source can't block a question. A message to a
+//!   chat that is busy steers the reply that runs there.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -35,12 +46,14 @@ use std::time::Duration;
 
 use byob_plugins::backend::Backend;
 use byob_plugins::manifest::{ChannelPairing, ManifestChannel};
+use byob_protocol::companions::{ActivityItem, CompanionEventKind};
 use byob_protocol::phone::{ChannelOption, Pairing, PhoneState, PhoneView};
 use byob_protocol::{ApprovalAnswer, ClientMsg, PluginScope, ServerMsg, Step};
 use byob_types::channel::{
-    self as ch, CHANNEL_PHONE, CODE_TTL_MS, ChannelsFile, DAILY_CAP, DAY_MS, Delivered, HOURLY_CAP, MAX_HELD, MAX_INBOUND_CHARS, MAX_INBOUND_PER_MINUTE,
-    MAX_PEER_CHARS, MAX_PENDING_CODES, MAX_RECENT, Peer, PhoneTarget, Sent,
+    self as ch, APPROVAL_HOURLY_CAP, CHANNEL_PHONE, CODE_TTL_MS, ChannelsFile, DAILY_CAP, DAY_MS, Delivered, HOURLY_CAP, MAX_HELD, MAX_INBOUND_CHARS,
+    MAX_INBOUND_PER_MINUTE, MAX_PEER_CHARS, MAX_PENDING_CODES, MAX_RECENT, Peer, PhoneTarget, Sent, Source,
 };
+use byob_types::origin::Origin;
 use serde_json::{Value, json};
 
 use crate::{ClientId, Engine, Input};
@@ -60,7 +73,13 @@ const MAX_ANSWER_CHARS: usize = 3000;
 /// The peer of a channel with nothing to pair (its settings say where messages go).
 const UNPAIRED_PEER: &str = "me";
 /// What paired phones can do (`/help`, `/start`, a command byob doesn't know).
-pub(crate) const HELP: &str = "This is byob. From here you can:\n• reply to one of my messages to keep talking about it (your reply goes into that chat)\n• /new to start a new chat (or /new and what it's about)\n• /chats for your latest chats, /find and some words to look for one\n• tap a button to answer a question I asked";
+pub(crate) const HELP: &str = "This is byob. From here you can:\n• reply to one of my messages to keep talking about it (your reply goes into that chat)\n• /new to start a new chat (or /new and what it's about)\n• /chats for your latest chats, /find and some words to look for one\n• @name and a message (or /to name and a message) to talk to one of your companions; /companions lists them\n• tap a button to answer a question I asked";
+/// Said to a button whose request is gone (answered elsewhere, or byob restarted since).
+const ENDED: &str = "That request already ended: it was already answered, or byob restarted since.";
+/// The header of a companion's texts when it has no glyph.
+const COMPANION_MARK: &str = "✨";
+/// Most companion pickers and digest buttons remembered.
+const MAX_PICKERS: usize = 20;
 /// Said to `/new` without text.
 const NEW_CHAT: &str = "OK, a new chat: what's it about?";
 /// Said to a message that isn't a reply (or a command).
@@ -94,6 +113,27 @@ struct Picks {
     n: u64,
 }
 
+/// Companions offered as buttons (`/companions`, or which one a message is for): a tap picks
+/// one; with `text`, that message goes to it (or to a new chat: `{token}:new`).
+#[derive(Debug, Clone)]
+struct Picker {
+    channel: String,
+    peer: String,
+    companions: Vec<String>,
+    text: Option<String>,
+    n: u64,
+}
+
+/// A digest's 👍 / 👎: feedback on `entry` of `chat`, by `companion`.
+#[derive(Debug, Clone)]
+struct Thumbs {
+    channel: String,
+    peer: String,
+    chat: String,
+    entry: u64,
+    n: u64,
+}
+
 /// Most chats `/chats` and `/find` offer.
 const MAX_PICKS: usize = 8;
 /// Most `/chats` and `/find` lists remembered.
@@ -109,7 +149,8 @@ pub(crate) struct FromPhone {
 /// What a delivery was for (what happens when it's done).
 pub(crate) struct Link {
     chat: Option<String>,
-    routine: Option<String>,
+    /// Who it's from (a routine, a companion): its header, its cap.
+    source: Option<Source>,
     kind: Sent,
     /// Tell this client if it fails (Send a test message).
     client: Option<ClientId>,
@@ -117,15 +158,17 @@ pub(crate) struct Link {
     reply: Option<Sender<Result<String, String>>>,
     /// The approval or question it asks (a reply to it may answer it).
     step: Option<u64>,
+    /// The thanks for feedback on (chat, entry): a reply to it says why.
+    feedback: Option<(String, u64)>,
 }
 
 impl Link {
     fn note() -> Self {
-        Self { chat: None, routine: None, kind: Sent::Note, client: None, reply: None, step: None }
+        Self { chat: None, source: None, kind: Sent::Note, client: None, reply: None, step: None, feedback: None }
     }
 
-    fn chat(chat: &str, routine: Option<&str>, kind: Sent) -> Self {
-        Self { chat: Some(chat.to_owned()), routine: routine.map(str::to_owned), kind, client: None, reply: None, step: None }
+    fn chat(chat: &str, source: Option<Source>, kind: Sent) -> Self {
+        Self { chat: Some(chat.to_owned()), source, kind, client: None, reply: None, step: None, feedback: None }
     }
 }
 
@@ -183,6 +226,16 @@ pub(crate) struct Messaging {
     inbound: BTreeMap<(String, String), VecDeque<i64>>,
     /// Sends to My phone in the last hour.
     hour: VecDeque<i64>,
+    /// Approval texts in the last hour (a budget of their own).
+    approvals_hour: VecDeque<i64>,
+    /// Companion pickers sent, by their message's button token.
+    pickers: BTreeMap<String, Picker>,
+    /// Digests' 👍 / 👎, by button token.
+    thumbs: BTreeMap<String, Thumbs>,
+    /// Pickers and thumbs sent so far (the oldest go first).
+    buttons_made: u64,
+    /// Thanks for feedback, by (channel, peer, message ref): a reply says why, on (chat, entry).
+    why: BTreeMap<(String, String, String), (String, u64)>,
     wrong_codes: VecDeque<i64>,
     /// Messages dropped from senders who aren't paired.
     pub(crate) ignored: u64,
@@ -295,9 +348,27 @@ impl Messaging {
         true
     }
 
-    /// Room under the daily cap for `routine`; takes a slot if there is.
-    fn daily_slot(&mut self, routine: &str, now: i64) -> bool {
-        let sent = self.file.sent.entry(routine.to_owned()).or_default();
+    /// Room in the last hour's approval texts (their own budget); takes a slot if there is.
+    fn approval_slot(&mut self, now: i64) -> bool {
+        while self.approvals_hour.front().is_some_and(|t| now.saturating_sub(*t) >= 60 * 60 * 1000) {
+            self.approvals_hour.pop_front();
+        }
+        if self.approvals_hour.len() >= APPROVAL_HOURLY_CAP {
+            return false;
+        }
+        self.approvals_hour.push_back(now);
+        true
+    }
+
+    /// The next number for a picker or digest's buttons.
+    fn made(&mut self) -> u64 {
+        self.buttons_made = self.buttons_made.saturating_add(1);
+        self.buttons_made
+    }
+
+    /// Room under the daily cap for `source`; takes a slot if there is.
+    fn daily_slot(&mut self, source: &Source, now: i64) -> bool {
+        let sent = self.file.sent.entry(source.clone()).or_default();
         sent.retain(|t| now.saturating_sub(*t) < DAY_MS);
         if sent.len() >= DAILY_CAP {
             return false;
@@ -318,6 +389,48 @@ impl Messaging {
         q.push_back(now);
         true
     }
+}
+
+/// What a companion's texts start with: its glyph (initials or an emoji), else ✨.
+fn companion_mark(c: &byob_types::companion::Companion) -> &str {
+    let g = c.look.glyph.trim();
+    if g.is_empty() { COMPANION_MARK } else { g }
+}
+
+/// Keep at most [`MAX_PICKERS`] of a token map, the oldest (`n`) going first.
+fn keep_latest<T>(map: &mut BTreeMap<String, T>, n: impl Fn(&T) -> u64) {
+    while map.len() > MAX_PICKERS {
+        let Some(k) = map.iter().min_by_key(|(_, v)| n(v)).map(|(k, _)| k.clone()) else { break };
+        map.remove(&k);
+    }
+}
+
+/// `text` starts with `name` (any case), then a space, `:`, `,` or the end: the rest, trimmed.
+fn after_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let n = name.chars().count();
+    if n == 0 || text.chars().count() < n {
+        return None;
+    }
+    let end = text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    let (head, rest) = (text.get(..end)?, text.get(end..)?);
+    if head.to_lowercase() != name.to_lowercase() {
+        return None;
+    }
+    match rest.chars().next() {
+        None => Some(""),
+        Some(c) if c.is_whitespace() || matches!(c, ':' | ',') => Some(rest.trim_start().trim_start_matches([':', ',']).trim()),
+        _ => None,
+    }
+}
+
+/// What happened to a capped text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Capped {
+    Sent,
+    /// Held: its source already sent [`DAILY_CAP`] today.
+    Held,
+    /// Held: its companion's quiet hours.
+    Quiet,
 }
 
 /// A field of a backend message, as text, capped.
@@ -611,6 +724,9 @@ impl Engine {
         self.messaging.file.recent.retain(|d| d.channel != t.channel || d.peer != t.peer);
         self.messaging.buttons.retain(|_, b| b.channel != t.channel || b.peer != t.peer);
         self.messaging.starting.retain(|(c, p)| *c != t.channel || *p != t.peer);
+        self.messaging.pickers.retain(|_, x| x.channel != t.channel || x.peer != t.peer);
+        self.messaging.thumbs.retain(|_, x| x.channel != t.channel || x.peer != t.peer);
+        self.messaging.why.retain(|(c, p, _), _| *c != t.channel || *p != t.peer);
         self.messaging.save();
         if let Some((plugin, id)) = ch::split_key(&t.channel).map(|(p, c)| (p.to_owned(), c.to_owned())) {
             if let Some(c) = self.channel(&t.channel)
@@ -692,12 +808,30 @@ impl Engine {
                 "new" => self.phone_new(&key, &peer, rest.to_owned()),
                 "chats" | "list" => self.phone_chats(&key, &peer, ""),
                 "find" | "search" => self.phone_chats(&key, &peer, rest),
+                "companions" => self.phone_companions(&key, &peer, None),
+                "to" => self.phone_to(&key, &peer, rest),
                 _ => self.deliver_to(&key, &peer, HELP.into(), Vec::new(), None, Link::note()),
             };
         }
         let starting = self.messaging.starting.remove(&(key.clone(), peer.clone()));
         let found = reply_to.and_then(|r| self.messaging.file.recent.iter().rev().find(|d| d.channel == key && d.peer == peer && d.reference == r).cloned());
+        // `@name …`: to that companion, whatever it replies to (but an approval it answers).
+        let at = text.strip_prefix('@').and_then(|t| self.companion_named(t));
+        let why = found
+            .as_ref()
+            .filter(|d| d.kind == Sent::Feedback)
+            .and_then(|d| self.messaging.why.get(&(key.clone(), peer.clone(), d.reference.clone())).cloned());
         match found {
+            Some(Delivered { kind, .. }) if kind != Sent::Approval && at.is_some() && !text.is_empty() => {
+                if let Some((id, rest)) = at {
+                    self.phone_to_companion(&key, &peer, &id, rest);
+                }
+            }
+            Some(_) if why.is_some() && !text.is_empty() => {
+                if let Some((chat, entry)) = why {
+                    self.phone_why(&key, &peer, &chat, entry, &text);
+                }
+            }
             Some(d) if d.kind == Sent::Approval => {
                 let step = self.messaging.asked.get(&(key.clone(), peer.clone(), d.reference.clone())).copied();
                 let free =
@@ -714,15 +848,203 @@ impl Engine {
                         self.deliver_to(&key, &peer, "Tap a button on that message to answer it (or open byob).".into(), Vec::new(), None, Link::note())
                     }
                     // Answered already: like any message about the chat, a reply goes on there.
-                    (_, Some(chat)) if !text.is_empty() => self.phone_reply(&key, &peer, &chat, d.routine.as_deref(), text),
-                    _ => self.deliver_to(&key, &peer, "That was already answered, or the run has ended.".into(), Vec::new(), None, Link::note()),
+                    (_, Some(chat)) if !text.is_empty() => self.phone_reply(&key, &peer, &chat, text),
+                    _ => self.deliver_to(&key, &peer, ENDED.into(), Vec::new(), None, Link::note()),
                 }
             }
-            Some(Delivered { chat: Some(chat), routine, .. }) if !text.is_empty() => self.phone_reply(&key, &peer, &chat, routine.as_deref(), text),
+            Some(Delivered { chat: Some(chat), .. }) if !text.is_empty() => self.phone_reply(&key, &peer, &chat, text),
             _ if text.is_empty() => self.deliver_to(&key, &peer, "byob only reads text messages from here for now.".into(), Vec::new(), None, Link::note()),
             _ if starting => self.phone_new(&key, &peer, text),
-            _ => self.deliver_to(&key, &peer, REPLY_OR_NEW.into(), Vec::new(), None, Link::note()),
+            _ => match at {
+                Some((id, rest)) => self.phone_to_companion(&key, &peer, &id, rest),
+                None => self.phone_unaddressed(&key, &peer, text),
+            },
         }
+    }
+
+    // ---- companions ---------------------------------------------------------------------
+
+    /// The companion `text` starts with the name (or id) of, longest name first, and the rest.
+    fn companion_named(&self, text: &str) -> Option<(String, String)> {
+        let text = text.trim_start();
+        let mut best: Option<(usize, String, String)> = None;
+        for c in &self.companions.list.companions {
+            for name in [c.name.as_str(), c.id.as_str()] {
+                if let Some(rest) = after_name(text, name)
+                    && best.as_ref().is_none_or(|(n, _, _)| name.chars().count() > *n)
+                {
+                    best = Some((name.chars().count(), c.id.clone(), rest.to_owned()));
+                }
+            }
+        }
+        best.map(|(_, id, rest)| (id, rest))
+    }
+
+    /// The companions that reach My phone (their "Reach me" includes it).
+    fn phone_companion_ids(&self) -> Vec<String> {
+        self.companions.list.companions.iter().filter(|c| c.reaches(CHANNEL_PHONE)).map(|c| c.id.clone()).collect()
+    }
+
+    /// `/to NAME TEXT`.
+    fn phone_to(&mut self, key: &str, peer: &str, rest: &str) {
+        if rest.is_empty() {
+            return self.phone_companions(key, peer, None);
+        }
+        match self.companion_named(rest) {
+            Some((id, text)) => self.phone_to_companion(key, peer, &id, text),
+            None => {
+                let name = ch::cut(rest.split_whitespace().next().unwrap_or_default(), 40);
+                let text = format!("There's no companion called \"{name}\". /companions lists yours.");
+                self.deliver_to(key, peer, text, Vec::new(), None, Link::note());
+            }
+        }
+    }
+
+    /// A message for companion `id`: a turn of yours in its home chat (its last answer there,
+    /// when there's no text).
+    fn phone_to_companion(&mut self, key: &str, peer: &str, id: &str, text: String) {
+        let home = match self.companion_home(id) {
+            Ok(home) => home,
+            Err(e) => return self.deliver_to(key, peer, format!("Couldn't reach it: {e}"), Vec::new(), None, Link::note()),
+        };
+        if text.trim().is_empty() {
+            return self.phone_resume(key, peer, &home);
+        }
+        log::info!("channel {key}: a message for companion {id}");
+        self.phone_reply(key, peer, &home, text);
+    }
+
+    /// A message that isn't a reply, a command or `@name`: to the only companion that reaches
+    /// the phone; with several, a picker; with none, how threads work.
+    fn phone_unaddressed(&mut self, key: &str, peer: &str, text: String) {
+        let ids = self.phone_companion_ids();
+        match ids.as_slice() {
+            [] => self.deliver_to(key, peer, REPLY_OR_NEW.into(), Vec::new(), None, Link::note()),
+            [one] => {
+                let one = one.clone();
+                self.phone_to_companion(key, peer, &one, text);
+            }
+            _ => self.phone_companions(key, peer, Some(text)),
+        }
+    }
+
+    /// The companions as buttons: `/companions` (a tap opens its home chat's thread), or which
+    /// one `text` is for (a tap sends it there; "New chat" starts one with it).
+    fn phone_companions(&mut self, key: &str, peer: &str, text: Option<String>) {
+        let ids: Vec<String> = match &text {
+            Some(_) => self.phone_companion_ids(),
+            None => self.companions.list.companions.iter().map(|c| c.id.clone()).collect(),
+        };
+        if ids.is_empty() {
+            let none = "You have no companions yet. Make one in byob: Companions → New.";
+            return self.deliver_to(key, peer, none.into(), Vec::new(), None, Link::note());
+        }
+        let t = token();
+        let mut buttons: Vec<(String, String)> = ids
+            .iter()
+            .enumerate()
+            .filter_map(|(i, id)| self.companion(id).map(|c| (format!("{t}:p{i}"), ch::cut(&format!("{} {}", companion_mark(c), c.name), 60))))
+            .collect();
+        let said = match &text {
+            Some(_) => {
+                buttons.push((format!("{t}:new"), "💬 New chat".into()));
+                "Who is that for? Tap a companion, or start a new chat with it."
+            }
+            None => "Your companions: tap one to pick up its chat, or send @name and a message.",
+        };
+        let n = self.messaging.made();
+        self.messaging.pickers.insert(t, Picker { channel: key.to_owned(), peer: peer.to_owned(), companions: ids, text, n });
+        keep_latest(&mut self.messaging.pickers, |p| p.n);
+        self.deliver_to(key, peer, said.into(), buttons, None, Link::note());
+    }
+
+    /// A picker's button: `p<N>` (a companion) or `new`.
+    fn phone_picked(&mut self, key: &str, peer: &str, token: &str, pressed: &str) {
+        let Some(p) = self.messaging.pickers.get(token).cloned() else { return };
+        if pressed == "new" {
+            self.messaging.pickers.remove(token);
+            return match p.text {
+                Some(text) => self.phone_new(key, peer, text),
+                None => log::info!("channel {key}: a picker button byob doesn't know"),
+            };
+        }
+        let Some(id) = pressed.strip_prefix('p').and_then(|n| n.parse::<usize>().ok()).and_then(|n| p.companions.get(n)).cloned() else {
+            return log::info!("channel {key}: a picker button byob doesn't know");
+        };
+        if self.companion(&id).is_none() {
+            return self.deliver_to(key, peer, "That companion isn't in byob any more.".into(), Vec::new(), None, Link::note());
+        }
+        // A message goes once; the list can be tapped again.
+        if p.text.is_some() {
+            self.messaging.pickers.remove(token);
+        }
+        self.phone_to_companion(key, peer, &id, p.text.unwrap_or_default());
+    }
+
+    /// A digest's 👍 (`+`) or 👎 (`-`).
+    fn phone_thumb(&mut self, key: &str, peer: &str, token: &str, pressed: &str) {
+        let Some(t) = self.messaging.thumbs.get(token).cloned() else { return };
+        let (signal, mark) = match pressed {
+            "+" => ("up", "👍"),
+            "-" => ("down", "👎"),
+            _ => return log::info!("channel {key}: a feedback button byob doesn't know"),
+        };
+        let source = self.source_of_chat(&t.chat);
+        match crate::companions::learn::feedback(self, &t.chat, t.entry, signal, "") {
+            Ok(()) => {
+                log::info!("channel {key}: feedback {signal} from the phone");
+                let link = Link { feedback: Some((t.chat.clone(), t.entry)), ..Link::chat(&t.chat, source, Sent::Feedback) };
+                self.deliver_to(key, peer, format!("Noted {mark}. Reply to this message to say why, if you like."), Vec::new(), None, link);
+            }
+            Err(e) => self.deliver_to(key, peer, format!("Couldn't note that: {e}"), Vec::new(), None, Link::note()),
+        }
+    }
+
+    /// A reply to the thanks for feedback: why.
+    fn phone_why(&mut self, key: &str, peer: &str, chat: &str, entry: u64, text: &str) {
+        let source = self.source_of_chat(chat);
+        let why = ch::cut(text, byob_protocol::companions::MAX_FEEDBACK_CHARS);
+        let said = match crate::companions::learn::feedback(self, chat, entry, "note", &why) {
+            Ok(()) => "Thanks: that's noted with your feedback.".to_owned(),
+            Err(e) => format!("Couldn't note that: {e}"),
+        };
+        self.deliver_to(key, peer, said, Vec::new(), None, Link::chat(chat, source, Sent::Note));
+    }
+
+    /// Who texts about `chat`: its companion, else the routine whose run it is.
+    fn source_of_chat(&self, chat: &str) -> Option<Source> {
+        if let Some(id) = self.actor_of_chat(chat) {
+            return Some(Source::companion(&id));
+        }
+        let row = self.store.chat(chat).ok().flatten()?;
+        Origin::parse(row.origin.as_deref()?).routine().map(Source::routine)
+    }
+
+    /// Who texts about turn `entry`: its companion, else its routine.
+    fn source_of_turn(&self, entry: u64) -> Option<Source> {
+        let run = self.turns.get(&entry)?;
+        match (&run.actor, &run.routine) {
+            (Some(a), _) => Some(Source::companion(&a.companion)),
+            (None, Some(r)) => Some(Source::routine(r)),
+            (None, None) => None,
+        }
+    }
+
+    /// Note in companion `id`'s activity that a text didn't go out (so the desktop shows it).
+    fn untexted(&mut self, id: &str, title: &str, why: &str) {
+        if self.companion(id).is_none() {
+            return;
+        }
+        let at = self.now_ms();
+        let item = ActivityItem {
+            at,
+            kind: "untexted".into(),
+            title: title.to_owned(),
+            body: why.to_owned(),
+            status: Some("failed".into()),
+            ..ActivityItem::default()
+        };
+        self.activity(id, item);
     }
 
     /// A new chat from the phone, with `text` as its first message (the new-chat defaults:
@@ -735,17 +1057,25 @@ impl Engine {
         match self.create_chat(None, &text) {
             Ok(chat) => {
                 log::info!("channel {key}: a new chat from the phone");
-                self.phone_reply(key, peer, &chat, None, text);
+                self.phone_reply(key, peer, &chat, text);
             }
             Err(e) => self.deliver_to(key, peer, format!("Couldn't start a chat: {e}"), Vec::new(), None, Link::note()),
         }
     }
 
-    /// A button pressed on the phone: `TOKEN:y`, `TOKEN:n`, or `TOKEN:N` (a question's Nth choice).
+    /// A button pressed on the phone: `TOKEN:y`, `TOKEN:n`, `TOKEN:a` (always), `TOKEN:N` (a
+    /// question's Nth choice), `TOKEN:cN` (a chat), `TOKEN:pN` / `TOKEN:new` (a companion
+    /// picker), `TOKEN:+` / `TOKEN:-` (a digest's thumbs).
     fn phone_button(&mut self, key: &str, peer: &str, button: &str) {
         let Some((token, pressed)) = button.rsplit_once(':') else {
             return log::info!("channel {key}: a button byob doesn't know");
         };
+        if self.messaging.pickers.get(token).is_some_and(|p| p.channel == key && p.peer == peer) {
+            return self.phone_picked(key, peer, token, pressed);
+        }
+        if self.messaging.thumbs.get(token).is_some_and(|t| t.channel == key && t.peer == peer) {
+            return self.phone_thumb(key, peer, token, pressed);
+        }
         if let Some(picks) = self.messaging.picks.get(token).filter(|p| p.channel == key && p.peer == peer) {
             let chat = pressed.strip_prefix('c').and_then(|n| n.parse::<usize>().ok()).and_then(|n| picks.chats.get(n)).cloned();
             return match chat {
@@ -757,7 +1087,7 @@ impl Engine {
         let pending = b.as_ref().and_then(|b| self.pending.get(&b.step)).map(|p| p.step.clone());
         let (Some(b), Some(step)) = (b, pending) else {
             self.messaging.buttons.remove(token);
-            return self.deliver_to(key, peer, "That was already answered, or the run has ended.".into(), Vec::new(), None, Link::note());
+            return self.deliver_to(key, peer, ENDED.into(), Vec::new(), None, Link::note());
         };
         let about = self.about_step(b.step);
         let choice = step.ask.as_ref().and_then(|a| a.choice.as_ref());
@@ -778,10 +1108,15 @@ impl Engine {
                     _ => ApprovalAnswer::Deny,
                 };
                 log::info!("channel {key}: {answer:?} from the phone");
+                // "Always" in a companion's own work is for it alone.
+                let alone = self.pending.get(&b.step).and_then(|p| self.unattended_companion(p.entry)).and_then(|c| self.companion(&c)).map(|c| c.name.clone());
                 self.answer(b.step, answer);
                 match answer {
                     ApprovalAnswer::Deny => format!("Denied: {}. It goes on without it.", step.title),
-                    ApprovalAnswer::Always => format!("Allowed: {}, and from now on without asking. It goes on.", step.title),
+                    ApprovalAnswer::Always => match alone {
+                        Some(name) => format!("Allowed: {}, and for {name} from now on without asking. It goes on.", step.title),
+                        None => format!("Allowed: {}, and from now on without asking. It goes on.", step.title),
+                    },
                     _ => format!("Allowed: {}. It goes on.", step.title),
                 }
             }
@@ -836,51 +1171,67 @@ impl Engine {
         self.deliver_to(key, peer, text, buttons, None, Link::note());
     }
 
-    /// A chat's button: 🔁 and the routine for a run, 💬 and the title, and how long ago.
+    /// A chat's button: 🔁 and the routine for a run, a companion's glyph and the title for
+    /// its chats, 💬 and the title, and how long ago.
     fn chat_label(&self, c: &byob_store::Chat, now: i64) -> String {
-        let name = match c.origin.as_deref().and_then(|o| byob_types::origin::routine_of(Some(o))).and_then(|r| self.routines.list.get(r)) {
-            Some(r) => format!("🔁 {}", r.name),
-            None => format!("💬 {}", c.title),
+        let origin = c.origin.as_deref().map(Origin::parse);
+        let name = match (
+            origin.as_ref().and_then(Origin::routine).and_then(|r| self.routines.list.get(r)),
+            origin.as_ref().and_then(Origin::companion).and_then(|id| self.companion(id)),
+        ) {
+            (Some(r), _) => format!("🔁 {}", r.name),
+            (None, Some(comp)) => format!("{} {}", companion_mark(comp), c.title),
+            (None, None) => format!("💬 {}", c.title),
         };
         format!("{} · {}", ch::cut(name.trim(), 40), ago(now.saturating_sub(c.updated_at)))
     }
 
     /// A chat picked from `/chats` or `/find`: its last answer, in its thread (a reply goes on there).
     fn phone_resume(&mut self, key: &str, peer: &str, chat: &str) {
-        let Ok(Some(row)) = self.store.chat(chat) else {
+        if !matches!(self.store.chat(chat), Ok(Some(_))) {
             return self.deliver_to(key, peer, "That chat isn't in byob any more.".into(), Vec::new(), None, Link::note());
-        };
+        }
         let last = self.store.last_reply(chat).ok().flatten().map(|t| ch::cut(t.trim(), 600));
         let text = match last {
             Some(t) => format!("Last: {t}\n\nReply to this message to continue."),
             None => "Nothing answered here yet. Reply to this message to continue.".to_owned(),
         };
-        // A routine's run is linked to its routine; a companion's chat isn't a routine's.
-        let routine = byob_types::origin::routine_of(row.origin.as_deref());
-        self.deliver_to(key, peer, text, Vec::new(), None, Link::chat(chat, routine, Sent::Answer));
+        // A routine's run is linked to its routine, a companion's chat to its companion.
+        let source = self.source_of_chat(chat);
+        self.deliver_to(key, peer, text, Vec::new(), None, Link::chat(chat, source, Sent::Answer));
     }
 
     /// What an answer to approval `step` is about: its chat (a reply to it goes on there).
     fn about_step(&self, step: u64) -> Link {
-        match self.pending.get(&step).and_then(|p| self.turns.get(&p.entry)) {
-            Some(run) => Link::chat(&run.chat, run.routine.as_deref(), Sent::Answer),
+        match self.pending.get(&step).and_then(|p| self.turns.get(&p.entry).map(|run| (p.entry, run))) {
+            Some((entry, run)) => Link::chat(&run.chat, self.source_of_turn(entry), Sent::Answer),
             None => Link::note(),
         }
     }
 
-    /// A reply from the phone to a message about `chat`: a user message there.
-    fn phone_reply(&mut self, key: &str, peer: &str, chat: &str, routine: Option<&str>, text: String) {
+    /// A reply from the phone to a message about `chat`: a user message there. While a reply
+    /// runs there it steers it (the reply gets it at its next step; if it ends first, the
+    /// message starts the next turn), and the answer comes back to the phone either way.
+    fn phone_reply(&mut self, key: &str, peer: &str, chat: &str, text: String) {
         let from = FromPhone { channel: key.to_owned(), peer: peer.to_owned() };
         if self.store.chat(chat).ok().flatten().is_none() {
             return self.deliver_to(key, peer, "That chat isn't in byob any more.".into(), Vec::new(), None, Link::note());
         }
+        let source = self.source_of_chat(chat);
         if self.chat_busy(chat) {
-            match self.enqueue_from(chat, text) {
+            match self.enqueue_from(chat, text, true) {
                 Ok(id) => {
-                    self.messaging.queued.insert(id, from);
+                    self.messaging.queued.insert(id, from.clone());
+                    // The reply it steers answers the phone too.
+                    for run in self.turns.values_mut().filter(|t| t.chat == chat && t.phone.is_none()) {
+                        run.phone = Some(from.clone());
+                    }
+                    let who =
+                        source.as_ref().and_then(Source::companion_id).and_then(|id| self.companion(id)).map_or_else(|| "byob".to_owned(), |c| c.name.clone());
                     // In the chat's thread, like every message about it (a reply to it goes on there).
-                    let link = Link::chat(chat, routine, Sent::Answer);
-                    self.deliver_to(key, peer, "byob is still working on that; your message goes in when it's done.".into(), Vec::new(), None, link);
+                    let link = Link::chat(chat, source, Sent::Answer);
+                    let said = format!("{who} is still working on that; your message reaches it at its next step.");
+                    self.deliver_to(key, peer, said, Vec::new(), None, link);
                 }
                 Err(e) => self.deliver_to(key, peer, format!("Couldn't pass that on: {e}"), Vec::new(), None, Link::note()),
             }
@@ -890,7 +1241,7 @@ impl Engine {
         let started = self.begin_turn_in(chat, text, Vec::new());
         self.messaging.next_turn = None;
         if let Err(e) = started {
-            self.deliver_to(key, peer, format!("Couldn't pass that on: {e}"), Vec::new(), None, Link::chat(chat, routine, Sent::Note));
+            self.deliver_to(key, peer, format!("Couldn't pass that on: {e}"), Vec::new(), None, Link::chat(chat, source, Sent::Note));
         }
     }
 
@@ -961,18 +1312,26 @@ impl Engine {
             if let Some(chat) = &link.chat {
                 o.insert("chat".into(), Value::String(chat.clone()));
             }
-            if let Some(r) = &link.routine {
-                o.insert("routine".into(), Value::String(r.clone()));
+            if let Some(r) = link.source.as_ref().and_then(Source::routine_id) {
+                o.insert("routine".into(), Value::String(r.to_owned()));
+            }
+            // Who it's from, for a backend that shows senders (old ones ignore it).
+            if let Some(c) = link.source.as_ref().and_then(Source::companion_id).and_then(|id| self.companion(id)) {
+                o.insert("sender".into(), json!({"name": c.name, "glyph": c.look.glyph}));
             }
         }
         self.courier(Job { backend, method: "deliver", params, after: After::Delivered { channel: key.to_owned(), peer: peer.to_owned(), link } });
     }
 
-    /// The first line of a message about a chat: 🔁 and the routine's name for a run, 💬 and
-    /// the title for any other chat.
+    /// The first line of a message about a chat: 🔁 and the routine's name for a run, a
+    /// companion's glyph and name for anything from it (about a chat or not), 💬 and the title
+    /// for any other chat.
     fn header(&self, link: &Link) -> Option<String> {
+        if let Some(c) = link.source.as_ref().and_then(Source::companion_id).and_then(|id| self.companion(id)) {
+            return Some(ch::cut(&format!("{} {}", companion_mark(c), c.name), 80));
+        }
         let chat = link.chat.as_deref()?;
-        let line = match link.routine.as_deref().and_then(|r| self.routines.list.get(r)) {
+        let line = match link.source.as_ref().and_then(Source::routine_id).and_then(|r| self.routines.list.get(r)) {
             Some(r) => format!("🔁 {}", r.name),
             None => format!("💬 {}", self.store.chat(chat).ok().flatten()?.title),
         };
@@ -991,25 +1350,31 @@ impl Engine {
         Ok(())
     }
 
-    /// A routine's text to My phone, under its daily cap; beyond it, `line` is held for a
-    /// batch. `Ok(false)`: held.
-    fn deliver_capped(&mut self, routine: &str, text: String, line: String, link: Link) -> Result<bool, String> {
+    /// Whether `source` is a companion in its quiet hours now.
+    fn quiet_now(&self, source: &Source) -> bool {
+        source.companion_id().is_some_and(|id| self.companion_quiet(id, self.now_ms()))
+    }
+
+    /// A source's text to My phone, under its daily cap and outside its quiet hours; else
+    /// `line` is held for a batch.
+    fn deliver_capped(&mut self, source: &Source, text: String, line: String, buttons: Vec<(String, String)>, link: Link) -> Result<Capped, String> {
         if self.messaging.file.phone.is_none() {
             return Err("My phone isn't set up (Settings → Plugins → My phone)".into());
         }
         let now = self.now_ms();
-        if !self.messaging.daily_slot(routine, now) {
-            let held = self.messaging.file.held.entry(routine.to_owned()).or_default();
+        let quiet = self.quiet_now(source);
+        if quiet || !self.messaging.daily_slot(source, now) {
+            let held = self.messaging.file.held.entry(source.clone()).or_default();
             held.push(ch::cut(&line, 200));
             if held.len() > MAX_HELD {
                 held.remove(0);
             }
             self.messaging.save();
-            log::info!("routine {routine}: daily text cap reached; held for a batch");
-            return Ok(false);
+            log::info!("{source}: {}; held for a batch", if quiet { "quiet hours" } else { "daily text cap reached" });
+            return Ok(if quiet { Capped::Quiet } else { Capped::Held });
         }
         self.messaging.save();
-        self.deliver_phone(text, Vec::new(), link).map(|()| true)
+        self.deliver_phone(text, buttons, link).map(|()| Capped::Sent)
     }
 
     /// A delivery finished.
@@ -1022,12 +1387,19 @@ impl Engine {
                     self.messaging.asked.retain(|_, s| pending.contains_key(s));
                     self.messaging.asked.insert((channel.clone(), peer.clone(), reference.clone()), step);
                 }
+                if let (Some(reference), Some(about)) = (&reference, &link.feedback) {
+                    self.messaging.why.insert((channel.clone(), peer.clone(), reference.clone()), about.clone());
+                    while self.messaging.why.len() > MAX_BUTTONS {
+                        let Some(k) = self.messaging.why.keys().next().cloned() else { break };
+                        self.messaging.why.remove(&k);
+                    }
+                }
                 if let Some(reference) = reference
                     && link.kind != Sent::Note
                 {
                     let now = self.now_ms();
                     let f = &mut self.messaging.file;
-                    f.recent.push(Delivered { channel, peer, reference, chat: link.chat.clone(), routine: link.routine.clone(), kind: link.kind, at: now });
+                    f.recent.push(Delivered { channel, peer, reference, chat: link.chat.clone(), source: link.source.clone(), kind: link.kind, at: now });
                     let extra = f.recent.len().saturating_sub(MAX_RECENT);
                     f.recent.drain(..extra);
                     self.messaging.save();
@@ -1037,6 +1409,12 @@ impl Engine {
                 log::warn!("channel {channel}: a message wasn't delivered: {e}");
                 if let Some(id) = link.client {
                     self.notice(id, format!("The message didn't go out: {e}"));
+                }
+                // A companion's approval that didn't go out: its activity shows it.
+                if link.kind == Sent::Approval
+                    && let Some(id) = link.source.as_ref().and_then(Source::companion_id).map(str::to_owned)
+                {
+                    self.untexted(&id, "Couldn't text this approval", e);
                 }
             }
         }
@@ -1061,12 +1439,8 @@ impl Engine {
         self.routines.list.get(routine).is_some_and(|r| r.channels.iter().any(|c| c == CHANNEL_PHONE))
     }
 
-    /// A run of `routine` (in `chat`) told the user something: to My phone if its Tell me
-    /// includes Text me.
-    pub(crate) fn phone_report(&mut self, routine: &str, chat: &str, title: &str, body: &str) {
-        if !self.texts_me(routine) || self.messaging.file.phone.is_none() {
-            return;
-        }
+    /// The text of a report: its title, its body, and what a reply does.
+    fn report_text(&mut self, who: &str, title: &str, body: &str) -> String {
         let mut text = title.to_owned();
         if !body.trim().is_empty() {
             text.push_str("\n\n");
@@ -1074,29 +1448,89 @@ impl Engine {
         }
         let two_way = self.messaging.file.phone.clone().and_then(|t| self.channel(&t.channel)).is_some_and(|c| c.decl.two_way);
         if two_way {
-            text.push_str("\n\n(Reply to this message to talk to byob about it.)");
+            text.push_str(&format!("\n\n(Reply to this message to talk to {who} about it.)"));
         } else {
             text.push_str("\n\n(The details are in byob.)");
         }
-        if let Err(e) = self.deliver_capped(routine, text, title.to_owned(), Link::chat(chat, Some(routine), Sent::Report)) {
+        text
+    }
+
+    /// A run of `routine` (in `chat`) told the user something: to My phone if its Tell me
+    /// includes Text me.
+    pub(crate) fn phone_report(&mut self, routine: &str, chat: &str, title: &str, body: &str) {
+        if !self.texts_me(routine) || self.messaging.file.phone.is_none() {
+            return;
+        }
+        let text = self.report_text("byob", title, body);
+        let source = Source::routine(routine);
+        if let Err(e) = self.deliver_capped(&source, text, title.to_owned(), Vec::new(), Link::chat(chat, Some(source.clone()), Sent::Report)) {
             log::info!("routine {routine}: not texted: {e}");
         }
     }
 
-    /// `text_me` from the run in `chat`.
-    fn text_me(&mut self, chat: &str, text: &str, reply: Sender<Result<String, String>>) {
-        let Some(routine) = self.routines.active.get(chat).map(|a| a.routine.clone()) else {
-            let _ = reply.send(Err("text_me only works in a routine's run".into()));
+    /// A companion's event (see `Engine::companion_event`): its digests and messages reach My
+    /// phone when its Reach me includes it, with 👍 / 👎 on the message they're about.
+    pub(crate) fn companion_phone_event(&mut self, id: &str, kind: CompanionEventKind, chat: Option<&str>, title: &str, body: &str) {
+        if !matches!(kind, CompanionEventKind::Reported | CompanionEventKind::Message) || self.messaging.file.phone.is_none() {
             return;
+        }
+        let Some(c) = self.companion(id).filter(|c| c.reaches(CHANNEL_PHONE)).cloned() else { return };
+        let source = Source::companion(id);
+        let text = self.report_text(&c.name, title, body);
+        // The thumbs are about its latest message in that chat (the digest).
+        let about = chat.and_then(|chat| self.latest_of(chat, id).map(|entry| (chat.to_owned(), entry)));
+        let buttons_on = self.messaging.file.phone.clone().and_then(|t| self.channel(&t.channel)).is_some_and(|ch| ch.decl.buttons);
+        let mut buttons = Vec::new();
+        if let (Some((chat, entry)), true, Some(t)) = (&about, buttons_on, self.messaging.file.phone.clone()) {
+            let tok = token();
+            buttons = vec![(format!("{tok}:+"), "👍".to_owned()), (format!("{tok}:-"), "👎".to_owned())];
+            let n = self.messaging.made();
+            self.messaging.thumbs.insert(tok, Thumbs { channel: t.channel, peer: t.peer, chat: chat.clone(), entry: *entry, n });
+            keep_latest(&mut self.messaging.thumbs, |t| t.n);
+        }
+        let link = match chat {
+            Some(chat) => Link::chat(chat, Some(source.clone()), Sent::Report),
+            None => Link { source: Some(source.clone()), ..Link::note() },
+        };
+        if let Err(e) = self.deliver_capped(&source, text, title.to_owned(), buttons, link) {
+            log::info!("companion {id}: not texted: {e}");
+        }
+    }
+
+    /// The latest message of companion `id` in `chat` (what feedback on its digest is about).
+    fn latest_of(&self, chat: &str, id: &str) -> Option<u64> {
+        if let Some(e) = self.live.get(chat).and_then(|l| l.entries.iter().rev().find(|e| e.actor.as_deref() == Some(id))) {
+            return Some(e.id);
+        }
+        let messages = self.store.messages(chat).ok()?;
+        messages.iter().rev().find(|m| m.actor.as_deref() == Some(id)).map(|m| crate::chats::entry_id(m.id))
+    }
+
+    /// `text_me` from the unattended turn in `chat`: a routine's run, or a companion's own work.
+    fn text_me(&mut self, chat: &str, text: &str, reply: Sender<Result<String, String>>) {
+        let companion = self.turns.iter().find(|(_, t)| t.chat == chat).and_then(|(e, _)| self.unattended_companion(*e));
+        let source = match (companion, self.routines.active.get(chat).map(|a| a.routine.clone())) {
+            (Some(c), _) => Source::companion(&c),
+            (None, Some(r)) => Source::routine(&r),
+            (None, None) => {
+                let _ = reply.send(Err("text_me only works in a routine's run or a companion's own work".into()));
+                return;
+            }
         };
         let body = text.trim().to_owned();
-        let link = Link { reply: Some(reply.clone()), ..Link::chat(chat, Some(&routine), Sent::Report) };
-        match self.deliver_capped(&routine, body, ch::cut(text.trim(), 200), link) {
-            Ok(true) => {}
-            Ok(false) => {
+        let link = Link { reply: Some(reply.clone()), ..Link::chat(chat, Some(source.clone()), Sent::Report) };
+        let who = if source.companion_id().is_some() { "you" } else { "this routine" };
+        match self.deliver_capped(&source, body, ch::cut(text.trim(), 200), Vec::new(), link) {
+            Ok(Capped::Sent) => {}
+            Ok(Capped::Held) => {
                 let _ = reply.send(Ok(format!(
-                    "Not sent yet: this routine already sent {DAILY_CAP} texts in the last 24 hours. It goes out with any others held back, in one message, when the day is up. Don't try again."
+                    "Not sent yet: {who} already sent {DAILY_CAP} texts in the last 24 hours. It goes out with any others held back, in one message, when the day is up. Don't try again."
                 )));
+            }
+            Ok(Capped::Quiet) => {
+                let _ = reply
+                    .send(Ok("Not sent yet: it's your quiet hours. It goes out with any others held back, in one message, when they end. Don't try again."
+                        .to_owned()));
             }
             Err(e) => {
                 let _ = reply.send(Err(format!("Not sent: {e}. Use report instead.")));
@@ -1105,20 +1539,30 @@ impl Engine {
     }
 
     /// An approval card is waiting in turn `entry`: to the phone if the turn is a run of a
-    /// routine that texts, or came from the phone. Buttons for ordinary approvals; a
-    /// must-confirm call or a question says to open byob.
+    /// routine that texts, a companion's own work and it reaches My phone, or came from the
+    /// phone. Buttons for ordinary approvals; a must-confirm call or a question says to open
+    /// byob. Approvals have their own hourly budget; one a companion couldn't text is noted
+    /// in its activity.
     pub(crate) fn phone_waiting(&mut self, entry: u64, step: &Step) {
         let Some(run) = self.turns.get(&entry) else { return };
         let (routine, from, chat) = (run.routine.clone(), run.phone.clone(), run.chat.clone());
+        let companion = run.actor.as_ref().and_then(|a| self.companion(&a.companion)).cloned();
+        let alone = self.unattended_companion(entry);
         // A phone unpaired (or replaced) since it started the turn gets nothing more.
         let from = from.filter(|f| self.messaging.file.paired(&f.channel, &f.peer));
-        let texts = routine.as_deref().is_some_and(|r| self.texts_me(r));
+        let texts = routine.as_deref().is_some_and(|r| self.texts_me(r)) || (alone.is_some() && companion.as_ref().is_some_and(|c| c.reaches(CHANNEL_PHONE)));
         let target = match (&from, texts, self.messaging.file.phone.clone()) {
             (Some(f), _, _) => FromPhone { channel: f.channel.clone(), peer: f.peer.clone() },
             (None, true, Some(t)) => FromPhone { channel: t.channel, peer: t.peer },
+            (None, true, None) => {
+                if let Some(id) = &alone {
+                    self.untexted(id, "Couldn't text this approval", "My phone isn't set up (Settings → Plugins → My phone)");
+                }
+                return;
+            }
             _ => return,
         };
-        let who = "byob";
+        let who = companion.as_ref().map_or("byob", |c| c.name.as_str());
         let what = ch::cut(&step.title, 300);
         let two_way = self.channel(&target.channel).is_some_and(|c| c.decl.buttons);
         let ask = step.ask.as_deref();
@@ -1149,18 +1593,28 @@ impl Engine {
                     let mut buttons = vec![(format!("{t}:y"), format!("✅ {allow}")), (format!("{t}:n"), format!("❌ {deny}"))];
                     // Questions and must-confirm calls are never granted for good.
                     if ask.is_none() {
-                        let scope = if routine.is_some() { "for this routine" } else { "in this chat" };
-                        buttons.push((format!("{t}:a"), format!("🔓 Always allow {scope}")));
+                        let always = match (&alone, &companion, &routine) {
+                            // "Always for Wren": its own work only, never the user's other chats.
+                            (Some(_), Some(c), _) => format!("🔓 Always for {}", ch::cut(&c.name, 40)),
+                            (_, _, Some(_)) => "🔓 Always allow for this routine".to_owned(),
+                            _ => "🔓 Always allow in this chat".to_owned(),
+                        };
+                        buttons.push((format!("{t}:a"), always));
                     }
                     (approval_text(who, &what, step), buttons)
                 }
             }
         };
         let now = self.now_ms();
-        if !self.messaging.hourly_slot(now) {
-            return log::warn!("My phone: {HOURLY_CAP} messages in the last hour; an approval wasn't sent");
+        // Their own budget: a chatty routine or companion can't crowd out a question.
+        if !self.messaging.approval_slot(now) {
+            log::warn!("My phone: {APPROVAL_HOURLY_CAP} approvals in the last hour; this one wasn't sent");
+            if let Some(id) = &alone {
+                self.untexted(id, "Couldn't text this approval", &format!("byob already texted {APPROVAL_HOURLY_CAP} approvals in the last hour"));
+            }
+            return;
         }
-        let link = Link { step: Some(step.id), ..Link::chat(&chat, routine.as_deref(), Sent::Approval) };
+        let link = Link { step: Some(step.id), ..Link::chat(&chat, self.source_of_turn(entry), Sent::Approval) };
         self.deliver_to(&target.channel, &target.peer, text, buttons, None, link);
     }
 
@@ -1189,7 +1643,9 @@ impl Engine {
         if !self.messaging.hourly_slot(now) {
             return log::warn!("My phone: {HOURLY_CAP} messages in the last hour; an answer wasn't sent");
         }
-        self.deliver_to(&from.channel, &from.peer, text, Vec::new(), None, Link::chat(chat, routine, Sent::Answer));
+        // Its companion's (with its header), else the routine's run, else the chat.
+        let source = self.source_of_chat(chat).or_else(|| routine.map(Source::routine));
+        self.deliver_to(&from.channel, &from.peer, text, Vec::new(), None, Link::chat(chat, source, Sent::Answer));
     }
 
     /// A message from the phone queued while its chat was busy is starting now.
@@ -1198,7 +1654,8 @@ impl Engine {
     }
 
     /// The engine's tick: codes expire, buttons of answered approvals go, held texts go out
-    /// once a routine is under its cap again; the channels start once.
+    /// once a source is under its cap again (and a companion's quiet hours are over); the
+    /// channels start once.
     pub(crate) fn phone_tick(&mut self) {
         if !self.messaging.woken {
             self.messaging.woken = true;
@@ -1216,27 +1673,40 @@ impl Engine {
         }
         let pending = &self.pending;
         self.messaging.buttons.retain(|_, b| pending.contains_key(&b.step));
+        // Steering from the phone that reached its reply isn't queued any more.
+        let queues = &self.queues;
+        self.messaging.queued.retain(|id, _| queues.values().any(|q| q.holds(*id)));
         if self.messaging.file.phone.is_none() {
             return;
         }
-        let routines: Vec<String> = self.messaging.file.held.keys().cloned().collect();
-        for routine in routines {
-            let Some(lines) = self.messaging.file.held.get(&routine).cloned().filter(|l| !l.is_empty()) else { continue };
-            if !self.messaging.daily_slot(&routine, now) {
+        let sources: Vec<Source> = self.messaging.file.held.keys().cloned().collect();
+        for source in sources {
+            let Some(lines) = self.messaging.file.held.get(&source).cloned().filter(|l| !l.is_empty()) else { continue };
+            if self.quiet_now(&source) || !self.messaging.daily_slot(&source, now) {
                 continue;
             }
-            self.messaging.file.held.remove(&routine);
+            self.messaging.file.held.remove(&source);
             self.messaging.save();
-            let name = self.routines.list.get(&routine).map_or_else(|| routine.clone(), |r| r.name.clone());
-            let mut text = format!("{} more from {name}, held back because it had sent {DAILY_CAP} texts in a day:", lines.len());
+            let mut text = match (source.routine_id(), source.companion_id().and_then(|id| self.companion(id))) {
+                (_, Some(c)) => format!("{} more from {}, held back during its quiet hours or past its {DAILY_CAP} texts a day:", lines.len(), c.name),
+                (Some(r), None) => {
+                    let name = self.routines.list.get(r).map_or_else(|| r.to_owned(), |x| x.name.clone());
+                    format!("{} more from {name}, held back because it had sent {DAILY_CAP} texts in a day:", lines.len())
+                }
+                (None, None) => format!("{} more, held back:", lines.len()),
+            };
             for l in &lines {
                 text.push_str("\n• ");
                 text.push_str(l);
             }
-            text.push_str("\n\nThe details are with the routine in byob.");
-            let link = Link { routine: Some(routine.clone()), ..Link::note() };
+            text.push_str(if source.companion_id().is_some() {
+                "\n\nThe details are in its chats in byob."
+            } else {
+                "\n\nThe details are with the routine in byob."
+            });
+            let link = Link { source: Some(source.clone()), ..Link::note() };
             if let Err(e) = self.deliver_phone(text, Vec::new(), link) {
-                log::info!("routine {routine}: the held texts weren't sent: {e}");
+                log::info!("{source}: the held texts weren't sent: {e}");
             }
         }
     }
@@ -1304,7 +1774,7 @@ fn preview_text(p: &byob_protocol::Preview) -> String {
     ch::cut(text.trim(), 2500)
 }
 
-/// `text_me`: only in routine runs.
+/// `text_me`: only in routine runs and companions' own work.
 pub struct TextMeTool {
     pub(crate) inbox: Sender<Input>,
 }
@@ -1314,7 +1784,7 @@ impl byob_tools::Tool for TextMeTool {
         byob_tools::ToolSpec {
             name: TEXT_ME.into(),
             description: format!(
-                "Send the user a short text on their phone (My phone) right now, for something they asked to be texted about (\"text me when…\"). At most {DAILY_CAP} a day per routine; beyond that they're held and sent together later. Plain text, a few lines. Use report for the run's findings: a routine whose Tell me includes Text me already texts its report."
+                "Send the user a short text on their phone (My phone) right now, for something they asked to be texted about (\"text me when…\"). At most {DAILY_CAP} a day per routine or companion (a companion's wait out its quiet hours); beyond that they're held and sent together later. Plain text, a few lines. Use report for the run's findings: a routine whose Tell me includes Text me already texts its report."
             ),
             parameters: json!({
                 "type": "object",
@@ -1341,7 +1811,7 @@ impl byob_tools::Tool for TextMeTool {
         let Some(text) = args.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) else {
             return byob_tools::ToolOutput::err("text_me needs a text");
         };
-        let Some(chat) = ctx.chat() else { return byob_tools::ToolOutput::err("text_me only works in a routine's run") };
+        let Some(chat) = ctx.chat() else { return byob_tools::ToolOutput::err("text_me only works in a routine's run or a companion's own work") };
         let (reply, answer) = channel();
         let text = ch::cut(text, 1500);
         if self.inbox.send(Input::Channel(Event::TextMe { chat: chat.to_owned(), text, reply })).is_err() {
@@ -1391,12 +1861,14 @@ mod tests {
     #[test]
     fn caps_count_in_windows() {
         let mut m = Messaging::default();
+        let r = Source::routine("r");
         for i in 0..DAILY_CAP {
-            assert!(m.daily_slot("r", i64::try_from(i).unwrap()));
+            assert!(m.daily_slot(&r, i64::try_from(i).unwrap()));
         }
-        assert!(!m.daily_slot("r", 100), "the 11th in a day waits");
-        assert!(m.daily_slot("other", 100), "per routine");
-        assert!(m.daily_slot("r", DAY_MS + 1), "a day later there's room");
+        assert!(!m.daily_slot(&r, 100), "the 11th in a day waits");
+        assert!(m.daily_slot(&Source::routine("other"), 100), "per routine");
+        assert!(m.daily_slot(&Source::companion("r"), 100), "a companion of the same id is a source of its own");
+        assert!(m.daily_slot(&r, DAY_MS + 1), "a day later there's room");
         for _ in 0..MAX_INBOUND_PER_MINUTE {
             assert!(m.inbound_slot("c", "p", 5));
         }
@@ -1406,6 +1878,24 @@ mod tests {
             assert!(m.hourly_slot(1));
         }
         assert!(!m.hourly_slot(2));
+        // Approvals have their own budget: a full hour of texts doesn't block them.
+        for _ in 0..APPROVAL_HOURLY_CAP {
+            assert!(m.approval_slot(2));
+        }
+        assert!(!m.approval_slot(3));
+        assert!(m.approval_slot(60 * 60 * 1000 + 3), "an hour later there's room");
         assert_ne!(token(), token());
+    }
+
+    #[test]
+    fn a_companion_is_named_at_the_start_whatever_the_case() {
+        assert_eq!(after_name("wren hi there", "Wren"), Some("hi there"));
+        assert_eq!(after_name("WREN: hi", "Wren"), Some("hi"));
+        assert_eq!(after_name("Wren", "Wren"), Some(""));
+        assert_eq!(after_name("Wrenna hi", "Wren"), None, "a longer word isn't the name");
+        assert_eq!(after_name("Mr Wren, what's up", "Mr Wren"), Some("what's up"));
+        assert_eq!(after_name("Zoë ok", "zoë"), Some("ok"));
+        assert_eq!(after_name("W", "Wren"), None);
+        assert_eq!(after_name("anything", ""), None);
     }
 }

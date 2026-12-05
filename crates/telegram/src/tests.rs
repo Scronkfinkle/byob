@@ -124,6 +124,8 @@ fn private_texts_are_passed_on_once_and_the_offset_moves_on() {
     let menu = h.server.calls("setMyCommands");
     assert_eq!(menu.len(), 1, "once, on connecting");
     assert_eq!(menu[0]["commands"][0], json!({"command": "new", "description": "Start a new chat"}));
+    let names: Vec<&str> = menu[0]["commands"].as_array().unwrap().iter().filter_map(|c| c["command"].as_str()).collect();
+    assert!(names.contains(&"companions") && names.contains(&"to"), "talking to companions is in the menu: {names:?}");
 }
 
 /// Long messages piled up while byob was off (a stranger's too): each answer stays well

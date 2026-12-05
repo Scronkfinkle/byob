@@ -336,6 +336,8 @@ impl Engine {
             step,
         };
         self.send_companion_clients(&msg);
+        // Digests and messages reach My phone too, if it asked (see `messaging`).
+        self.companion_phone_event(id, kind, chat, &title, &body);
         let kind_word = serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "other".into());
         let at = self.now_ms();
         self.activity(id, ActivityItem { at, kind: kind_word, title, body, chat: chat.map(str::to_owned), status: None });

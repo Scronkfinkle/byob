@@ -42,6 +42,11 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
+    /// Item `id` still waits here.
+    pub(crate) fn holds(&self, id: u64) -> bool {
+        self.items.iter().any(|i| i.id == id)
+    }
+
     fn bytes(&self) -> usize {
         self.items.iter().map(|i| i.text.len()).sum()
     }
@@ -183,13 +188,23 @@ impl Engine {
         self.send_viewers(&chat, ServerMsg::EntryFinished { id, error: None, stats: None });
     }
 
-    /// Append a message that came from outside a client (a phone's reply) to `chat`'s queue;
-    /// its item id.
-    pub(crate) fn enqueue_from(&mut self, chat: &str, text: String) -> Result<u64, String> {
+    /// Append a message that came from outside a client (a phone's reply) to `chat`'s queue,
+    /// as steering (`steer`: the running turn gets it at its next step) or for after the
+    /// reply; its item id.
+    pub(crate) fn enqueue_from(&mut self, chat: &str, text: String, steer: bool) -> Result<u64, String> {
         let q = self.queues.entry(chat.to_owned()).or_default();
         q.check_room(text.len(), None)?;
         self.queue_ids = self.queue_ids.wrapping_add(1);
-        q.items.push_back(QueuedMessage { id: self.queue_ids, text, attachments: Vec::new(), steer: false });
+        let item = QueuedMessage { id: self.queue_ids, text, attachments: Vec::new(), steer };
+        if steer {
+            let at = q.items.iter().rposition(|i| i.steer).map_or(0, |i| i.saturating_add(1));
+            q.items.insert(at, item);
+            for t in self.turns.values().filter(|t| t.chat == chat) {
+                t.steer.store(true, Ordering::Relaxed);
+            }
+        } else {
+            q.items.push_back(item);
+        }
         let id = self.queue_ids;
         self.queue_changed(chat);
         Ok(id)

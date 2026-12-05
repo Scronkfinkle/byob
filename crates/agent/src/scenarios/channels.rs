@@ -99,11 +99,11 @@ impl Phone {
         let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(m) = self.sent.lock().unwrap().get(n - 1) {
-                // `header` and `body`: the text's first line when it names a chat, and the rest.
+                // `header` and `body`: the text's first line when it names a chat (or a companion: `sender`), and the rest.
                 let mut m = m.clone();
                 let text = m["text"].as_str().unwrap_or_default().to_owned();
                 let (header, body) = match text.split_once("\n\n") {
-                    Some((h, b)) if h.starts_with("🔁 ") || h.starts_with("💬 ") => (Some(h.to_owned()), b.to_owned()),
+                    Some((h, b)) if h.starts_with("🔁 ") || h.starts_with("💬 ") || m.get("sender").is_some() => (Some(h.to_owned()), b.to_owned()),
                     _ => (None, text.clone()),
                 };
                 m["header"] = json!(header);
