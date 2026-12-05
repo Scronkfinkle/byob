@@ -931,7 +931,7 @@ impl Engine {
     /// The companions as buttons: `/companions` (a tap opens its home chat's thread), or which
     /// one `text` is for (a tap sends it there; "New chat" starts one with it).
     fn phone_companions(&mut self, key: &str, peer: &str, text: Option<String>) {
-        let ids: Vec<String> = match &text {
+        let mut ids: Vec<String> = match &text {
             Some(_) => self.phone_companion_ids(),
             None => self.companions.list.companions.iter().map(|c| c.id.clone()).collect(),
         };
@@ -939,23 +939,30 @@ impl Engine {
             let none = "You have no companions yet. Make one in byob: Companions → New.";
             return self.deliver_to(key, peer, none.into(), Vec::new(), None, Link::note());
         }
+        // As many buttons as a message carries (Telegram's: 8), "New chat" among them.
+        let room = if text.is_some() { MAX_PICKS.saturating_sub(1) } else { MAX_PICKS };
+        let more = ids.len().saturating_sub(room);
+        ids.truncate(room);
         let t = token();
         let mut buttons: Vec<(String, String)> = ids
             .iter()
             .enumerate()
             .filter_map(|(i, id)| self.companion(id).map(|c| (format!("{t}:p{i}"), ch::cut(&format!("{} {}", companion_mark(c), c.name), 60))))
             .collect();
-        let said = match &text {
+        let mut said = match &text {
             Some(_) => {
                 buttons.push((format!("{t}:new"), "💬 New chat".into()));
-                "Who is that for? Tap a companion, or start a new chat with it."
+                "Who is that for? Tap a companion, or start a new chat with it.".to_owned()
             }
-            None => "Your companions: tap one to pick up its chat, or send @name and a message.",
+            None => "Your companions: tap one to pick up its chat, or send @name and a message.".to_owned(),
         };
+        if more > 0 {
+            said.push_str(&format!(" ({more} more aren't shown: send @name and a message to one of them.)"));
+        }
         let n = self.messaging.made();
         self.messaging.pickers.insert(t, Picker { channel: key.to_owned(), peer: peer.to_owned(), companions: ids, text, n });
         keep_latest(&mut self.messaging.pickers, |p| p.n);
-        self.deliver_to(key, peer, said.into(), buttons, None, Link::note());
+        self.deliver_to(key, peer, said, buttons, None, Link::note());
     }
 
     /// A picker's button: `p<N>` (a companion) or `new`.
@@ -1475,6 +1482,11 @@ impl Engine {
             return;
         }
         let Some(c) = self.companion(id).filter(|c| c.reaches(CHANNEL_PHONE)).cloned() else { return };
+        // A run of one of its watches: the watch's own Tell me texts its report
+        // (`phone_report`), not twice.
+        if chat.is_some_and(|chat| self.watch_run_of(chat, id)) {
+            return;
+        }
         let source = Source::companion(id);
         let text = self.report_text(&c.name, title, body);
         // The thumbs are about its latest message in that chat (the digest).
@@ -1495,6 +1507,13 @@ impl Engine {
         if let Err(e) = self.deliver_capped(&source, text, title.to_owned(), buttons, link) {
             log::info!("companion {id}: not texted: {e}");
         }
+    }
+
+    /// `chat` is a run of a routine companion `id` owns (a watch).
+    fn watch_run_of(&self, chat: &str, id: &str) -> bool {
+        let Some(row) = self.store.chat(chat).ok().flatten() else { return false };
+        let origin = row.origin.as_deref().map(Origin::parse);
+        origin.as_ref().and_then(Origin::routine).and_then(|r| self.routines.list.get(r)).is_some_and(|r| r.companion.as_deref() == Some(id))
     }
 
     /// The latest message of companion `id` in `chat` (what feedback on its digest is about).

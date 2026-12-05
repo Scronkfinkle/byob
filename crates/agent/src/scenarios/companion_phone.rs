@@ -288,6 +288,30 @@ fn a_message_for_nobody_with_two_companions_gets_a_picker() {
     w.model.check();
 }
 
+/// Telegram shows at most 8 buttons on a message: with more companions than fit, the picker
+/// keeps "New chat" and says how to reach the rest, and `/companions` shows the first 8.
+#[test]
+fn a_picker_fits_on_one_message() {
+    let time = Time::new("2026-11-24 09:00");
+    let (mut w, phone) = world(&time);
+    w.pair(&phone);
+    let names = ["Ash", "Birch", "Cedar", "Dove", "Elm", "Fern", "Gorse", "Hazel", "Ivy"];
+    for name in names {
+        w.add_companion(companion(name, "", true));
+    }
+    let mut seen = phone.count();
+    phone.text(ME, "hello?", None);
+    let pick = phone.next(&mut seen);
+    let l = labels(&pick);
+    assert_eq!(l.len(), 8, "{l:?}");
+    assert_eq!(l.last().map(String::as_str), Some("💬 New chat"));
+    assert!(pick["text"].as_str().unwrap().contains("2 more aren't shown: send @name"), "{pick}");
+    phone.text(ME, "/companions", None);
+    let list = phone.next(&mut seen);
+    assert_eq!(labels(&list).len(), 8);
+    assert!(list["text"].as_str().unwrap().contains("1 more aren't shown"), "{list}");
+}
+
 /// A message while its chat is working steers the reply: it gets it at its next step (no turn
 /// of its own), and the answer comes back to the phone.
 #[test]
@@ -384,6 +408,33 @@ fn quiet_hours_hold_texts_but_not_approvals() {
     let (header, body) = split(&batch);
     assert_eq!(header, "🐦 Wren");
     assert!(body.starts_with("2 more from Wren, held back during its quiet hours") && body.contains("• The frost came early.\n• Frost tonight"), "{body}");
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// A watch (a routine Wren owns) whose Tell me includes Text me reports once on the phone, not
+/// once for the routine and again for Wren: the watch's own Tell me texts its report.
+#[test]
+fn a_watchs_report_is_texted_once() {
+    let time = Time::new("2026-11-24 07:00");
+    let (mut w, phone) = world(&time);
+    w.pair(&phone);
+    let mut seen = phone.count();
+    let v = w.add_companion(wren());
+    let r = w.save(Routine {
+        channels: vec![CHANNEL_DESKTOP.into(), CHANNEL_PHONE.into()],
+        companion: Some(v.companion.id.clone()),
+        ..daily("Club mail", "08:00")
+    });
+    assert_eq!(r.companion.as_deref(), Some("wren"), "a watch of Wren's");
+    w.model.calls("report", json!({"title": "Work day Sat", "body": "At the shed."}));
+    w.model.says("Reported.");
+    time.set("2026-11-24 08:00");
+    let text = phone.next(&mut seen);
+    assert!(text["text"].as_str().unwrap().contains("Work day Sat"), "{text}");
+    w.finished(&r.id);
+    w.settle();
+    let after: Vec<Value> = phone.sent.lock().unwrap().iter().skip(seen).cloned().collect();
+    assert!(after.is_empty(), "texted once, not again for Wren: {after:?}");
     assert_eq!(w.model.unused(), 0);
 }
 

@@ -375,9 +375,14 @@ impl Background {
             }
         }
         for (routine, name, chat, kind, title, body) in events {
-            // A companion's watch: its companion tells (CompanionEvent), not the routine.
+            // A companion's watch: what its companion tells too (CompanionEvent: a run's approval,
+            // report or failure) isn't shown twice. A run that couldn't start (no chat) and
+            // "nothing new" (Tell me: Always) only the routine tells.
             let owner = self.engine.routines.iter().find(|v| v.routine.id == routine).and_then(|v| v.routine.companion.clone());
-            if owner.is_some_and(|c| self.companion(&c).is_some()) {
+            let told_by_companion = chat.is_some()
+                && matches!(kind, RoutineEventKind::Waiting | RoutineEventKind::Reported | RoutineEventKind::Failed)
+                && !(kind == RoutineEventKind::Reported && title == format!("{name}: nothing new"));
+            if told_by_companion && owner.is_some_and(|c| self.companion(&c).is_some()) {
                 continue;
             }
             let (title, body) = note_for(kind, &name, &title, &body);
@@ -1016,6 +1021,26 @@ mod tests {
         engine.inbox.lock().unwrap().push(digest("Sunny"));
         bg.drain();
         assert_eq!(shown.0.lock().unwrap().last().unwrap().title, "Wren: Sunny");
+        // What only the watch's routine tells still shows: "nothing new" (Tell me: Always) and
+        // a run that couldn't start (no chat; Wren never woke for it).
+        let routine_event = |chat: Option<&str>, kind, title: &str| ServerMsg::RoutineEvent {
+            routine: "mail".into(),
+            name: "Club mail".into(),
+            chat: chat.map(str::to_owned),
+            kind,
+            title: title.into(),
+            body: String::new(),
+        };
+        engine.inbox.lock().unwrap().extend([
+            routine_event(Some("work-3"), RoutineEventKind::Reported, "Club mail: nothing new"),
+            routine_event(None, RoutineEventKind::Failed, "Club mail couldn't run"),
+            routine_event(Some("work-4"), RoutineEventKind::Waiting, "Club mail is waiting for you"),
+        ]);
+        shown.0.lock().unwrap().clear();
+        bg.drain();
+        let titles: Vec<String> = shown.0.lock().unwrap().iter().map(|n| n.title.clone()).collect();
+        assert_eq!(titles.len(), 2, "not the approval: Wren tells that one: {titles:?}");
+        assert!(titles[0].contains("nothing new") && titles[1].contains("couldn't run"), "{titles:?}");
     }
 
     /// "When routines are on" keeps byob in the background while a companion is awake too.
