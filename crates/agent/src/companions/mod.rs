@@ -126,7 +126,7 @@ pub(crate) struct Companions {
     data: Option<PathBuf>,
     /// Where computers' folders go when there's no data folder (tests, throwaway runs).
     scratch: PathBuf,
-    logs: BTreeMap<String, JsonlLog>,
+    pub(crate) logs: BTreeMap<String, JsonlLog>,
     pub(crate) wakes: wake::Wakes,
     /// What the turn in a chat reported (`report`), by chat.
     pub(crate) reports: BTreeMap<String, Report>,
@@ -347,6 +347,10 @@ impl Engine {
 
     /// The activity of companion `id`, newest first, before `before` (ms).
     pub(crate) fn activity_page(&mut self, id: &str, before: Option<i64>) -> Vec<ActivityItem> {
+        // Asked about one that isn't there: nothing (and no log kept for an id a client made up).
+        if self.companion(id).is_none() {
+            return Vec::new();
+        }
         let max = byob_protocol::companions::MAX_ACTIVITY_ITEMS;
         self.companions.log(id).read_last(max, before).into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()
     }
@@ -534,6 +538,17 @@ impl Engine {
         self.companions.list.save().map_err(|e| format!("couldn't save the {}: {e}", words::ONE))?;
         self.broadcast_companions();
         Ok(chat)
+    }
+
+    /// The user deleted `chat`: if it was a companion's home chat, it gets a new one (a
+    /// companion always has a home chat to open).
+    pub(crate) fn companion_chat_deleted(&mut self, chat: &str) {
+        let homes: Vec<String> = self.companions.list.companions.iter().filter(|c| c.home.as_deref() == Some(chat)).map(|c| c.id.clone()).collect();
+        for id in homes {
+            if let Err(e) = self.companion_home(&id) {
+                log::warn!("companion {id}: couldn't make its home chat again: {e}");
+            }
+        }
     }
 
     /// Every chat of companion `id` (its home chat and work chats), newest first.

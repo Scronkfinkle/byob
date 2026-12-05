@@ -855,7 +855,9 @@ impl Engine {
             Some(t) => format!("Last: {t}\n\nReply to this message to continue."),
             None => "Nothing answered here yet. Reply to this message to continue.".to_owned(),
         };
-        self.deliver_to(key, peer, text, Vec::new(), None, Link::chat(chat, row.origin.as_deref(), Sent::Answer));
+        // A routine's run is linked to its routine; a companion's chat isn't a routine's.
+        let routine = byob_types::origin::routine_of(row.origin.as_deref());
+        self.deliver_to(key, peer, text, Vec::new(), None, Link::chat(chat, routine, Sent::Answer));
     }
 
     /// What an answer to approval `step` is about: its chat (a reply to it goes on there).

@@ -6,6 +6,7 @@
 //! progress). None of it grants anything: what a companion may do is its policy's alone.
 
 use byob_types::companion::{Companion, GoalStatus, words};
+use byob_types::config::Approvals;
 
 use super::{WakeCause, cut};
 use crate::Engine;
@@ -73,12 +74,29 @@ pub(crate) fn unattended_note(c: &Companion, cause: &WakeCause, zone: Option<&st
     let t = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now).unwrap_or_default();
     let when = byob_when::time::show(t, &byob_when::time::UserZone::detect(zone));
     format!(
-        "[You are {name}, working on your own: nobody is watching this chat right now, so don't ask questions; nobody will answer them. You woke {when} because {why}. Your budget: about {minutes} minutes of work for this, and {wakes} wakes a day. Anything that changes files, sends a message or an email, or spends money waits for the user's approval, possibly for hours: avoid it unless it's the point. If you find something the user should hear about, call `report` once at the end with a short title and the details; if there's nothing new, don't call it, and end with one line saying what you checked.]",
+        "[You are {name}, working on your own: nobody is watching this chat right now, so don't ask questions; nobody will answer them. You woke {when} because {why}. Your budget: about {minutes} minutes of work for this, and {wakes} wakes a day. {waits} If you find something the user should hear about, call `report` once at the end with a short title and the details; if there's nothing new, don't call it, and end with one line saying what you checked.]",
         name = c.name,
         why = cause.why(),
         minutes = c.budget.run_minutes,
         wakes = c.budget.wakes_per_day,
+        waits = what_waits(c.unattended),
     )
+}
+
+/// What waits for the user's approval in its unattended work, as its `unattended` mode says
+/// (so the model neither shies from what it may do nor expects what it may not).
+fn what_waits(mode: Approvals) -> &'static str {
+    match mode {
+        Approvals::ReadOnly | Approvals::Ask => {
+            "Anything that changes files, runs commands, sends a message or an email, or spends money waits for the user's approval, possibly for hours: avoid it unless it's the point."
+        }
+        Approvals::AllowEdits => {
+            "You may change files on your own computer; running commands, sending a message or an email, or spending money waits for the user's approval, possibly for hours: avoid it unless it's the point."
+        }
+        Approvals::AllowAll | Approvals::Yolo => {
+            "You may change files and run commands; sending a message or an email, or spending money waits for the user's approval, possibly for hours: avoid it unless it's the point."
+        }
+    }
 }
 
 #[cfg(test)]
@@ -92,5 +110,13 @@ mod tests {
         assert!(n.contains("You are Wren, working on your own") && n.contains("nobody is watching"), "{n}");
         assert!(n.contains("Check in now") && n.contains("20 minutes") && n.contains("`report`"), "{n}");
         assert!(n.contains("waits for the user's approval"), "{n}");
+        assert!(n.contains("changes files"), "read only: changing files waits too: {n}");
+        // What it may do alone isn't said to wait.
+        let edits = Companion { unattended: Approvals::AllowEdits, ..c.clone() };
+        let n = unattended_note(&edits, &WakeCause::Manual { text: String::new() }, Some("UTC"), 0);
+        assert!(n.contains("You may change files") && !n.contains("changes files"), "{n}");
+        let all = Companion { unattended: Approvals::AllowAll, ..c };
+        let n = unattended_note(&all, &WakeCause::Manual { text: String::new() }, Some("UTC"), 0);
+        assert!(n.contains("run commands;") && n.contains("sending a message or an email"), "{n}");
     }
 }

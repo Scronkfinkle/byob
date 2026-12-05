@@ -1144,6 +1144,8 @@ impl Engine {
             self.notice(client, e);
             return;
         }
+        // A companion's home chat comes back (empty): it always has one.
+        self.companion_chat_deleted(chat);
         self.refresh_folder_stats();
         self.broadcast_workspaces();
     }

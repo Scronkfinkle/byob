@@ -196,6 +196,7 @@ fn a_message_in_its_chat_is_its_attended_turn_from_the_window_or_the_phone() {
     phone.says(json!({"type": "inbound", "channel": "chat", "peer": ME, "button": buttons[0]["id"]}));
     let resumed = phone.next(&mut seen);
     assert_eq!(resumed["chat"], home.as_str());
+    assert!(resumed.get("routine").is_none(), "its chat isn't a routine's run: {resumed}");
     w.model.answers(|r| {
         assert!(r.system().contains("## You are Wren"), "{}", r.system());
         assert!(r.user_texts().last().unwrap().contains("sent this from their phone"));
@@ -472,6 +473,24 @@ fn with_the_plugin_off_the_face_goes_but_the_safety_stays() {
     w.tell(ClientMsg::Approve { step: step.unwrap(), answer: ApprovalAnswer::Deny });
     w.companions_where(|items| items[0].state.status == CompanionStatus::Idle && items[0].state.wakes_today == 1);
     assert_eq!(w.model.unused(), 0);
+}
+
+/// A companion always has a home chat: deleting it brings a new, empty one. Asking for the
+/// activity of a companion that isn't there gets nothing, and keeps no log for it.
+#[test]
+fn its_home_chat_comes_back_when_deleted() {
+    let mut w = World::new();
+    let v = w.save_companion(wren());
+    let home = v.companion.home.clone().unwrap();
+    w.tell(ClientMsg::DeleteChat { id: home.clone() });
+    let items = w.companions_where(|items| items[0].companion.home.as_deref().is_some_and(|h| h != home));
+    let again = items[0].companion.home.clone().unwrap();
+    let row = w.store().chat(&again).unwrap().expect("its new home chat");
+    assert_eq!((row.origin.as_deref(), row.title.as_str()), (Some("companion:wren"), "Wren"));
+    assert!(w.store().chat(&home).unwrap().is_none());
+    let logs = w.engine.probe(|e| e.companions.logs.len());
+    assert!(w.activity("nobody").is_empty());
+    assert_eq!(w.engine.probe(|e| e.companions.logs.len()), logs, "no log for a made-up id");
 }
 
 /// Deleting a companion keeps its files and home chat (as an ordinary chat); its computer
