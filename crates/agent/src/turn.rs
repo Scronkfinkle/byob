@@ -989,6 +989,7 @@ impl Turn {
             .with_journal(&self.journal)
             .with_turn(&self.turn_id)
             .with_chat(&self.s.chat)
+            .with_actor(self.s.hooks.actor())
             .with_asker(&asker)
             .with_env(&self.s.env)
             .with_host(&host)
@@ -1009,6 +1010,7 @@ impl Turn {
         let (tool, args) = (Arc::clone(&opened.tool), opened.args.clone());
         let (workspace, cancel, chat, env) = (Arc::clone(&self.s.workspace), Arc::clone(&self.s.cancel), self.s.chat.clone(), Arc::clone(&self.s.env));
         let turn_id = Arc::clone(&self.turn_id);
+        let actor = self.s.hooks.actor().map(str::to_owned);
         let tag = format!("{}-c{}", self.s.entry, opened.step.id);
         let (tx, rx) = channel();
         let spawned = thread::Builder::new().name("byob-tool".into()).spawn(move || {
@@ -1019,6 +1021,7 @@ impl Turn {
                 .with_journal(&journal)
                 .with_turn(&turn_id)
                 .with_chat(&chat)
+                .with_actor(actor.as_deref())
                 .with_asker(&asker)
                 .with_env(&env)
                 .with_host(&host)

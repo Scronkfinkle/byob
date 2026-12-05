@@ -853,6 +853,7 @@ mod tests {
             views: vec![],
         };
         let entry = Entry {
+            actor: None,
             id: 0,
             role: byob_protocol::EntryRole::Assistant,
             content: String::new(),
@@ -939,6 +940,7 @@ mod tests {
 
     fn entry(id: u64, content: &str) -> Entry {
         Entry {
+            actor: None,
             id,
             role: byob_protocol::EntryRole::User,
             content: content.into(),

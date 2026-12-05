@@ -81,6 +81,8 @@ pub struct ToolContext<'a> {
     /// The request (turn) this call is part of: saves of one artifact within it make one
     /// version ([`crate::artifact::SaveBytes::turn`]).
     turn: Option<&'a str>,
+    /// The companion whose turn this call is part of (its id).
+    actor: Option<&'a str>,
 }
 
 /// Where a chat's commands run, as its workspace and chat settings decide (the engine
@@ -130,7 +132,7 @@ pub struct CommandEnv {
 
 impl<'a> ToolContext<'a> {
     pub fn new(workspace: &'a Path, cancel: &'a AtomicBool) -> Self {
-        Self { workspace, cancel, journal: None, chat: None, asker: None, env: None, host: None, views: None, images: None, turn: None }
+        Self { workspace, cancel, journal: None, chat: None, asker: None, env: None, host: None, views: None, images: None, turn: None, actor: None }
     }
 
     /// Where [`ToolContext::attach_view`] puts views (the engine's turn: on the call's step).
@@ -236,6 +238,18 @@ impl<'a> ToolContext<'a> {
 
     pub fn turn(&self) -> Option<&'a str> {
         self.turn
+    }
+
+    /// Part of a turn of companion `actor` (its id; `None`: byob's own turn).
+    #[must_use]
+    pub fn with_actor(mut self, actor: Option<&'a str>) -> Self {
+        self.actor = actor;
+        self
+    }
+
+    /// The companion whose turn this call is part of.
+    pub fn actor(&self) -> Option<&'a str> {
+        self.actor
     }
 
     /// Record undo information for this call's file changes in `journal`.

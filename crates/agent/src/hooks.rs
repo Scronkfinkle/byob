@@ -132,6 +132,10 @@ pub struct PromptInputs {
     pub artifacts: String,
     /// What the chat's web surfaces said with `ui/update-model-context` (a section, or empty).
     pub app_context: String,
+    /// The companion whose turn this is (its id), if any.
+    pub actor: Option<String>,
+    /// That companion's persona section (`companion_persona`), or empty.
+    pub persona: String,
 }
 
 /// What a `before_request` hook sees (natives get the turn's internals).
@@ -259,9 +263,10 @@ impl Binding {
     }
 }
 
-/// A chat's hooks in the order they run.
+/// A chat's hooks in the order they run, and the companion whose turn runs them (its id
+/// goes into every backend hook request as `actor`).
 #[derive(Clone, Default)]
-pub struct Hooks(Arc<Vec<Binding>>);
+pub struct Hooks(Arc<Vec<Binding>>, Option<Arc<str>>);
 
 impl std::fmt::Debug for Hooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -287,12 +292,24 @@ const MAX_MESSAGES_JSON: usize = 512 * 1024;
 impl Hooks {
     pub(crate) fn new(mut bindings: Vec<Binding>) -> Self {
         bindings.sort_by(|a, b| (a.priority, a.rank, &a.plugin).cmp(&(b.priority, b.rank, &b.plugin)));
-        Self(Arc::new(bindings))
+        Self(Arc::new(bindings), None)
     }
 
     /// byob's native hooks in their default places (no plugins).
     pub fn defaults(natives: &BTreeMap<String, NativeHookReg>) -> Self {
         Self::new(default_bindings(natives, |_| true))
+    }
+
+    /// These hooks for a turn of companion `actor` (`None`: byob's own).
+    #[must_use]
+    pub fn with_actor(mut self, actor: Option<&str>) -> Self {
+        self.1 = actor.map(Arc::from);
+        self
+    }
+
+    /// The companion whose turn runs these hooks.
+    pub fn actor(&self) -> Option<&str> {
+        self.1.as_deref()
     }
 
     fn of(&self, event: Event) -> impl Iterator<Item = &Binding> {
@@ -478,6 +495,9 @@ impl Hooks {
         let Runner::Backend { backend, timeout, fail_closed } = &b.run else { return Reply::Continue };
         if let Some(o) = payload.as_object_mut() {
             o.insert("event".into(), json!(b.event.name()));
+            if let Some(actor) = self.actor() {
+                o.insert("actor".into(), json!(actor));
+            }
         }
         let failed = |why: String| {
             report(b, &format!("{} hook: {why}", b.event.name()));
@@ -765,6 +785,8 @@ pub(crate) fn prompt_parts() -> Vec<(&'static str, i64, fn(&PromptInputs) -> Vec
         ("plugin_prompts", 100, |i| vec![i.plugin_sections.clone(), i.plugin_lines.clone()]),
         ("agents_md", 300, |i| i.agents_md.clone().into_iter().collect()),
         ("instructions", 400, |i| if i.instructions.is_empty() { vec![] } else { vec![format!("The user's instructions for this chat:\n{}", i.instructions)] }),
+        // who the companion whose turn this is is, its goals and watches (bundled `companions`)
+        (crate::companions::persona::PART, crate::companions::persona::PRIORITY, |i| if i.persona.is_empty() { vec![] } else { vec![i.persona.clone()] }),
         ("subagents", 500, |i| i.delegation.clone().into_iter().collect()),
         ("artifact_list", 600, |i| vec![i.artifacts.clone()]),
         ("app_context", 650, |i| if i.app_context.is_empty() { vec![] } else { vec![i.app_context.clone()] }),

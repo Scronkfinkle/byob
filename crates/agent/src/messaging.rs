@@ -838,7 +838,7 @@ impl Engine {
 
     /// A chat's button: 🔁 and the routine for a run, 💬 and the title, and how long ago.
     fn chat_label(&self, c: &byob_store::Chat, now: i64) -> String {
-        let name = match c.origin.as_deref().and_then(|r| self.routines.list.get(r)) {
+        let name = match c.origin.as_deref().and_then(|o| byob_types::origin::routine_of(Some(o))).and_then(|r| self.routines.list.get(r)) {
             Some(r) => format!("🔁 {}", r.name),
             None => format!("💬 {}", c.title),
         };

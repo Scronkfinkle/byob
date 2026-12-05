@@ -762,6 +762,8 @@ impl ByobApp {
                 ServerMsg::Unknown => self.skip("messages of a type this client doesn't know".into()),
                 // Handled by the routines above.
                 ServerMsg::Routines { .. } | ServerMsg::RoutineRuns { .. } | ServerMsg::Phone(_) => {}
+                // Companions' messages: the Companions page and roster take them (none yet).
+                ServerMsg::Companions { .. } | ServerMsg::CompanionActivity { .. } | ServerMsg::CompanionEvent { .. } => {}
                 ServerMsg::RoutineEvent { routine, name, chat, kind, title, body } => {
                     // The desktop app shows these as notifications; a browser tab says them here.
                     if self.desktop.is_none() {
@@ -3424,6 +3426,7 @@ mod app_tests {
         assert!(fake.sent.lock().unwrap().iter().any(|m| matches!(m, ClientMsg::TestInference { model, .. } if model == "qwen3")));
         // A reply that couldn't reach the server: a card, retryable while it is the last one.
         let failed = Entry {
+            actor: None,
             id: 2,
             role: EntryRole::Assistant,
             content: String::new(),

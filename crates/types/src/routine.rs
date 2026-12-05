@@ -103,6 +103,10 @@ pub struct Routine {
     /// Milliseconds since the epoch; set by the engine.
     #[serde(default)]
     pub created_at: i64,
+    /// The companion this routine is a watch of (its runs carry the companion's persona and
+    /// what it may do on its own); `None`: an ordinary routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion: Option<String>,
 }
 
 impl Default for Routine {
@@ -122,6 +126,7 @@ impl Default for Routine {
             missed: Missed::default(),
             keep: DEFAULT_KEEP,
             created_at: 0,
+            companion: None,
         }
     }
 }
@@ -265,7 +270,7 @@ impl Routine {
                 Trigger::Unknown => {}
             }
         }
-        for o in [&mut self.project, &mut self.model] {
+        for o in [&mut self.project, &mut self.model, &mut self.companion] {
             if let Some(v) = o {
                 *v = v.trim().to_owned();
             }

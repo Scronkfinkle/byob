@@ -55,6 +55,7 @@ mod tests {
                 "calendar",
                 "charts",
                 "compaction",
+                "companions",
                 "core-tools",
                 "environments",
                 "help",

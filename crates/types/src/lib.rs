@@ -3,9 +3,11 @@
 
 pub mod channel;
 pub mod chart;
+pub mod companion;
 pub mod config;
 pub mod desktop;
 pub mod layout;
+pub mod origin;
 pub mod process;
 pub mod profile;
 pub mod routine;

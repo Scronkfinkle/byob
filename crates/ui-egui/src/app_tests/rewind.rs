@@ -24,6 +24,7 @@ fn frame(ctx: &egui::Context, app: &mut ByobApp, events: Vec<egui::Event>) -> St
 
 fn chat(fake: &Fake, rewind: bool) {
     let user = byob_protocol::Entry {
+        actor: None,
         id: 1,
         role: byob_protocol::EntryRole::User,
         content: "How many pears?".into(),
@@ -125,6 +126,7 @@ fn a_touch_on_your_message_shows_edit() {
     let fake = Fake::default();
     let mut app = crowded_with(fake.clone());
     let user = byob_protocol::Entry {
+        actor: None,
         id: 1,
         role: byob_protocol::EntryRole::User,
         content: "How many pears?".into(),

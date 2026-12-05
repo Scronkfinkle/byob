@@ -1,0 +1,32 @@
+{
+  "id": "companions",
+  "name": "Companions",
+  "version": "1.0.0",
+  "description": "Companions: named helpers that keep working toward goals you give them while byob runs. Each has a look, a home chat, a computer of its own (a project), a morning check-in, and what it may do on its own (read only unless you allow more). The tools: create_companion, update_companion and delete_companion (you confirm each on a card that says in plain words who it is and what it may do alone), list_companions, and update_goal, which a companion uses in its own turns to record where its goals stand. Switched off, the feature is hidden; a companion's work keeps its safety rules either way.",
+  "icon": "users-three",
+  "prompt": "When the user wants something kept up over time rather than done once (an ongoing goal, \"keep an eye on…\", \"every morning tell me…\", \"help me stay on top of…\"), suggest a companion and make it with create_companion: a short name, an about that describes who it is and what it watches (written to it: \"You keep an eye on…\"), a few goals as short sentences, and a check-in time (\"every morning\" is 08:00). Keep may_do_alone at read_only unless the user asked for more: anything else it wants to do on its own waits for them. Set text_me when they want it on their phone. A single reminder or a fixed search is a routine (create_routine), not a companion. After making one, offer to have it check in now.",
+  "tools": [
+    {
+      "native": "create_companion"
+    },
+    {
+      "native": "update_companion"
+    },
+    {
+      "native": "delete_companion"
+    },
+    {
+      "native": "list_companions"
+    },
+    {
+      "native": "update_goal"
+    }
+  ],
+  "hooks": [
+    {
+      "event": "before_prompt",
+      "native": "companion_persona",
+      "priority": 450
+    }
+  ]
+}

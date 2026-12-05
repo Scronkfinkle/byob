@@ -233,6 +233,10 @@ impl Engine {
         if let Some(a) = artifact {
             params["artifact"] = a;
         }
+        // In a companion's chat: which companion (13.25+).
+        if let Some(actor) = t.chat.as_deref().and_then(|c| self.actor_of_chat(c)) {
+            params["actor"] = Value::String(actor);
+        }
         let inbox = self.inbox.clone();
         let backend = t.backend;
         let key_again = key.clone();
@@ -279,6 +283,9 @@ impl Engine {
             "type": "event", "event": "view", "view": r.view, "site": t.site.label(), "key": r.key, "client": id, "chat": t.chat,
             "workspace": workspace, "action": event.action, "values": event.values, "edit": event.edit,
         });
+        if let Some(actor) = t.chat.as_deref().and_then(|c| self.actor_of_chat(c)) {
+            msg["actor"] = Value::String(actor);
+        }
         // Whatever else the event carries (a grid's op, fields a newer client adds).
         if let (Ok(Value::Object(extra)), Some(m)) = (serde_json::to_value(&event), msg.as_object_mut()) {
             for (k, v) in extra {

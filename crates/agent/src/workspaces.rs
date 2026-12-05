@@ -189,6 +189,7 @@ impl Engine {
             chats: stats.map_or(0, |s| s.chats),
             updated_at: stats.map_or(w.created_at, |s| s.updated_at.max(w.created_at)),
             env: w.config.env.unwrap_or_default(),
+            companion: w.extra.get(crate::companions::COMPUTER_FIELD).and_then(serde_json::Value::as_str).map(str::to_owned),
         }
     }
 
@@ -910,6 +911,9 @@ pub(crate) fn prompt_inputs(
         delegation: cp.delegation.clone(),
         artifacts: crate::artifact::prompt_list(types, &live.artifacts),
         app_context: crate::web::context_section(&live.app_context),
+        // The engine fills these for a companion's turn (`Engine::fill_actor`).
+        actor: None,
+        persona: String::new(),
     }
 }
 

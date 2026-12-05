@@ -249,6 +249,7 @@ fn the_first_open_card_asks_once_and_not_beside_the_approval_card() {
         views: vec![],
     };
     entries.push(Entry {
+        actor: None,
         id: 2,
         role: byob_protocol::EntryRole::Assistant,
         content: String::new(),
@@ -295,6 +296,7 @@ fn step_with(id: u64, views: Vec<View>) -> Step {
 
 fn entry_of(steps: Vec<Step>) -> Entry {
     Entry {
+        actor: None,
         id: 1,
         role: byob_protocol::EntryRole::Assistant,
         content: String::new(),

@@ -86,17 +86,38 @@ pub struct NewMessage {
     /// What the model was sent for this message, where it isn't `content` (a `/command`'s
     /// expansion, a routine's or a phone's note): later requests send that again.
     pub model_content: Option<String>,
+    /// The companion whose message this is (its id), for its chats and rooms; `None`: byob's
+    /// own reply, or the user's message.
+    pub actor: Option<String>,
 }
 
 impl NewMessage {
     /// A complete user message.
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: Role::User, content: content.into(), reasoning: String::new(), done: true, task_id: None, attachments: Vec::new(), model_content: None }
+        Self {
+            role: Role::User,
+            content: content.into(),
+            reasoning: String::new(),
+            done: true,
+            task_id: None,
+            attachments: Vec::new(),
+            model_content: None,
+            actor: None,
+        }
     }
 
     /// An empty assistant reply about to stream.
     pub fn assistant_streaming(task_id: Option<String>) -> Self {
-        Self { role: Role::Assistant, content: String::new(), reasoning: String::new(), done: false, task_id, attachments: Vec::new(), model_content: None }
+        Self {
+            role: Role::Assistant,
+            content: String::new(),
+            reasoning: String::new(),
+            done: false,
+            task_id,
+            attachments: Vec::new(),
+            model_content: None,
+            actor: None,
+        }
     }
 }
 
@@ -184,6 +205,9 @@ pub struct StoredMessage {
     /// What the model was sent, where it differs from `content` (see
     /// [`NewMessage::model_content`]); `None` on messages saved before byob kept it.
     pub model_content: Option<String>,
+    /// The companion whose message this is (see [`NewMessage::actor`]); `None` on messages
+    /// saved before byob kept it.
+    pub actor: Option<String>,
     /// Tool calls made while producing this message, by `seq`.
     pub steps: Vec<Step>,
 }

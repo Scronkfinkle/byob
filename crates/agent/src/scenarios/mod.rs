@@ -28,6 +28,7 @@
 
 mod channels;
 mod chats;
+mod companions;
 mod folders;
 mod images;
 mod recovery;

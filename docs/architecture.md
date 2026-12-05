@@ -633,6 +633,57 @@ model make and change them; creating, changing and deleting one is must-confirm,
 says the routine in plain words. Schedules come from `byob-when` (L1): RRULE-style rules, at
 most every 15 minutes, described in plain words.
 
+### Companions (bundled `companions` plugin)
+
+Named helpers that keep working toward goals the user gives them while byob runs
+(`byob_types::companion`, `crates/agent/src/companions/`). The rule is "everything is a
+plugin; the core keeps only what safety and state ownership need": the entity, actor-bound
+turns, wakes, posted updates, the activity log and the protocol are the engine's; the face
+(tools, the persona prompt part's binding, guidance, the icon) is the bundled `companions`
+plugin. Switched off, the feature is hidden and nothing gets looser.
+
+- **Store.** `<config>/companions.json` (`byob_store::Companions`: `{companions, rooms}`, read
+  leniently, saved atomically); `<data>/companions/<id>/activity.jsonl` (`byob_store::JsonlLog`,
+  the last 500); `<data>/companions/<id>/files` its computer; `<config>/companions/<id>/` its
+  memory (kept out of any project). Its chats have `origin` `companion:<id>`, a room's
+  `room:<id>` (`byob_types::origin::Origin::parse` reads every origin: a bare id is still a
+  routine's run). Schema v10 adds `messages.actor` (the folder store's `message_added.actor`;
+  chat.md labels the message with it).
+- **Saving** a new one (`ClientMsg::SaveCompanion`, or `create_companion` after a must-confirm
+  card) makes its computer, a project with `extra.companion` = its id, env Container when
+  Docker or Podman is there (else Auto), its model and attended approvals; and its home chat.
+  Deleting it frees its chats (or deletes its work chats; the home chat stays) and makes the
+  project an ordinary one; files are never deleted.
+- **Actor-bound turns.** `begin_turn_with` resolves the actor on every turn: the `RunSetup`'s
+  (a wake or a watch's run: unattended), else the chat's origin, else `rooms::route` (attended:
+  typed in the window or from the phone). Attended turns run under the companion's `attended`
+  approvals or the chat's; unattended ones under `run_policy(unattended)` (what it allows runs,
+  everything else asks; never Never ask). A grant counts in its own work when it's the
+  companion's ("Always for Wren", `grant_companion`), its watch's routine's, or a stored one
+  where its unattended mode wouldn't refuse. Must-confirm tools always ask. The persona is the
+  native prompt part `companion_persona` (priority 450, between the user's instructions and
+  the subagents); its reply entries carry `Entry::actor`; backend events, tool, view and hook
+  requests carry `"actor"`.
+- **Wakes** (`companions/wake.rs`): `Engine::wake_companion` starts an unattended turn in a
+  new work chat (`Wren · Check-in · Fri 8:00 AM`), its home chat or a given one, with
+  `report`, `text_me` and `update_goal`. One per companion, at most two over all (apart from
+  routines' two), a queue of up to 20 each; `budget.wakes_per_day` in any 24 hours (beyond it
+  skipped and noted), `budget.run_minutes` of work (approval waits left out; past it the turn
+  ends "ran too long"), approvals denied after 12 hours, work chats beyond 30 pruned (pinned
+  ones and the home chat never).
+- **Posted updates** (`Engine::post_update`): an assistant entry with an actor and a link
+  (`byob_protocol::companions::update_text`, `byob:chat/<id>`) appended without a turn: how
+  digests and hand-off results reach a chat. Later turns see it as context.
+- **Seams** for the next parts, called by the core: `companions/schedule.rs` (check-ins and
+  watches: `on_saved`, `on_deleted`, `tick`, `next_wake`, `on_wake_finished`),
+  `companions/learn.rs` (`feedback`, `observe`, `tick`) and `companions/rooms.rs`
+  (`save_room`, `delete_room`, `route`, `shape_history`, `persona_extra`, `actor_tools`,
+  `on_turn_finished`).
+- **Protocol 13.25** (`byob_protocol::companions`): caps `companions`, `companion_feedback`,
+  `rooms`; `ServerMsg::Companions` after the Welcome and on change, `CompanionActivity`,
+  `CompanionEvent` (`step` set for Waiting, answered with `ClientMsg::Approve`); a watch's runs
+  still send `RoutineEvent`.
+
 ### Channels and My phone (bundled `telegram` plugin)
 
 A plugin can declare `channels` (see `docs/plugins-backend.md`, Channels): ways byob reaches

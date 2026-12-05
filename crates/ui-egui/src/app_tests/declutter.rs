@@ -25,6 +25,7 @@ fn drawn(ctx: &egui::Context, app: &mut ByobApp, pointer: egui::Pos2) -> String 
 
 fn entry(id: u64, role: byob_protocol::EntryRole, content: &str, stats: Option<byob_protocol::TurnStats>) -> byob_protocol::Entry {
     byob_protocol::Entry {
+        actor: None,
         id,
         role,
         content: content.into(),

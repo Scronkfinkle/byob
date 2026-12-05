@@ -79,6 +79,9 @@ pub(crate) enum Event {
         /// What the model was sent, where it isn't `content`.
         #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_text")]
         model: Option<String>,
+        /// The companion whose message it is.
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_text")]
+        actor: Option<String>,
     },
     /// One batch of streamed text, appended to the message.
     MessageDelta {

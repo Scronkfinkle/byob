@@ -35,6 +35,7 @@ mod chats;
 mod compact;
 #[cfg(test)]
 mod compact_tests;
+mod companions;
 mod connect;
 #[cfg(test)]
 mod connect_tests;
@@ -325,13 +326,22 @@ enum Input {
         op: routines::Op,
         reply: Sender<Result<String, String>>,
     },
-    /// The routine run in `chat` called `report`.
+    /// A companion tool asks the engine (from the turn in `chat`).
+    Companion {
+        chat: Option<String>,
+        op: companions::Op,
+        reply: Sender<Result<String, String>>,
+    },
+    /// The routine run (or companion turn) in `chat` called `report`.
     Reported {
         chat: String,
         report: byob_types::routine::Report,
     },
     /// A channel's delivery finished, or a run's `text_me` (see [`messaging`]).
     Channel(messaging::Event),
+    /// A test runs `f` on the engine's thread (to reach what no client message does).
+    #[cfg(test)]
+    Probe(Box<dyn FnOnce(&mut Engine) + Send>),
     /// The backend of the plugin in `dir` said something, started or exited.
     Backend {
         dir: PathBuf,
@@ -401,6 +411,16 @@ impl EngineHandle {
         // If the engine thread is gone, the connection simply never receives anything.
         let _ = self.inbox.send(Input::Connect { id, tx, wake });
         LocalConnection { id, inbox: self.inbox.clone(), rx }
+    }
+
+    /// Run `f` on the engine's thread and return what it returns (tests).
+    #[cfg(test)]
+    pub(crate) fn probe<T: Send + 'static>(&self, f: impl FnOnce(&mut Engine) -> T + Send + 'static) -> T {
+        let (tx, rx) = channel();
+        let _ = self.inbox.send(Input::Probe(Box::new(move |e| {
+            let _ = tx.send(f(e));
+        })));
+        rx.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("the engine didn't run the probe"))
     }
 
     /// Pretend the probe of `config`'s endpoint found `caps` (unit tests don't probe).
@@ -559,15 +579,23 @@ struct Running {
     turn_tools: Vec<Arc<dyn byob_tools::Tool>>,
     /// The routine whose unattended run this turn is.
     routine: Option<String>,
+    /// The companion whose turn this is, and whether the user is there (see [`companions`]).
+    actor: Option<companions::ActorTurn>,
     /// It was started by a message from a phone: its answer and approvals go back there.
     phone: Option<messaging::FromPhone>,
     /// Set when steering messages wait for it (see [`turn::TurnEvent::Steer`]).
     steer: Arc<AtomicBool>,
 }
 
-/// What makes a turn a routine's run (see [`routines`]).
+/// What makes a turn unattended: a routine's run (see [`routines`]), a companion's wake or
+/// watch (see [`companions`]).
 pub(crate) struct RunSetup {
-    pub(crate) routine: String,
+    /// The routine whose run it is.
+    pub(crate) routine: Option<String>,
+    /// The companion whose own work it is (its persona and unattended policy).
+    pub(crate) actor: Option<String>,
+    /// The companion's wake it is ([`companions::wake`]).
+    pub(crate) wake: Option<u64>,
     /// Said to the model before the message (the transcript shows only the message).
     pub(crate) note: String,
     /// The routine's rules instead of the chat's.
@@ -707,6 +735,8 @@ struct Engine {
     routines: routines::Routines,
     /// Channels: My phone, paired peers, pairing, deliveries ([`messaging`]).
     messaging: messaging::Messaging,
+    /// Companions, their wakes and activity ([`companions`]).
+    companions: companions::Companions,
 }
 
 fn run(mut engine: Engine, rx: Receiver<Input>) {
@@ -723,6 +753,7 @@ fn run(mut engine: Engine, rx: Receiver<Input>) {
             }
             engine.flush_due();
             engine.routines_tick();
+            engine.companions_tick();
             engine.phone_tick();
         }));
         if handled.is_err() {
@@ -773,11 +804,17 @@ impl Engine {
             tools.register(Arc::new(routine_tools::DeleteRoutine { inbox: inbox.clone() }));
             tools.register(Arc::new(routine_tools::ListRoutines { inbox: inbox.clone() }));
             tools.register(Arc::new(routine_tools::RunRoutine { inbox: inbox.clone() }));
+            // Offered while the bundled `companions` plugin (which names them) is on.
+            tools.register(Arc::new(companions::tools::CreateCompanion { inbox: inbox.clone() }));
+            tools.register(Arc::new(companions::tools::UpdateCompanion { inbox: inbox.clone() }));
+            tools.register(Arc::new(companions::tools::DeleteCompanion { inbox: inbox.clone() }));
+            tools.register(Arc::new(companions::tools::ListCompanions { inbox: inbox.clone() }));
         }
         let plugin_values = Self::load_plugin_values(config.paths.as_ref());
         let layout = Self::load_layout(config.paths.as_ref());
         let routines = routines::Routines::open(config.paths.as_ref(), config.clock);
         let messaging = messaging::Messaging::open(config.paths.as_ref());
+        let companions = companions::Companions::open(config.paths.as_ref());
         let keep_running = config.paths.as_ref().map(|p| byob_store::Settings::load(&p.settings()).value.keep_running).unwrap_or_default();
         let sink_inbox = inbox.clone();
         let sink: backends::SinkFor = Arc::new(move |dir, plugin, generation| {
@@ -858,6 +895,7 @@ impl Engine {
             envs: config.envs,
             routines,
             messaging,
+            companions,
         };
         engine.rebuild_models();
         engine.check_link();
@@ -910,8 +948,9 @@ impl Engine {
                     return None;
                 }
             };
-            // Nor routines' runs (filed under their routine).
-            if let Some(c) = page.chats.iter().find(|c| c.archived_at.is_none() && c.origin.is_none()) {
+            // Nor chats filed under what made them (routines' runs, companions' and rooms'
+            // chats: any origin, see `byob_types::origin`).
+            if let Some(c) = page.chats.iter().find(|c| c.archived_at.is_none() && c.origin.as_deref().map(byob_types::origin::parse).is_none()) {
                 return Some(c.id.clone());
             }
             match page.next {
@@ -1441,8 +1480,16 @@ impl Engine {
             Input::Routine { chat, op, reply } => {
                 let _ = reply.send(self.routine_op(chat.as_deref(), op));
             }
-            Input::Reported { chat, report } => self.routine_reported(&chat, report),
+            Input::Companion { chat, op, reply } => {
+                let _ = reply.send(self.companion_op(chat.as_deref(), op));
+            }
+            Input::Reported { chat, report } => {
+                self.companion_reported(&chat, &report);
+                self.routine_reported(&chat, report);
+            }
             Input::Channel(event) => self.channel_event(event),
+            #[cfg(test)]
+            Input::Probe(f) => f(self),
         }
     }
 
@@ -1481,6 +1528,7 @@ impl Engine {
                 self.send_profiles(id);
                 self.send_layout(id);
                 self.send_routines(id);
+                self.send_companions(id);
                 self.send_phone(id);
                 self.send_chats(id, None, FIRST_PAGE);
                 self.show_chat_with(id, chat, false);
@@ -1509,6 +1557,14 @@ impl Engine {
             | ClientMsg::RunRoutine { .. }
             | ClientMsg::SetRoutineEnabled { .. }
             | ClientMsg::ListRoutineRuns { .. }) => self.routine_client_msg(id, msg),
+            msg @ (ClientMsg::SaveCompanion { .. }
+            | ClientMsg::DeleteCompanion { .. }
+            | ClientMsg::SetCompanionAwake { .. }
+            | ClientMsg::WakeCompanion { .. }
+            | ClientMsg::ListCompanionActivity { .. }
+            | ClientMsg::Feedback { .. }
+            | ClientMsg::SaveRoom { .. }
+            | ClientMsg::DeleteRoom { .. }) => self.companion_client_msg(id, msg),
             ClientMsg::AnswerQuestion { step, text } => self.answer_question(step, &text),
             ClientMsg::Undo { entry } => self.undo(id, entry),
             ClientMsg::ListChats { after, limit } => self.send_chats(id, after, usize::try_from(limit).unwrap_or(FIRST_PAGE)),
@@ -1796,15 +1852,25 @@ impl Engine {
     fn answer(&mut self, step_id: u64, answer: ApprovalAnswer) {
         let Some(Pending { entry, mut step, reply, child, .. }) = self.pending.remove(&step_id) else { return };
         let chat = self.turns.get(&entry).map(|t| t.chat.clone());
+        let always = step.ask.is_none() && matches!(answer, ApprovalAnswer::Always | ApprovalAnswer::AlwaysEverywhere);
+        // In a companion's own work, "always" is for that companion only ("Always for Wren"),
+        // never a stored grant: the user's other chats don't get it.
+        let companion = self.unattended_companion(entry);
+        if let Some(c) = &companion {
+            if always {
+                self.grant_companion(c, &step.tool);
+            }
+            self.companion_answered(entry);
+        }
         // In a routine's run, "always" is for the routine: its later runs are new chats.
         if let Some(routine) = self.run_of(entry) {
-            if step.ask.is_none() && matches!(answer, ApprovalAnswer::Always | ApprovalAnswer::AlwaysEverywhere) {
+            if always && companion.is_none() {
                 self.grant_routine(&routine, &step.tool);
             }
             self.routine_answered(entry);
         }
         let scope = match answer {
-            _ if self.run_of(entry).is_some() => None,
+            _ if self.run_of(entry).is_some() || companion.is_some() => None,
             // Questions and must-confirm calls are never granted for good.
             _ if step.ask.is_some() => None,
             ApprovalAnswer::Always => chat.map(GrantScope::Chat),
@@ -1878,10 +1944,18 @@ impl Engine {
             false
         });
         // A run asks where its routine's mode would refuse; only the routine's own grants
-        // answer those, not ones made in ordinary chats ("Always, everywhere").
-        let granted = match run.routine.as_deref() {
-            Some(r) => self.routine_grants(r, &step.tool) || (stored && self.routine_takes_grants(r, step.access)),
-            None => stored,
+        // answer those, not ones made in ordinary chats ("Always, everywhere"). A companion's
+        // own work likewise: its grants (and a watch's routine's), or a stored one where its
+        // unattended mode wouldn't refuse.
+        let unattended = run.actor.as_ref().filter(|a| a.unattended()).map(|a| a.companion.clone());
+        let granted = match (unattended.as_deref(), run.routine.as_deref()) {
+            (Some(c), r) => {
+                self.companion_grants(c, &step.tool)
+                    || r.is_some_and(|r| self.routine_grants(r, &step.tool))
+                    || (stored && self.companion_takes_grants(c, step.access))
+            }
+            (None, Some(r)) => self.routine_grants(r, &step.tool) || (stored && self.routine_takes_grants(r, step.access)),
+            (None, None) => stored,
         };
         let always = step.ask.as_ref().map(|a| a.always);
         match permissions::decide_ask(&run.policy, granted, step.access, always) {
@@ -1899,6 +1973,7 @@ impl Engine {
                 let shown = step.clone();
                 self.pending.insert(step.id, Pending { entry, step, reply, child, asked_at });
                 self.routine_waiting(entry, &title);
+                self.companion_waiting(entry, &shown);
                 self.phone_waiting(entry, &shown);
             }
         }
@@ -1987,6 +2062,7 @@ impl Engine {
             undoable: false,
             undone: false,
             attachments,
+            actor: m.actor.clone(),
         };
         if let Some(live) = self.live.get_mut(chat) {
             live.entries.push(entry.clone());
@@ -2071,6 +2147,9 @@ impl Engine {
         // Attachments taken again from the store (retry, rewind) weren't claimed: they keep
         // to the same limit.
         attached.truncate(byob_protocol::media::MAX_ATTACHMENTS);
+        // Whose turn: a companion's (its persona, its policy) on every turn in its chats, from
+        // the window, the phone or its own wake alike.
+        let actor = self.resolve_actor(&chat, &text, run.as_ref());
         // A turn freezes the user's drafts: the model sees them as they are.
         self.drafts.retain(|(c, _), _| *c != chat);
         // The chat's settings: global, then its workspace's, then its own.
@@ -2095,6 +2174,8 @@ impl Engine {
         // `delegate` is offered while a plugin that names it (bundled `subagents`) is on.
         let delegate_on = composed.as_ref().is_none_or(|c| !c.turn_tools_off.contains(delegate::TOOL));
         let bench_on = composed.as_ref().is_some_and(|c| c.turn_tools_on.contains(bench::TOOL));
+        // `update_goal` is offered while a plugin that names it (bundled `companions`) is on.
+        let goal_tool_off = composed.as_ref().is_some_and(|c| c.turn_tools_off.contains(companions::tools::UPDATE_GOAL));
         let delegation = workspace_dir
             .as_deref()
             .filter(|_| eff.subagents.value && delegate_on)
@@ -2109,7 +2190,13 @@ impl Engine {
         };
         self.chat_prompts.insert(chat.clone(), chat_prompt.clone());
         let compaction = self.compact_options(eff);
-        let policy = run.as_ref().map_or_else(|| self.policy_for(eff), |r| r.policy);
+        let policy = match (actor.as_ref().and_then(|a| self.companion(&a.companion).map(|c| (a, c))), &run) {
+            // A companion's own work always runs under its unattended rules.
+            (Some((a, c)), _) if a.unattended() => self.companion_policy(c, companions::Attendance::Unattended, eff),
+            (_, Some(r)) => r.policy,
+            (Some((a, c)), None) => self.companion_policy(c, a.attendance, eff),
+            (None, None) => self.policy_for(eff),
+        };
         let trust_ask = composed.as_ref().and_then(|c| self.trust_question(c, &policy));
         let mut env_plan = settings.env.clone();
         if let Some(c) = &composed {
@@ -2128,10 +2215,14 @@ impl Engine {
             let endpoint = bench::Endpoint { slots: info.slots, context: info.context_tokens, server: info.server, model: settings.inference.model.clone() };
             extra.push(Arc::new(bench::BenchTool { llm: llm.clone(), endpoint }));
         }
-        let routine = run.map(|r| {
+        let routine = run.and_then(|r| {
             extra.extend(r.tools);
             r.routine
         });
+        if let Some(a) = &actor {
+            let goal_tool = !goal_tool_off;
+            extra.extend(self.actor_turn_tools(a, &chat, goal_tool));
+        }
         // `/bench`: the call runs without the model.
         let scripted = bench::command(&text).filter(|_| bench_on).map(|args| byob_llm::ToolCall {
             id: "call_bench".into(),
@@ -2145,8 +2236,9 @@ impl Engine {
         let (mut history, ids, prior, workspace, first, inputs) = {
             let types = self.artifact_types.clone();
             let base = self.system_prompt.clone();
+            let mut inputs = workspaces::prompt_inputs(&base, &chat, eff, self.live(&chat)?, &chat_prompt, &types);
+            self.fill_actor(&mut inputs, actor.as_ref().map(|a| a.companion.as_str()));
             let live = self.live(&chat)?;
-            let inputs = workspaces::prompt_inputs(&base, &chat, eff, live, &chat_prompt, &types);
             let system_prompt = chat_prompt.hooks.native_prompt(&inputs);
             let (history, ids) = compact::history(&live.entries, latest(live), &live.sent, Some(&model_text), &system_prompt);
             let prior = live.entries.last().map_or(0, |e| e.id);
@@ -2167,10 +2259,14 @@ impl Engine {
         if let Some(last) = history.last_mut().filter(|_| !attached.is_empty()) {
             *last = attachments::user_message(&workspace, &model_text, &attached, &mut previews, &mut self.model_files, plan.image_quality, shown.new);
         }
+        if let Some(a) = &actor {
+            companions::rooms::shape_history(self, &a.companion, &mut history);
+        }
         let sent = attachments::Sent { text: (model_text != text).then(|| model_text.clone()), previews };
+        let reply_message = NewMessage { actor: actor.as_ref().map(|a| a.companion.clone()), ..NewMessage::assistant_streaming(None) };
         let added = self
             .add_message(&chat, NewMessage::user(text.clone()), attached.clone(), sent)
-            .and_then(|_| self.add_message(&chat, NewMessage::assistant_streaming(None), Vec::new(), attachments::Sent::default()));
+            .and_then(|_| self.add_message(&chat, reply_message, Vec::new(), attachments::Sent::default()));
         let reply = added.map_err(|e| format!("couldn't save the message: {e}"))?;
         // Earlier messages' attachments go along again as first sent (images included, read
         // from the saved files), so the request matches the one before it.
@@ -2196,6 +2292,7 @@ impl Engine {
                 owners,
                 turn_tools: extra,
                 routine,
+                actor: actor.clone(),
                 phone: from_phone,
                 steer: Arc::clone(&steer),
             },
@@ -2224,7 +2321,7 @@ impl Engine {
             parent_cancel: None,
             max_calls: limits::call_limit(eff.max_tool_calls.value),
             env: Arc::new(env_plan),
-            hooks: chat_prompt.hooks.clone(),
+            hooks: chat_prompt.hooks.clone().with_actor(actor.as_ref().map(|a| a.companion.as_str())),
             prompt: Some(inputs),
             vision: self.vision_role(),
             slot,
@@ -2351,13 +2448,13 @@ impl Engine {
         let types = self.artifact_types.clone();
         let chat_prompt = self.chat_prompt(&chat);
         let base = self.system_prompt.clone();
-        let (prompt, through) = match self.live(&chat) {
-            Ok(live) => (
-                chat_prompt.hooks.native_prompt(&workspaces::prompt_inputs(&base, &chat, &settings.effective, live, &chat_prompt, &types)),
-                live.entries.last().map_or(0, |e| e.id),
-            ),
+        let actor = self.actor_of_chat(&chat);
+        let (mut inputs, through) = match self.live(&chat) {
+            Ok(live) => (workspaces::prompt_inputs(&base, &chat, &settings.effective, live, &chat_prompt, &types), live.entries.last().map_or(0, |e| e.id)),
             Err(e) => return error(e),
         };
+        self.fill_actor(&mut inputs, actor.as_deref());
+        let prompt = chat_prompt.hooks.native_prompt(&inputs);
         let messages = self.sent_history(&chat, &prompt, settings.effective.image_quality.value).unwrap_or_default();
         let start = compact::content_start(&messages);
         let fresh = messages.iter().skip(start).filter(|m| m.content.as_deref() != Some(compact::SUMMARY_ACK)).count();
@@ -2472,14 +2569,9 @@ impl Engine {
             None => {
                 // What the next request would send, earlier attachments' images included.
                 let live = self.live.get(chat)?;
-                let prompt = chat_prompt.hooks.native_prompt(&workspaces::prompt_inputs(
-                    &self.system_prompt,
-                    chat,
-                    &settings.effective,
-                    live,
-                    &chat_prompt,
-                    &self.artifact_types,
-                ));
+                let mut inputs = workspaces::prompt_inputs(&self.system_prompt, chat, &settings.effective, live, &chat_prompt, &self.artifact_types);
+                self.fill_actor(&mut inputs, self.actor_of_chat(chat).as_deref());
+                let prompt = chat_prompt.hooks.native_prompt(&inputs);
                 let messages = self.sent_history(chat, &prompt, settings.effective.image_quality.value)?;
                 (u64::try_from(plan.raw_tokens(&messages, &turn::specs(&self.tools))).unwrap_or(u64::MAX), true)
             }
@@ -2519,6 +2611,7 @@ impl Engine {
         // (the model reads it so in later turns, see `compact::history`).
         let error = match self.turns.get(&id) {
             Some(t) if t.routine.is_some() && self.routines.ran_too_long(&t.chat) => Some(routines::RAN_TOO_LONG.to_owned()),
+            Some(_) if self.companions.wakes.too_long(id) => Some(companions::wake::RAN_TOO_LONG.to_owned()),
             _ => error,
         };
         // Nothing may stay "running" or "waiting" in a finished entry, subagents' steps included.
@@ -2564,7 +2657,7 @@ impl Engine {
         self.turn_outcome(run.llm.config(), error.as_deref());
         // A changed link shows in the header of everyone looking at the chat.
         self.viewer_states(&run.chat);
-        if let (Some(user), Some(reply), None) = (run.title_from, content, &error) {
+        if let (Some(user), Some(reply), None) = (run.title_from.clone(), content, &error) {
             let utility = self.utility_role(run.llm.config()).map(|h| h.llm);
             chats::spawn_titler(utility, run.llm.clone(), run.chat.clone(), user, reply, self.inbox.clone());
         }
@@ -2576,13 +2669,18 @@ impl Engine {
         };
         self.queue_turn_ended(&run.chat, pause);
         if let Some(from) = &run.phone {
-            let routine = self.store.chat(&run.chat).ok().flatten().and_then(|c| c.origin);
+            let routine = self.store.chat(&run.chat).ok().flatten().and_then(|c| c.origin).filter(|o| byob_types::origin::parse(o).routine().is_some());
             let answer = self.live.get(&run.chat).and_then(|l| l.entries.iter().rev().find(|e| e.id == id)).map(|e| e.content.clone());
             self.phone_turn_finished(from, &run.chat, routine.as_deref(), answer.as_deref(), error.as_deref(), run.cancel.load(Ordering::Relaxed));
         }
+        // A watch's report is the routine's (taken before the routine closes its run).
+        let routine_report = run.routine.as_ref().and_then(|_| self.routines.active.get(&run.chat)).and_then(|a| a.report.clone());
         if let Some(routine) = &run.routine {
             let tokens = stats.map_or(0, |s| s.prompt_tokens.saturating_add(s.completion_tokens));
             self.routine_turn_finished(&run.chat, routine, error.as_deref(), run.cancel.load(Ordering::Relaxed), tokens);
+        }
+        if run.actor.is_some() {
+            self.companion_turn_finished(&run, id, error.as_deref(), routine_report);
         }
         self.gc();
     }

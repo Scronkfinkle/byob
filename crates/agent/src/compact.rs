@@ -721,6 +721,7 @@ mod tests {
 
     fn entry(id: u64, role: EntryRole, text: &str) -> Entry {
         Entry {
+            actor: None,
             id,
             role,
             content: text.into(),
@@ -986,6 +987,7 @@ mod tests {
     #[test]
     fn tally_from_store_counts_manual_compactions_only_once() {
         let msg = |stats: Option<byob_store::MessageStats>| byob_store::StoredMessage {
+            actor: None,
             id: byob_store::MessageId(1),
             chat_id: "c".into(),
             role: byob_types::Role::Assistant,

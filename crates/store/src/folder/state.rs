@@ -35,6 +35,7 @@ pub(crate) struct Msg {
     pub created_at: Millis,
     pub attachments: Vec<Attachment>,
     pub model: Option<String>,
+    pub actor: Option<String>,
     pub steps: Vec<StepRec>,
 }
 
@@ -221,7 +222,7 @@ impl ChatState {
             Event::Archived { archived_at } => self.chat.archived_at = *archived_at,
             Event::Origin { origin } => self.chat.origin.clone_from(origin),
             Event::Touched { updated_at } => self.chat.updated_at = *updated_at,
-            Event::MessageAdded { m, role, content, reasoning, done, task, attachments, model } => {
+            Event::MessageAdded { m, role, content, reasoning, done, task, attachments, model, actor } => {
                 let msg = Msg {
                     role: *role,
                     content: content.clone(),
@@ -234,6 +235,7 @@ impl ChatState {
                     created_at: l.ts,
                     attachments: sane_attachments(attachments.clone()),
                     model: model.clone(),
+                    actor: actor.clone().filter(|a| !a.is_empty() && a.len() <= 64),
                     steps: Vec::new(),
                 };
                 self.add_message(l.ts, *m, msg);
@@ -396,6 +398,7 @@ impl ChatState {
             created_at: msg.created_at,
             attachments: msg.attachments.clone(),
             model_content: msg.model.clone(),
+            actor: msg.actor.clone(),
             steps: self.steps(slot, m),
         })
     }

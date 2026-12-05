@@ -113,6 +113,10 @@ unknown fields are ignored by both sides, so either can be newer.
 Chat plugins only get events of their chat, workspace plugins only of chats in their
 workspace.
 
+In a companion's chat (byob 13.25+), engine events, `tool`, `view` and `hook` requests also
+carry `actor`: the companion's id (`wren`). It is absent everywhere else, so a backend that
+doesn't know companions sees nothing new.
+
 ### backend → byob
 
 | type | fields | meaning |

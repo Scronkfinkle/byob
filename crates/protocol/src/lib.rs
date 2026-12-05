@@ -6,6 +6,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod artifact;
+pub mod companions;
 pub mod connect;
 pub mod delegation;
 pub mod env;
@@ -28,6 +29,7 @@ pub mod workspace;
 use serde::{Deserialize, Serialize};
 
 pub use artifact::{Artifact, ArtifactKind, ArtifactRef, ArtifactVersion, LibraryItem};
+pub use companions::{ActivityItem, CompanionEventKind, CompanionState, CompanionStatus, CompanionView, RoomView};
 pub use connect::{Detected, InferenceTest, Link, PRESETS, Preset, Problem};
 pub use delegation::{Delegation, DelegationState, DelegationUpdate};
 pub use env::{ContainerEnv, EnvAction, EnvSupport, WorkspaceEnv};
@@ -526,6 +528,57 @@ pub enum ClientMsg {
     UnpairPhone,
     /// Send My phone a test message (an error notice if it can't).
     TestPhone,
+    /// Save a companion (13.25+, cap [`companions::CAP_COMPANIONS`]): an empty `id` makes a
+    /// new one, with its computer (a project) and home chat. Every client gets the new
+    /// [`ServerMsg::Companions`]; a refusal is an error notice.
+    SaveCompanion {
+        companion: companions::Companion,
+    },
+    /// Delete a companion. Its files stay; its project becomes an ordinary one. `keep_chats`:
+    /// its work chats become ordinary chats too (else they're deleted; the home chat always
+    /// stays, as an ordinary chat).
+    DeleteCompanion {
+        id: String,
+        #[serde(default)]
+        keep_chats: bool,
+    },
+    /// Pause (`awake: false`: no wakes at all) or wake a companion.
+    SetCompanionAwake {
+        id: String,
+        awake: bool,
+    },
+    /// "Check in now": the companion works on its own now, in a new chat under it, with
+    /// `text` as what it's asked (empty: a check-in).
+    WakeCompanion {
+        id: String,
+        #[serde(default)]
+        text: String,
+    },
+    /// A companion's activity, newest first, before `before` (ms; none: the latest);
+    /// answered with [`ServerMsg::CompanionActivity`].
+    ListCompanionActivity {
+        id: String,
+        #[serde(default)]
+        before: Option<i64>,
+    },
+    /// Feedback on a companion's message `entry` of `chat` (13.25+, cap
+    /// [`companions::CAP_COMPANION_FEEDBACK`]): `signal` `up`, `down` or `note` (open), and
+    /// why, in the user's words.
+    Feedback {
+        chat: String,
+        entry: u64,
+        signal: String,
+        #[serde(default)]
+        text: String,
+    },
+    /// Save a room (13.25+, cap [`companions::CAP_ROOMS`]): an empty `id` makes a new one.
+    SaveRoom {
+        room: companions::Room,
+    },
+    /// Delete a room (its chat stays, as an ordinary chat).
+    DeleteRoom {
+        id: String,
+    },
     /// A message from a newer client this engine doesn't know (answered with a notice).
     #[serde(other)]
     Unknown,
@@ -674,6 +727,32 @@ pub enum ServerMsg {
     /// My phone: the channels there are, whether it's set up, a pairing in progress (13.23+,
     /// only to clients that list [`phone::CAP_PHONE`]); after the Welcome and on change.
     Phone(phone::PhoneState),
+    /// Every companion and room (13.25+, only to clients that list
+    /// [`companions::CAP_COMPANIONS`]); after the Welcome and on any change.
+    Companions {
+        items: Vec<CompanionView>,
+        #[serde(default)]
+        rooms: Vec<RoomView>,
+    },
+    /// Answer to [`ClientMsg::ListCompanionActivity`]: newest first.
+    CompanionActivity { companion: String, items: Vec<ActivityItem> },
+    /// A companion reported, waits for the user, failed, sent a message, handed off or
+    /// learned (to every client with the cap; the desktop shows a notification). `step` is
+    /// the approval it waits for (`Waiting`), answered with [`ClientMsg::Approve`].
+    CompanionEvent {
+        companion: String,
+        /// Its name.
+        #[serde(default)]
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<String>,
+        kind: CompanionEventKind,
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<u64>,
+    },
     /// A message from a newer engine this client doesn't know: skip it.
     #[serde(other)]
     Unknown,
@@ -746,6 +825,10 @@ pub struct Entry {
     /// Files the user attached to this message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<MediaRef>,
+    /// The companion whose message this is (13.25+; its id): its avatar and name show on
+    /// it. `None`: byob's own reply, or the user's message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
 }
 
 impl Entry {
@@ -1327,6 +1410,7 @@ mod tests {
         let mut parent = step(1, StepStatus::Running);
         parent.delegation = Some(Box::new(Delegation { agent: "explorer".into(), task: "count lines".into(), ..Default::default() }));
         let mut e = Entry {
+            actor: None,
             id: 9,
             role: EntryRole::Assistant,
             content: String::new(),
@@ -1371,6 +1455,7 @@ mod tests {
     #[test]
     fn steps_upsert_and_round_trip() {
         let mut e = Entry {
+            actor: None,
             id: 1,
             role: EntryRole::Assistant,
             content: String::new(),

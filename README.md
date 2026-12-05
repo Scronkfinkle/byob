@@ -161,6 +161,17 @@ its own a run does only what the routine may (Read only unless you choose more);
 waits for you on a card, up to 12 hours. Runs missed while byob was closed happen once when
 it's back (or are skipped, under More). The tray's menu runs one now or pauses them all.
 
+**Companions** (ask: "make me a companion that watches the garden club mail"): a named helper
+that keeps working toward goals you give it while byob runs. You confirm it on a card that says
+who it is, what it's for and what it may do on its own (Read only unless you allow more). Each
+has a home chat (one long conversation; its messages show its name), a computer of its own (a
+project, in a container when Docker or Podman is installed) and its own model. When it works on
+its own (Check in now, its check-ins), it works in a new chat filed under it, and anything that
+writes files, sends something or spends money waits for you; "Always" there is for that
+companion only, never your other chats. Each wake has a time budget (20 minutes by default;
+waiting for you doesn't count) and each day a number of wakes (12). Deleting one keeps its files
+and its home chat.
+
 **In the background** (Settings → System): closing the window hides it to the tray and byob
 goes on, so routines keep running (Keep running in the background: Always; or only When
 routines are on, or Never). Its tray icon opens it again (a click) or quits it (its menu). Without a tray, open byob again: a second launch brings

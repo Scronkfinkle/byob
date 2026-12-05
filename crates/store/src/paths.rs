@@ -97,6 +97,23 @@ impl Paths {
         self.data_dir.join("routine-runs")
     }
 
+    /// Companions and rooms (synced to every client).
+    pub fn companions(&self) -> PathBuf {
+        self.config_dir.join("companions.json")
+    }
+
+    /// What byob keeps for companion `id`: its activity and feedback logs, and its computer's
+    /// folder (`files`). The caller checks `id` (`[a-z0-9-]`).
+    pub fn companion_data(&self, id: &str) -> PathBuf {
+        self.data_dir.join("companions").join(id)
+    }
+
+    /// Companion `id`'s settings folder (its memory, `memory.md`): kept outside its
+    /// computer, so what it learns never lands in a project's files.
+    pub fn companion_config(&self, id: &str) -> PathBuf {
+        self.config_dir.join("companions").join(id)
+    }
+
     /// Each chat's own settings.
     pub fn chat_settings(&self) -> PathBuf {
         self.data_dir.join("chat-settings.json")

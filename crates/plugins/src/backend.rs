@@ -1015,12 +1015,16 @@ impl Tool for BackendTool {
 
     fn run(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutput {
         let args = if args.is_object() { args.clone() } else { Value::Object(serde_json::Map::new()) };
-        let params = json!({
+        let mut params = json!({
             "name": self.decl.name,
             "args": args,
             "workspace": ctx.workspace.display().to_string(),
             "chat": ctx.chat(),
         });
+        // A companion's turn: which one (absent otherwise, as before 13.25).
+        if let (Some(actor), Some(o)) = (ctx.actor(), params.as_object_mut()) {
+            o.insert("actor".into(), Value::String(actor.to_owned()));
+        }
         match self.backend.request("tool", params, self.timeout, &|| ctx.cancelled()) {
             Ok(v) => {
                 self.attach_card(&v, ctx);

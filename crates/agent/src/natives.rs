@@ -81,6 +81,7 @@ impl Natives {
         n = n.hook(crate::plan_hook::HOOK, Arc::new(crate::plan_hook::PlanHook), &[(Event::BeforeRequest, crate::plan_hook::PRIORITY)]);
         n.turn_tools.insert(crate::delegate::TOOL.to_owned());
         n.turn_tools.insert(crate::bench::TOOL.to_owned());
+        n.turn_tools.insert(crate::companions::tools::UPDATE_GOAL.to_owned());
         n.environments.extend(["nix", "pixi", "mise", "container"].map(str::to_owned));
         n
     }

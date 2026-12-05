@@ -17,15 +17,15 @@ use byob_types::routine::CHANNEL_DESKTOP;
 use super::routines::{Time, daily};
 use super::*;
 
-const KEY: &str = "fakechat:chat";
+pub(super) const KEY: &str = "fakechat:chat";
 /// The person's id on the fake channel.
-const ME: &str = "4242";
+pub(super) const ME: &str = "4242";
 
 /// What the fake channel saw, and its way back into byob.
 #[derive(Clone, Default)]
-struct Phone {
+pub(super) struct Phone {
     /// Every `deliver`'s params, in order.
-    sent: Arc<Mutex<Vec<Value>>>,
+    pub(super) sent: Arc<Mutex<Vec<Value>>>,
     /// Every event byob sent it (`channel_peers`).
     events: Arc<Mutex<Vec<Value>>>,
     /// `pair_start`'s codes.
@@ -78,7 +78,7 @@ impl Phone {
     }
 
     /// The person (or a stranger, `from`) sends something.
-    fn says(&self, msg: Value) {
+    pub(super) fn says(&self, msg: Value) {
         let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(out) = self.out.lock().unwrap().as_ref() {
@@ -90,7 +90,7 @@ impl Phone {
         }
     }
 
-    fn text(&self, from: &str, text: &str, reply_to: Option<&str>) {
+    pub(super) fn text(&self, from: &str, text: &str, reply_to: Option<&str>) {
         self.says(json!({"type": "inbound", "channel": "chat", "peer": from, "peer_name": "@jesse", "text": text, "reply_to": reply_to}));
     }
 
@@ -115,18 +115,18 @@ impl Phone {
         }
     }
 
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.sent.lock().unwrap().len()
     }
 
     /// Wait for the next message after the `seen` already looked at.
-    fn next(&self, seen: &mut usize) -> Value {
+    pub(super) fn next(&self, seen: &mut usize) -> Value {
         *seen += 1;
         self.nth(*seen)
     }
 }
 
-fn world(time: &Time) -> (World, Phone) {
+pub(super) fn world(time: &Time) -> (World, Phone) {
     let phone = Phone::default();
     let (t, p) = (time.clone(), phone.clone());
     let w = World::with(move |c| {
@@ -152,7 +152,7 @@ impl World {
     }
 
     /// Pair the fake phone as My phone.
-    fn pair(&mut self, phone: &Phone) {
+    pub(super) fn pair(&mut self, phone: &Phone) {
         self.tell(ClientMsg::PairPhone { channel: KEY.into() });
         let state = self.phone_where(|s| s.pairing.is_some());
         let shown = state.pairing.unwrap();

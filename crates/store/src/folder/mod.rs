@@ -608,6 +608,7 @@ fn import_lines(e: &ChatExport) -> Result<Vec<Line>> {
                 task: m.task_id.clone(),
                 attachments: sane_attachments(m.attachments.clone()),
                 model: m.model_content.clone(),
+                actor: m.actor.clone(),
             },
         ));
         for s in &m.steps {
@@ -837,6 +838,7 @@ impl ChatStore for FolderStore {
             task: m.task_id.clone(),
             attachments: sane_attachments(m.attachments.clone()),
             model: m.model_content.clone(),
+            actor: m.actor.clone(),
         };
         inner.write(chat_id, vec![event], m.done, m.done)?;
         let slot = inner.entries.get(chat_id).map(|e| e.slot).unwrap_or_default();

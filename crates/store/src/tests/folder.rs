@@ -317,6 +317,7 @@ fn chat_md_snapshot() {
         result,
     };
     let msg = |role, content: &str, created_at| StoredMessage {
+        actor: None,
         id: MessageId(0),
         chat_id: "snap".into(),
         role,
@@ -535,4 +536,18 @@ fn find_chats_and_last_reply_work_on_a_folder_too() {
     assert_eq!(s.last_reply("a").unwrap(), None);
     s.append_message("a", &NewMessage { role: Role::Assistant, content: "Two.".into(), ..NewMessage::user("") }).unwrap();
     assert_eq!(s.last_reply("a").unwrap().as_deref(), Some("Two."));
+}
+
+/// chat.md labels a companion's message with it, not "byob".
+#[test]
+fn chat_md_labels_a_companions_message() {
+    let dir = TempDir::new();
+    let s = open(dir.path());
+    s.create_chat("c", "Wren", Path::new("/work")).unwrap();
+    s.append_message("c", &NewMessage::user("anything new?")).unwrap();
+    s.append_message("c", &NewMessage { role: Role::Assistant, content: "The shed is in May.".into(), actor: Some("wren".into()), ..NewMessage::user("") })
+        .unwrap();
+    let md = std::fs::read_to_string(s.chat_dir("c").unwrap().join("chat.md")).unwrap();
+    assert!(md.contains("## You · ") && md.contains("## Wren · "), "{md}");
+    assert!(!md.contains("## byob · "), "{md}");
 }

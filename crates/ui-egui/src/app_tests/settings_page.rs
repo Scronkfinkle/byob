@@ -198,6 +198,7 @@ fn the_settings_replace_the_chat_and_its_list_below_the_header() {
 fn long_chat(fake: &Fake) {
     let entries = (1..=40)
         .map(|i| byob_protocol::Entry {
+            actor: None,
             id: i,
             role: if i % 2 == 0 { byob_protocol::EntryRole::Assistant } else { byob_protocol::EntryRole::User },
             content: format!("Message number {i}, long enough to take a line or two of the transcript."),

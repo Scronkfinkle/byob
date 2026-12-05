@@ -487,7 +487,9 @@ impl Engine {
                     break;
                 }
             };
-            runs.extend(page.chats.iter().filter(|c| c.origin.as_deref() == Some(id)).map(|c| c.id.clone()));
+            runs.extend(
+                page.chats.iter().filter(|c| c.origin.as_deref().is_some_and(|o| byob_types::origin::parse(o).routine() == Some(id))).map(|c| c.id.clone()),
+            );
             match page.next {
                 Some(n) if !page.chats.is_empty() => after = Some(n),
                 _ => break,
@@ -679,7 +681,10 @@ impl Engine {
         self.chat_changed(&chat);
         self.refresh_folder_stats();
         let run = crate::RunSetup {
-            routine: id.to_owned(),
+            routine: Some(id.to_owned()),
+            // A watch's run is its companion's own work (its persona, its unattended rules).
+            actor: r.companion.clone().filter(|c| self.companion(c).is_some()),
+            wake: None,
             note: run_note(&r, cause, when),
             policy: run_policy(r.allowed),
             tools: vec![

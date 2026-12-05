@@ -120,6 +120,7 @@ pub fn entry(m: StoredMessage, step_ids: &AtomicU64) -> Option<Entry> {
         undone: m.undone,
         // Step media isn't stored (see `restore_step_files`); attachments are.
         attachments: m.attachments.into_iter().map(|a| MediaRef::new(a.path, a.size)).collect(),
+        actor: m.actor,
     })
 }
 

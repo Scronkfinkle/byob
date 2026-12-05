@@ -111,6 +111,34 @@ fn model_content_survives_a_reopen_on_folder() {
     model_content_survives_a_reopen(super::folder());
 }
 
+/// A companion's message keeps who wrote it, after a reopen and through an export; other
+/// messages have no actor.
+fn actor_survives_a_reopen(f: super::Fixture) {
+    chat(&*f, "c");
+    f.append_message("c", &NewMessage::user("what did the club decide?")).unwrap();
+    let said = f.append_message("c", &NewMessage { actor: Some("wren".into()), ..NewMessage::assistant_streaming(None) }).unwrap();
+    f.append_message_text(said, "They'll build the shed in May.", "").unwrap();
+    f.finish_message(said, None, None).unwrap();
+    let f = f.reopen();
+    let msgs = f.messages("c").unwrap();
+    assert_eq!((msgs[0].actor.as_deref(), msgs[1].actor.as_deref()), (None, Some("wren")));
+    let exp = f.export_chat("c").unwrap().unwrap();
+    for other in [super::sqlite(), super::folder()] {
+        other.import_chat(&exp).unwrap();
+        assert_eq!(other.reopen().messages("c").unwrap()[1].actor.as_deref(), Some("wren"));
+    }
+}
+
+#[test]
+fn actor_survives_a_reopen_on_sqlite() {
+    actor_survives_a_reopen(super::sqlite());
+}
+
+#[test]
+fn actor_survives_a_reopen_on_folder() {
+    actor_survives_a_reopen(super::folder());
+}
+
 fn folder_stats_count_every_chat(s: &dyn ChatStore) {
     assert!(s.folder_stats().unwrap().is_empty());
     // More than one page, across two folders.
@@ -277,6 +305,7 @@ fn import_keeps_everything(s: &dyn ChatStore) {
         result,
     };
     let msg = |content: &str, role, created_at| StoredMessage {
+        actor: None,
         id: MessageId(0),
         chat_id: "imp".into(),
         role,

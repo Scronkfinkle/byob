@@ -350,6 +350,7 @@ fn done_step(tool: &str, detail: &str) -> byob_protocol::Step {
 /// A finished reply with `steps`.
 fn reply(steps: Vec<byob_protocol::Step>) -> Entry {
     Entry {
+        actor: None,
         id: 3,
         role: byob_protocol::EntryRole::Assistant,
         content: "Done.".into(),

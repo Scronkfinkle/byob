@@ -357,6 +357,17 @@ impl Workspaces {
         self.save()
     }
 
+    /// Set (or remove, `None`) field `key` of workspace `id`'s other fields (`extra`; a
+    /// companion's computer has `companion`).
+    pub fn set_extra(&mut self, id: &str, key: &str, value: Option<Value>) -> Result<()> {
+        let row = self.find_mut(id)?;
+        let changed = match value {
+            Some(v) => row.extra.insert(key.to_owned(), v.clone()) != Some(v),
+            None => row.extra.remove(key).is_some(),
+        };
+        if changed { self.save() } else { Ok(()) }
+    }
+
     /// Record (or forget, `None`) what byob knows about plugin `plugin` of workspace `id`.
     pub fn set_plugin_trust(&mut self, id: &str, plugin: &str, trust: Option<PluginTrust>) -> Result<()> {
         let row = self.find_mut(id)?;
@@ -431,7 +442,11 @@ mod tests {
         assert!(w.rename(&a.id, "   ").is_err() && w.rename("nope", "x").is_err());
         w.set_config(&a.id, Layer { approvals: Some(Approvals::AllowEdits), ..Layer::default() }).unwrap();
 
+        w.set_extra(&b.id, "companion", Some(Value::String("wren".into()))).unwrap();
+        assert!(w.set_extra("nope", "companion", None).is_err());
+
         let back = Workspaces::open(Some(&p)).value;
+        assert_eq!(back.by_folder(Path::new("/srv/data")).unwrap().extra.get("companion"), Some(&Value::String("wren".into())));
         assert_eq!(back.list().len(), 2);
         assert_eq!(back.get(&a.id).unwrap().name, "Project");
         assert_eq!(back.get(&a.id).unwrap().config.approvals, Some(Approvals::AllowEdits));

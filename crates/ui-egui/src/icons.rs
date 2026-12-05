@@ -474,7 +474,7 @@ pub fn lucide(name: &str) -> Option<Paint> {
         "sigma" => sigma,
         "brain" => brain,
         "terminal" | "code" => terminal,
-        "users" => users,
+        "users" | "users-three" => users,
         "list-checks" | "list" => list_checks,
         "life-buoy" => life_buoy,
         "message-circle-question" | "message-circle" => bubble,

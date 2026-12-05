@@ -232,6 +232,7 @@ mod tests {
     fn requests_once_then_draws_what_arrives() {
         let spec = byob_types::chart::validate(&serde_json::json!({"type": "bar", "x": "m", "series": ["v"], "data": [{"m": "a", "v": 1}]})).unwrap();
         let entry = Entry {
+            actor: None,
             id: 1,
             role: EntryRole::User,
             content: String::new(),

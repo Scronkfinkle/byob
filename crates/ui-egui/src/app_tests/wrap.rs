@@ -11,6 +11,7 @@ const LONG: &str = "Paragraph begins here and goes on for a good while so that i
 
 fn entry(id: u64, role: byob_protocol::EntryRole, content: &str) -> byob_protocol::Entry {
     byob_protocol::Entry {
+        actor: None,
         id,
         role,
         content: content.into(),

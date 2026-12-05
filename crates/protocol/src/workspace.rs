@@ -47,6 +47,10 @@ pub struct WorkspaceSummary {
     /// Its environment setting, for a small marker in the list.
     #[serde(default)]
     pub env: EnvKind,
+    /// The companion whose computer it is (13.25+): filed under the companion, not in the
+    /// project list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion: Option<String>,
 }
 
 /// Which level's settings a [`ClientMsg::GetConfig`] / [`ClientMsg::SetConfig`] means.
@@ -190,6 +194,14 @@ impl ClientMsg {
                 crate::routines::check_sizes(self)
             }
             Self::PairPhone { .. } => crate::phone::check_sizes(self),
+            Self::SaveCompanion { .. }
+            | Self::DeleteCompanion { .. }
+            | Self::SetCompanionAwake { .. }
+            | Self::WakeCompanion { .. }
+            | Self::ListCompanionActivity { .. }
+            | Self::Feedback { .. }
+            | Self::SaveRoom { .. }
+            | Self::DeleteRoom { .. } => crate::companions::check_sizes(self),
             _ => crate::queue::check_sizes(self),
         }
     }

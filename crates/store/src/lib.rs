@@ -32,6 +32,7 @@
 mod agent_runs;
 mod backend;
 mod compactions;
+pub mod companions;
 mod error;
 mod files;
 mod folder;
@@ -55,6 +56,7 @@ mod tests;
 pub use agent_runs::MAX_AGENT_TASK;
 pub use backend::{ChatExport, ChatStore, ExportReport, ExportedAgentRun, ExportedCompaction, FolderStats, expand_home, export, folder_root, open_backend};
 pub use compactions::MAX_SUMMARY;
+pub use companions::{Companions, JsonlLog};
 pub use error::{Result, StoreError};
 pub use files::Loaded;
 pub use folder::FolderStore;

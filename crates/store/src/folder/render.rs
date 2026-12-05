@@ -82,7 +82,15 @@ fn render_message(out: &mut String, msg: &Msg) {
     if msg.undone {
         flags.push_str(" · _changes undone_");
     }
-    let _ = writeln!(out, "## {} · {}{flags}\n", who(msg.role), utc(msg.created_at, "%Y-%m-%d %H:%M UTC"));
+    // A companion's message is labeled with it (its id, capitalized: the store has no names).
+    let label = match msg.actor.as_deref().filter(|_| msg.role == Role::Assistant) {
+        Some(a) => {
+            let mut c = a.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        }
+        None => who(msg.role).to_owned(),
+    };
+    let _ = writeln!(out, "## {label} · {}{flags}\n", utc(msg.created_at, "%Y-%m-%d %H:%M UTC"));
     if !msg.reasoning.trim().is_empty() {
         let _ = writeln!(out, "<details><summary>Thinking</summary>\n\n{}\n\n</details>\n", msg.reasoning.trim_end());
     }

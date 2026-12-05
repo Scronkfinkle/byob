@@ -859,6 +859,7 @@ mod tests {
 
     fn entry(steps: Vec<Step>) -> Entry {
         Entry {
+            actor: None,
             id: 1,
             role: EntryRole::Assistant,
             content: String::new(),
