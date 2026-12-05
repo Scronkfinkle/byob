@@ -380,16 +380,22 @@ impl Tokens {
             fixed => fixed.fixed_color(palette.dark).map_or_else(|| rgb(palette.default_accent()), rgb),
         };
         let mut t = Self::derive(&palette, accent, &prefs.knobs);
+        // The chat list is the panel color (as glass) unless its own color is set: a new
+        // panel color alone reaches it too.
+        let mut sidebar_set = false;
         for (role, c) in &def.colors {
-            t.set(role, *c);
+            sidebar_set |= t.set(role, *c) && role == "sidebar_bg";
         }
         if prefs.knobs.high_contrast {
             t.raise_contrast();
         }
         for (role, c) in prefs.overrides_for(&def.id).into_iter().flatten() {
             if let Some(c) = parse_color(c) {
-                t.set(role, c);
+                sidebar_set |= t.set(role, c) && role == "sidebar_bg";
             }
+        }
+        if !sidebar_set {
+            t.sidebar_bg = t.panel_bg;
         }
         t
     }

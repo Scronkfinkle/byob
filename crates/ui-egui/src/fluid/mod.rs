@@ -67,6 +67,8 @@ pub struct Element {
     pub zoom: f32,
     /// Moved (by its rule or a parent's): drawn over the panels.
     pub lifted: bool,
+    /// In a [`ghost`], moved out of it: brought back on screen (the rest of it isn't).
+    pub back: bool,
     /// Its own rule (globs and exact, merged), if any.
     pub rule: Option<Rule>,
     /// Hidden by its rule or a parent's.
@@ -158,6 +160,8 @@ pub struct Fluid {
     accesskit: bool,
     /// Regions drawn off screen this pass for what was moved out of them (see [`ghost`]).
     ghosts: Vec<String>,
+    /// Passes in a row the keyboard focus was moved off a hidden widget in a ghost.
+    ghost_hops: u32,
 }
 
 impl Default for Fluid {
@@ -186,6 +190,7 @@ impl Default for Fluid {
             scans: 0,
             accesskit: false,
             ghosts: Vec::new(),
+            ghost_hops: 0,
         }
     }
 }
@@ -288,20 +293,39 @@ pub fn ghost<R>(ui: &mut Ui, name: &str, rect: Rect, add: impl FnOnce(&mut Ui) -
     let parent = with(&ctx, |f| f.stack.last().cloned()).flatten();
     with(&ctx, |f| f.ghosts.push(join(parent.as_deref(), name)));
     let at = rect.translate(GHOST);
-    egui::Area::new(Id::unique(("fluid-ghost", name)))
-        .order(egui::Order::Background)
-        .fixed_pos(at.min)
-        .constrain(false)
-        .show(&ctx, |ui| {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-                // Widgets out of their clip aren't painted, and there'd be nothing to move.
-                ui.set_clip_rect(at);
-                ui.set_min_size(at.size());
-                add(ui)
-            })
-            .inner
+    let area = egui::Area::new(Id::unique(("fluid-ghost", name))).order(egui::Order::Background).fixed_pos(at.min).constrain(false).show(&ctx, |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+            // Widgets out of their clip aren't painted, and there'd be nothing to move.
+            ui.set_clip_rect(at);
+            ui.set_min_size(at.size());
+            add(ui)
         })
         .inner
+    });
+    skip_ghost_focus(&ctx, area.response.layer_id);
+    area.inner
+}
+
+/// Most widgets in a row the keyboard focus skips over in a ghost (so a window whose only
+/// focusable widgets are in one can't spin).
+const MAX_GHOST_HOPS: u32 = 64;
+
+/// The keyboard focus on a widget in a ghost that isn't brought back (out of sight): on to
+/// the next one (or the one before, with Shift), as Tab would.
+fn skip_ghost_focus(ctx: &Context, layer: LayerId) {
+    let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).filter(|r| r.layer_id == layer);
+    let hidden = focused
+        .is_some_and(|r| !with(ctx, |f| f.elements.iter().any(|e| e.back && e.layer == layer && e.rect.expand(1.0).contains_rect(r.rect))).unwrap_or(false));
+    let hops = with(ctx, |f| {
+        f.ghost_hops = if hidden { f.ghost_hops.saturating_add(1) } else { 0 };
+        f.ghost_hops
+    })
+    .unwrap_or(0);
+    if hidden && hops <= MAX_GHOST_HOPS {
+        let back = ctx.input(|i| i.modifiers.shift);
+        ctx.memory_mut(|m| m.move_focus(if back { egui::FocusDirection::Previous } else { egui::FocusDirection::Next }));
+        ctx.request_repaint();
+    }
 }
 
 /// Name `rect` (drawn already, on `layer`) as the element `name`, nested in the region
@@ -322,10 +346,11 @@ fn join(parent: Option<&str>, name: &str) -> String {
 }
 
 /// Give `shape` the color `fill` if it's a filled rect covering all of `element` (the
-/// element's background); whether it was one.
+/// element's background); whether it was one. Not an image (a rect with a texture, whose
+/// fill is its tint).
 fn recolor_background(shape: &mut Shape, element: Rect, fill: Option<Color32>) -> bool {
     match (shape, fill) {
-        (Shape::Rect(r), Some(c)) if r.fill != Color32::TRANSPARENT && r.rect.expand(1.5).contains_rect(element) => {
+        (Shape::Rect(r), Some(c)) if r.brush.is_none() && r.fill != Color32::TRANSPARENT && r.rect.expand(1.5).contains_rect(element) => {
             r.fill = c;
             true
         }
@@ -623,7 +648,10 @@ impl Fluid {
         // Globs split once, not once per element.
         let (base_rules, doc_rules) = (base.prepared(), doc.prepared());
         // Last frame's elements by path (laid out, drawn), for placing by another element.
-        let last: HashMap<String, (Rect, Rect)> = self.elements.iter().map(|e| (e.path.clone(), (e.rect, e.shown))).collect();
+        // Not one left in a ghost (far off screen): nothing is placed by what can't be seen.
+        // (One merely scrolled out of view still places.)
+        let last: HashMap<String, (Rect, Rect)> =
+            self.elements.iter().filter(|e| e.shown.right() > GHOST.x / 2.0).map(|e| (e.path.clone(), (e.rect, e.shown))).collect();
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
         let k = 1.0 - (-dt * 14.0).exp();
         let t = self.time();
@@ -653,16 +681,19 @@ impl Fluid {
             // inserts::show): really there, not drawn elsewhere than laid out.
             let insert = els[i].is_insert();
             // Moved out of a part that isn't shown (drawn off screen as a ghost): moved from
-            // where it would be, so it's where it was put. The rest stays out of sight.
+            // where it would be, so it's where it was put. The rest stays out of sight, and
+            // so does what was only moved within it (it'd float where the part was).
             back[i] = els[i].parent.is_some_and(|p| back[p]);
+            let mut ghost_open = None;
             if !back[i]
                 && !insert
-                && self.ghosts.iter().any(|g| els[i].path.strip_prefix(g.as_str()).is_some_and(|rest| rest.starts_with('/')))
+                && let Some(g) = self.ghosts.iter().find(|g| els[i].path.strip_prefix(g.as_str()).is_some_and(|rest| rest.starts_with('/')))
                 && rule.as_ref().is_some_and(|r| {
                     r.offset() != Vec2::ZERO || r.place.as_deref().and_then(|p| p.split_once(':')).is_some_and(|(_, target)| last.contains_key(target))
                 })
             {
                 back[i] = true;
+                ghost_open = els.iter().find(|e| e.path == *g).map(|e| e.rect.translate(-GHOST));
                 parent_t = TSTransform::from_translation(-GHOST) * parent_t;
             }
             if insert {
@@ -742,6 +773,13 @@ impl Fluid {
             let e = &mut els[i];
             e.lifted = parent_lifted || off.length() > 0.5;
             e.transform = bounded(parent_t * own);
+            // Still inside the part where it'd be (moved within it, not out): off screen
+            // with the rest of it.
+            if ghost_open.is_some_and(|o| o.contains(e.transform.mul_rect(e.rect).center())) {
+                back[i] = false;
+                e.transform = bounded(TSTransform::from_translation(GHOST) * e.transform);
+            }
+            e.back = back[i];
             e.opacity = parent_o * rule.as_ref().and_then(|r| r.opacity).unwrap_or(1.0) * seen;
             e.hidden = parent_h || rule.as_ref().is_some_and(Rule::is_hidden);
             e.shown = e.transform.mul_rect(e.rect);
@@ -861,7 +899,8 @@ impl Fluid {
                         let opacity = if hidden { opacity * 0.25 } else { opacity };
                         // The element's own background (a filled rect over all of it, like a
                         // panel's): a fill drawn under it wouldn't show, so it takes the color.
-                        let backs = recolor_background(&mut cs.shape, rect, bg.map(|c| c.gamma_multiply(opacity)));
+                        // (Faded below with the rest of the shape, once.)
+                        let backs = recolor_background(&mut cs.shape, rect, bg);
                         let mut rect = rect;
                         if let (Some(galley), Shape::Text(ts)) = (new_galley.clone(), &mut cs.shape) {
                             ts.galley = galley;
@@ -1000,6 +1039,7 @@ pub(crate) fn element(
         collapsed: false,
         zoom: 1.0,
         lifted: false,
+        back: false,
         rule: None,
         hidden: false,
         transform: TSTransform::IDENTITY,
@@ -1065,17 +1105,23 @@ impl egui::Plugin for Fluid {
         if let Some((t, at)) = self.opener {
             let shown = t.mul_rect(at);
             let screen = ctx.content_rect();
+            // Laid out off screen (in a ghost): egui kept its popup inside the window,
+            // nowhere near it; any popup it opened is its.
+            let off_screen = !screen.intersects(at);
             for l in ctx.memory(|m| m.layer_ids().collect::<Vec<_>>()) {
                 if l.order != egui::Order::Foreground || own_layer(l) || l.id.value() == overlay_id().value() {
                     continue;
                 }
-                let near = ctx.memory(|m| m.area_rect(l.id)).is_some_and(|r| r.intersects(at.expand(400.0)) && ctx.memory(|m| m.areas().is_visible(&l)));
+                let near = ctx
+                    .memory(|m| m.area_rect(l.id))
+                    .is_some_and(|r| (off_screen || r.intersects(at.expand(400.0))) && ctx.memory(|m| m.areas().is_visible(&l)));
                 if near && !self.moved_popups.contains(&l) && !self.open_before.contains(&l) {
                     let Some(r) = ctx.memory(|m| m.area_rect(l.id)) else { continue };
                     // As it sat by the element where it's laid out, by where it's drawn; on
                     // the other side if that's off screen (a menu that opened upward from the
-                    // bottom, moved to the top), and within the window.
-                    let mut d = shown.center() - at.center();
+                    // bottom, moved to the top), and within the window. One kept in the window
+                    // away from its element goes below it, left edges lined up.
+                    let mut d = if off_screen { egui::vec2(shown.left() - r.left(), shown.bottom() + 4.0 - r.top()) } else { shown.center() - at.center() };
                     let moved = r.translate(d);
                     if moved.top() < screen.top() || moved.bottom() > screen.bottom() {
                         d.y = if r.center().y < at.center().y { shown.bottom() + 4.0 - r.top() } else { shown.top() - 4.0 - r.bottom() };
@@ -1448,6 +1494,39 @@ mod tests {
             clicked |= side_pass(&ctx, false, events).0;
         }
         assert!(!clicked, "nothing left where it was laid out");
+    }
+
+    /// Regression: anything moved at all in a closed part was brought back on screen, so a
+    /// button only moved within the sidebar (or a small nudge to every button in the window)
+    /// floated over the chat where the sidebar had been.
+    #[test]
+    fn what_was_moved_within_a_closed_part_stays_out_of_sight() {
+        let ctx = Context::default();
+        install(&ctx);
+        let mut doc = FluidDoc::default();
+        doc::apply(&mut doc, &serde_json::json!({"set": [{"path": "side/button:Go", "dy": -50}]}), "you");
+        with(&ctx, |f| f.doc = Arc::new(doc));
+        for _ in 0..60 {
+            side_pass(&ctx, true, vec![]);
+        }
+        assert!(side_pass(&ctx, true, vec![]).1.iter().any(|t| t.0 == "Go"), "drawn while open");
+        for _ in 0..4 {
+            side_pass(&ctx, false, vec![]);
+        }
+        let (_, texts) = side_pass(&ctx, false, vec![]);
+        assert!(texts.is_empty(), "nothing of the closed part on screen: {texts:?}");
+    }
+
+    /// Regression: a fill on an image replaced its tint (the image's rect's fill), darkening
+    /// it, instead of going behind it.
+    #[test]
+    fn a_fill_leaves_an_image_alone() {
+        let el = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 40.0));
+        let mut image = Shape::Rect(
+            epaint::RectShape::filled(el, 0, Color32::WHITE).with_texture(egui::TextureId::Managed(1), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))),
+        );
+        assert!(!recolor_background(&mut image, el, Some(Color32::GRAY)));
+        assert!(matches!(image, Shape::Rect(r) if r.fill == Color32::WHITE));
     }
 
     #[test]

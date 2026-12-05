@@ -107,6 +107,23 @@ fn presets_are_well_formed() {
     assert_eq!((m.app_bg, m.panel_bg, m.text, m.accent), (rgb(0x1e1e2e), rgb(0x181825), rgb(0xcdd6f4), rgb(0xcba6f7)));
 }
 
+/// Regression: once the chat list took `sidebar_bg`, a new panel color alone ("make the
+/// header navy") stopped reaching it; it kept the preset's panel color, without the glass.
+#[test]
+fn the_chat_list_follows_the_panel_color_unless_its_own_is_set() {
+    let def = ThemeDef::builtin(&presets::CATPPUCCIN_MOCHA);
+    let id = def.id.clone();
+    let mut prefs = Prefs::default();
+    prefs.overrides.entry(id.clone()).or_default().insert("panel_bg".into(), "#102040".into());
+    let t = Tokens::build(&def, &prefs);
+    assert_eq!((t.panel_bg, t.sidebar_bg), (rgb(0x102040), rgb(0x102040)));
+    assert_eq!(crate::glass::sidebar_fill(&t), crate::glass::fill(&t), "as glass");
+    prefs.overrides.entry(id).or_default().insert("sidebar_bg".into(), "#b91c1c".into());
+    let t = Tokens::build(&def, &prefs);
+    assert_eq!((t.panel_bg, t.sidebar_bg), (rgb(0x102040), rgb(0xb91c1c)));
+    assert_eq!(crate::glass::sidebar_fill(&t), rgb(0xb91c1c), "its own, as set");
+}
+
 #[test]
 fn high_contrast_raises_secondary_text_contrast() {
     for p in PRESETS {

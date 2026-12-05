@@ -134,6 +134,9 @@ pub struct ByobApp {
     /// you let go of narrow shuts it (not a first frame that comes out narrow).
     sidebar_last_w: f32,
     sidebar_resized: bool,
+    /// Where the docked list was last drawn (inside its frame), and how far its bottom was
+    /// from the window's: where it's drawn as a ghost while closed (see `fluid::ghost`).
+    sidebar_rect: Option<(egui::Rect, f32)>,
     /// A layout came from the engine since connecting (see `ServerMsg::Layout`).
     layout_seen: bool,
     state: Option<EngineState>,
@@ -284,6 +287,7 @@ impl ByobApp {
             pending_full: false,
             sidebar_gen: 0,
             sidebar_last_w: 0.0,
+            sidebar_rect: None,
             sidebar_resized: false,
             voice: None,
             voice_note: None,
@@ -1399,11 +1403,15 @@ impl ByobApp {
             self.chat_list_panel(ui, &t);
         } else if !list_hidden && !(narrow && list_open) && fluid::moves_out(ui.ctx(), "sidebar") {
             // Closed (or out of the way), with something moved out of it (a button put in
-            // the header): drawn off screen, so that something stays where it was put.
-            let w = if self.sidebar_last_w > 0.0 { self.sidebar_last_w } else { t.knobs.sidebar_width };
+            // the header): drawn off screen, so that something stays where it was put. Where
+            // it'd be: as last docked (inside its frame); on a phone, the whole screen.
             let screen = ui.ctx().content_rect();
-            let at = egui::Rect::from_min_size(screen.min, egui::vec2(w, screen.height()));
-            let sent = fluid::ghost(ui, "sidebar", at, |ui| self.sidebar.show(ui, &t, false));
+            let at = match self.sidebar_rect {
+                _ if narrow => screen,
+                Some((r, below)) => egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, (screen.bottom() - below).max(r.min.y + 1.0))),
+                None => egui::Rect::from_min_size(screen.min, egui::vec2(t.knobs.sidebar_width, screen.height())),
+            };
+            let sent = fluid::ghost(ui, "sidebar", at, |ui| self.sidebar.show(ui, &t, narrow));
             self.send_all(sent);
         }
         if !fluid::collapsed(ui.ctx(), "header") {
@@ -1528,7 +1536,11 @@ impl ByobApp {
             // Edge to edge; the list draws its glass and the hairline where it meets the chat.
             .show_separator_line(false)
             .frame(cockpit::framed(ui.ctx(), egui::Frame::NONE.fill(glass::sidebar_fill(t))))
-            .show(ui, |ui| self.sidebar.show(ui, t, false));
+            .show(ui, |ui| {
+                let inside = ui.max_rect();
+                self.sidebar_rect = Some((inside, ui.ctx().content_rect().bottom() - inside.bottom()));
+                self.sidebar.show(ui, t, false)
+            });
         cockpit::mark(ui.ctx(), r.response.rect);
         let width = r.response.rect.width();
         let dragging = ui.input(|i| i.pointer.any_down());
