@@ -96,7 +96,7 @@ fn a_message_sent_mid_reply_reaches_the_model_at_its_next_step() {
     // The next turn's model reads the same sequence, and after a restart too.
     let check = |r: &Request, new: &str| {
         assert_eq!(r.user_texts(), ["clean up the logs", "no, leave the logs; tidy the README", new]);
-        assert_eq!(r.assistant_texts(), ["Reading the logs first.", "Switching to the README.\n\nThe README is tidy."]);
+        replies_say_what_they_did(r);
     };
     w.model.answers(move |r| {
         check(r, "thanks");
@@ -107,10 +107,25 @@ fn a_message_sent_mid_reply_reaches_the_model_at_its_next_step() {
     assert_eq!(w.story()[..4], story[..]);
     w.model.answers(move |r| {
         assert_eq!(r.user_texts()[..2], ["clean up the logs", "no, leave the logs; tidy the README"]);
-        assert_eq!(r.assistant_texts()[..2], ["Reading the logs first.", "Switching to the README.\n\nThe README is tidy."]);
+        replies_say_what_they_did(r);
         Answer::text("Still here.")
     });
     assert_eq!(w.send("again").text(), "Still here.");
+}
+
+/// The two parts of the steered reply in [`a_message_sent_mid_reply_reaches_the_model_at_its_next_step`]
+/// as later requests send them. The part before the steer says what it did: its text alone
+/// ("Reading the logs first.") doesn't, and tool calls aren't sent back. Regression: live, a
+/// model asked afterwards which files it had read answered "none".
+fn replies_say_what_they_did(r: &Request) {
+    let said = r.assistant_texts();
+    assert!(
+        said[0].starts_with(&format!("Reading the logs first.\n\n{}\n- ", crate::compact::TOOLS_USED))
+            && said[0].contains("app.log")
+            && !said[0].contains("README"),
+        "{said:?}"
+    );
+    assert_eq!(said[1], "Switching to the README.\n\nThe README is tidy.");
 }
 
 /// A reply that only used tools before the user steered it (no text) still reads, later, as
@@ -128,7 +143,7 @@ fn a_part_with_only_tools_reads_as_its_tools_later() {
     assert_eq!(w.replies_done(2), [None, None]);
     w.model.answers(|r| {
         let said = r.assistant_texts();
-        assert!(said[0].starts_with("(Tools used:)\n- ") && said[0].contains("a.txt"), "{said:?}");
+        assert!(said[0].starts_with(&format!("{}\n- ", crate::compact::TOOLS_USED)) && said[0].contains("a.txt"), "{said:?}");
         assert!(!said.iter().any(|s| s.contains("No reply")), "{said:?}");
         Answer::text("OK.")
     });
