@@ -22,7 +22,7 @@ use serde_json::Value;
 /// Bumped on a change an older peer can't survive (see the module docs).
 pub const PROTOCOL_MAJOR: u32 = 13;
 /// Bumped on additive changes; peers with the same major but another minor still talk.
-pub const PROTOCOL_MINOR: u32 = 23;
+pub const PROTOCOL_MINOR: u32 = 24;
 // Minors: 1 — `Artifact::content_type` (open artifact types; `kind` stays for 13.0 clients);
 // 2 — `PluginInfo::backend` (plugin backend processes); 3 — render sites: `PluginInfo::views`,
 // `View::owner`, `OpenView`/`CloseView`/`ViewEvent`, `LiveView` (cap `view_sites`); 4 — bundled
@@ -64,6 +64,7 @@ pub const PROTOCOL_MINOR: u32 = 23;
 // access line, button labels).
 // 23 — My phone: `ClientMsg::{PairPhone, CancelPairing, UnpairPhone, TestPhone}`,
 // `ServerMsg::Phone` (cap `phone`).
+// 24 — steering a running reply: `ClientMsg::Steer`, `QueuedMessage::steer` (engine cap `steer`).
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";
@@ -127,6 +128,7 @@ pub fn client_caps() -> Vec<String> {
         CAP_PLUGIN_LOGOS.to_owned(),
         crate::routines::CAP_ROUTINES.to_owned(),
         crate::phone::CAP_PHONE.to_owned(),
+        crate::queue::CAP_STEER.to_owned(),
     ]
 }
 
@@ -151,6 +153,7 @@ pub fn engine_caps() -> Vec<String> {
         CAP_PLUGIN_LOGOS.to_owned(),
         crate::routines::CAP_ROUTINES.to_owned(),
         crate::phone::CAP_PHONE.to_owned(),
+        crate::queue::CAP_STEER.to_owned(),
     ]
 }
 

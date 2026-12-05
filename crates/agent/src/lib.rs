@@ -561,6 +561,8 @@ struct Running {
     routine: Option<String>,
     /// It was started by a message from a phone: its answer and approvals go back there.
     phone: Option<messaging::FromPhone>,
+    /// Set when steering messages wait for it (see [`turn::TurnEvent::Steer`]).
+    steer: Arc<AtomicBool>,
 }
 
 /// What makes a turn a routine's run (see [`routines`]).
@@ -1488,7 +1490,8 @@ impl Engine {
             ClientMsg::DetectEndpoints => self.detect_endpoints(),
             ClientMsg::Retry => self.retry(id),
             ClientMsg::Rewind { entry, text } => self.rewind(id, entry, &text),
-            ClientMsg::SendMessage { text, attachments } => self.start_turn(id, text, &attachments),
+            ClientMsg::SendMessage { text, attachments } => self.start_turn(id, text, &attachments, false),
+            ClientMsg::Steer { text, attachments } => self.start_turn(id, text, &attachments, true),
             ClientMsg::Unqueue { id: item } => self.unqueue(id, item),
             ClientMsg::EditQueued { id: item, text, attachments } => self.edit_queued(id, item, text, &attachments),
             ClientMsg::MoveQueued { id: item, to } => self.move_queued(id, item, to),
@@ -1993,7 +1996,9 @@ impl Engine {
     }
 
     /// `ClientMsg::SendMessage`: start a turn, or queue the message while one runs.
-    fn start_turn(&mut self, client: ClientId, text: String, attached: &[String]) {
+    /// `ClientMsg::Steer` (`steer`): the same, but while a reply runs the message is for it
+    /// (see [`queue`]); a command (`/compact`, a plugin's `/name`) waits for the reply to end.
+    fn start_turn(&mut self, client: ClientId, text: String, attached: &[String], steer: bool) {
         let text = text.trim().to_owned();
         let busy = self.client_chat(client).filter(|c| self.chat_busy(c));
         if busy.is_none()
@@ -2013,8 +2018,9 @@ impl Engine {
         if text.is_empty() && attached.is_empty() {
             return;
         }
+        let steer = steer && !queue::command_like(&text);
         match busy {
-            Some(chat) => self.enqueue(client, &chat, text, attached),
+            Some(chat) => self.enqueue(client, &chat, text, attached, steer),
             None => self.begin_turn(client, text, attached),
         }
     }
@@ -2166,6 +2172,7 @@ impl Engine {
             attachments::resend(&mut history, &ids, &live.entries, &live.sent, &workspace, &mut self.model_files, plan.image_quality, room);
         }
         let cancel = Arc::new(AtomicBool::new(false));
+        let steer = Arc::new(AtomicBool::new(false));
         let title_from = (first && self.auto_title && self.provisional.contains_key(&chat)).then(|| text.clone());
         self.turns.insert(
             reply,
@@ -2184,6 +2191,7 @@ impl Engine {
                 turn_tools: extra,
                 routine,
                 phone: from_phone,
+                steer: Arc::clone(&steer),
             },
         );
         self.chat_changed(&chat);
@@ -2215,6 +2223,7 @@ impl Engine {
             vision: self.vision_role(),
             slot,
             scripted,
+            steer: Some(steer),
         };
         if let Err(e) = turn::spawn(setup) {
             self.handle_turn(turn::TurnEvent::Finished { id: reply, error: Some(format!("could not start turn: {e}")), stats: None });
@@ -2252,6 +2261,10 @@ impl Engine {
                 self.send_usage(&chat);
             }
             turn::TurnEvent::Retract { id, content, reasoning } => self.retract(id, content, reasoning),
+            turn::TurnEvent::Steer { id, reply } => {
+                let steered = self.deliver_steering(id);
+                let _ = reply.send(steered);
+            }
             turn::TurnEvent::Compacting { id, on } => {
                 let Some(chat) = self.turns.get(&id).map(|t| t.chat.clone()) else { return };
                 if let Some(live) = self.live.get_mut(&chat) {

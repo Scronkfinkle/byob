@@ -1201,6 +1201,14 @@ impl ByobApp {
         self.conn.send(ClientMsg::SendMessage { text, attachments });
     }
 
+    /// Send a user message to the reply running in the chat in view: the model reads it at
+    /// the reply's next step (see `byob_protocol::queue`). Only to an engine with the
+    /// `steer` cap; with no reply running the engine starts a turn with it.
+    pub fn steer(&mut self, text: String) {
+        let attachments = self.uploads.take();
+        self.conn.send(ClientMsg::Steer { text, attachments });
+    }
+
     /// A starter was clicked: send its prompt (with any attached files), keeping whatever is
     /// typed. While a file is still uploading it goes into the composer instead.
     fn start_with(&mut self, prompt: String) {
@@ -2987,7 +2995,7 @@ mod app_tests {
     }
 
     fn queued(texts: &[(u64, &str)], paused: Option<byob_protocol::QueuePause>) -> ServerMsg {
-        let items = texts.iter().map(|(id, t)| byob_protocol::QueuedMessage { id: *id, text: (*t).into(), attachments: vec![] }).collect();
+        let items = texts.iter().map(|(id, t)| byob_protocol::QueuedMessage { id: *id, text: (*t).into(), attachments: vec![], steer: false }).collect();
         ServerMsg::Queue(byob_protocol::ChatQueue { chat: Some("c".into()), items, paused })
     }
 
@@ -3237,6 +3245,60 @@ mod app_tests {
         app.start_with("Make a bar chart".into());
         assert_eq!(fake.sent.lock().unwrap().last(), Some(&ClientMsg::SendMessage { text: "Make a bar chart".into(), attachments: vec![] }));
         assert_eq!(app.input, "my draft");
+    }
+
+    /// With an engine that can steer, Enter while a reply runs sends the message to the reply
+    /// (Steer, Send beside Stop), and Alt+Enter or Queue keep it for after the reply.
+    #[test]
+    fn enter_while_busy_steers_and_alt_enter_or_queue_queue() {
+        let fake = Fake::default();
+        let busy = EngineState { busy: true, ..state(Link::Ok, true) };
+        fake.inbox.lock().unwrap().extend([ServerMsg::Welcome(Welcome::current()), ServerMsg::State(busy)]);
+        let ctx = egui::Context::default();
+        let mut app = ByobApp::new(Box::new(fake.clone()), "test");
+        frame(&ctx, &mut app, 1000.0);
+        let last = |fake: &Fake| fake.sent.lock().unwrap().last().cloned();
+        app.input = "no, the other file".into();
+        press_enter(&ctx, &mut app);
+        assert!(app.input.is_empty());
+        assert_eq!(last(&fake), Some(ClientMsg::Steer { text: "no, the other file".into(), attachments: vec![] }));
+        app.input = "then a summary".into();
+        press_with(&ctx, &mut app, egui::Key::Enter, egui::Modifiers::ALT);
+        assert!(app.input.is_empty());
+        assert_eq!(last(&fake), Some(ClientMsg::SendMessage { text: "then a summary".into(), attachments: vec![] }));
+        // The buttons: Stop, Send to its left, Queue left of that.
+        app.input = "and a chart".into();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, 1000.0);
+        }
+        let r = app.composer_rects;
+        assert!(r.second.is_positive() && r.second.right() <= r.send.left(), "Send beside Stop: {r:?}");
+        assert!(r.third.is_positive() && r.third.right() <= r.second.left(), "Queue beside Send: {r:?}");
+        click(&ctx, &mut app, 1000.0, r.third.center());
+        assert_eq!(last(&fake), Some(ClientMsg::SendMessage { text: "and a chart".into(), attachments: vec![] }));
+        app.input = "and blue".into();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, 1000.0);
+        }
+        let r = app.composer_rects;
+        click(&ctx, &mut app, 1000.0, r.second.center());
+        assert_eq!(last(&fake), Some(ClientMsg::Steer { text: "and blue".into(), attachments: vec![] }));
+        // On a phone too, the three fit in the field and leave room to type.
+        app.input = "x".into();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, 360.0);
+        }
+        let r = app.composer_rects;
+        assert!(r.frame.contains_rect(r.third) && r.frame.contains_rect(r.send), "{r:?}");
+        assert!(r.field.width() >= 40.0 && r.field.right() <= r.third.left(), "{r:?}");
+        // A steering row says when the reply reads it.
+        let mut q = queued(&[(1, "and blue")], None);
+        if let ServerMsg::Queue(q) = &mut q {
+            q.items[0].steer = true;
+        }
+        fake.inbox.lock().unwrap().push(q);
+        frame(&ctx, &mut app, 1000.0);
+        assert!(app.queue.queue.items[0].steer);
     }
 
     #[test]

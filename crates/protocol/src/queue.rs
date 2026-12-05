@@ -10,10 +10,23 @@
 //! The queue lives in the engine (so every client of the chat sees the same one, and it
 //! survives a closed window or tab) but only in memory: it is gone after an engine restart.
 //! Queued messages are not part of the transcript until they are sent.
+//!
+//! Steering ([`crate::ClientMsg::Steer`], engine cap [`CAP_STEER`]): a message meant for the
+//! reply that is running waits in the same queue, marked [`QueuedMessage::steer`], ahead of
+//! the ones sent with [`crate::ClientMsg::SendMessage`]. At the reply's next step (its tool
+//! calls have finished, the next model request hasn't gone yet) the engine takes every
+//! steering item out of the queue and the reply goes on with them in view: the transcript
+//! shows the reply up to there, the user's message (one entry, the items joined), and the
+//! rest of the reply as a new assistant entry, so later requests (and a reload) see the same
+//! order. A reply that ends without another step leaves them in the queue as ordinary items
+//! (the first one starts the next turn); a stop pauses them with the rest.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{ClientMsg, MediaRef};
+
+/// Engine cap: it takes [`crate::ClientMsg::Steer`] (send it only to an engine that lists it).
+pub const CAP_STEER: &str = "steer";
 
 /// Most messages queued in one chat.
 pub const MAX_QUEUED: usize = 20;
@@ -32,6 +45,10 @@ pub struct QueuedMessage {
     /// Files it carries, uploaded before it was queued.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<MediaRef>,
+    /// For the reply running now: it reaches the model at the reply's next step instead of
+    /// waiting for the reply to end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steer: bool,
 }
 
 impl QueuedMessage {
@@ -104,7 +121,10 @@ mod tests {
     fn queue_messages_round_trip() {
         let q = ChatQueue {
             chat: Some("c1".into()),
-            items: vec![QueuedMessage { id: 3, text: "and then?".into(), attachments: vec![MediaRef::new("uploads/a.csv", 3)] }],
+            items: vec![
+                QueuedMessage { id: 4, text: "not that file".into(), attachments: vec![], steer: true },
+                QueuedMessage { id: 3, text: "and then?".into(), attachments: vec![MediaRef::new("uploads/a.csv", 3)], steer: false },
+            ],
             paused: Some(QueuePause::Stopped),
         };
         let m = ServerMsg::Queue(q);
@@ -115,9 +135,18 @@ mod tests {
             ClientMsg::MoveQueued { id: 3, to: 0 },
             ClientMsg::SendQueuedNow { id: 3 },
             ClientMsg::ResumeQueue,
+            ClientMsg::Steer { text: "use the other file".into(), attachments: vec!["uploads/b.png".into()] },
         ] {
             assert_eq!(ClientMsg::from_json(&m.to_json()).unwrap(), m);
         }
+        assert_eq!(ClientMsg::Steer { text: "x".into(), attachments: vec![] }.to_json(), r#"{"type":"steer","text":"x"}"#);
+        // Older peers: an ordinary item has no `steer` key, and one without it is ordinary.
+        let json =
+            ServerMsg::Queue(ChatQueue { chat: None, items: vec![QueuedMessage { id: 1, text: "x".into(), attachments: vec![], steer: false }], paused: None })
+                .to_json();
+        assert!(!json.contains("steer"), "{json}");
+        let old: QueuedMessage = serde_json::from_str(r#"{"id":1,"text":"x"}"#).unwrap();
+        assert!(!old.steer);
         assert_eq!(ClientMsg::ResumeQueue.to_json(), r#"{"type":"resume_queue"}"#);
         let empty = ServerMsg::Queue(ChatQueue::default()).to_json();
         assert_eq!(empty, r#"{"type":"queue","chat":null,"items":[]}"#);
@@ -129,7 +158,7 @@ mod tests {
         assert!(big.check_sizes().is_err());
         let many = ClientMsg::EditQueued { id: 1, text: "x".into(), attachments: vec!["a".into(); crate::media::MAX_ATTACHMENTS + 1] };
         assert!(many.check_sizes().is_err());
-        let q = |t: &str| QueuedMessage { id: 1, text: t.into(), attachments: vec![] };
+        let q = |t: &str| QueuedMessage { id: 1, text: t.into(), attachments: vec![], steer: false };
         assert_eq!(q("\n  first line  \nsecond").preview(40), "first line second");
         assert_eq!(q("abcdef").preview(3), "abc…");
         assert_eq!(q("abc").preview(3), "abc");

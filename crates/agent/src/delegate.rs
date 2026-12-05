@@ -694,6 +694,7 @@ fn run(job: Job, l: &Launch, step: &mut Step, (slots, leases): (&Arc<Slots>, &Ar
         // Not the parent's slot (it holds that while it waits): its cache survives.
         slot: leases.for_subagent(&job.model.plan, job.model.llm.config()),
         scripted: None,
+        steer: None,
     };
     let out = turn::run_child(setup);
     done.store(true, Ordering::Relaxed);

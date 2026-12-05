@@ -153,7 +153,7 @@ impl Engine {
                 match message_text(&params) {
                     Ok(text) => {
                         self.send_to(client, reply(call, Ok(json!({}))));
-                        self.start_turn(client, text, &[]);
+                        self.start_turn(client, text, &[], false);
                     }
                     Err(e) => self.send_to(client, reply(call, Err(e))),
                 }

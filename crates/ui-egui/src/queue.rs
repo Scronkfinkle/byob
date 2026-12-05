@@ -1,6 +1,7 @@
 //! Queued follow-ups above the composer (see `byob_protocol::queue`): compact rows in send
-//! order, each with Send now, move up and remove; clicking one edits it in the composer. The
-//! queue itself lives in the engine; this only shows it and asks for changes.
+//! order, each with Send now, move up and remove; clicking one edits it in the composer. A
+//! message for the running reply (steering) says "next step". The queue itself lives in the
+//! engine; this only shows it and asks for changes.
 
 use byob_protocol::{ChatQueue, MediaRef, QueuePause, QueuedMessage, ServerMsg};
 use egui::{Align, Layout, RichText, Sense, Stroke, vec2};
@@ -91,6 +92,11 @@ impl QueueUi {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{}", i + 1)).small().color(t.text_faint));
+                // For the running reply: it reads this at its next step, not after.
+                if item.steer {
+                    ui.label(RichText::new("next step").small().color(t.accent))
+                        .on_hover_text("The reply reads this at its next step. If it finishes first, this is sent next");
+                }
                 let mut text = if editing { "editing in the composer…".to_owned() } else { item.preview(240) };
                 for a in &item.attachments {
                     text.push_str(" · ");
@@ -131,8 +137,9 @@ mod tests {
     use super::*;
 
     fn queue(n: u64, paused: Option<QueuePause>) -> ChatQueue {
-        let items =
-            (1..=n).map(|id| QueuedMessage { id, text: format!("follow-up {id}\nmore"), attachments: vec![MediaRef::new("uploads/a.csv", 3)] }).collect();
+        let items = (1..=n)
+            .map(|id| QueuedMessage { id, text: format!("follow-up {id}\nmore"), attachments: vec![MediaRef::new("uploads/a.csv", 3)], steer: id == 1 })
+            .collect();
         ChatQueue { chat: Some("c".into()), items, paused }
     }
 

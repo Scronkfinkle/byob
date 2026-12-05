@@ -3,7 +3,9 @@
 //! its right, on one line until the text grows (then they keep to its bottom edge). The text is
 //! Markdown, styled as it is typed ([`crate::compose_md`]). Send is a round arrow, muted until there is something
 //! to send and filled with the accent once there is; while a reply runs the same spot is
-//! Stop (with Queue beside it once something is typed), and while a queued message is being
+//! Stop, with Send (Enter: to the reply, which reads it at its next step) and Queue (Alt+Enter:
+//! for after the reply) beside it once something is typed (only Queue, the Enter, with an
+//! engine that can't steer), and while a queued message is being
 //! edited it is Save (with Cancel beside it). The queue list sits above the field and the `/`
 //! menu pops up from it.
 
@@ -29,8 +31,11 @@ pub struct Rects {
     pub attach: Rect,
     /// The rightmost control: Send, Stop or Save.
     pub send: Rect,
-    /// The control beside it: Queue or Cancel (`Rect::NOTHING` when there is none).
+    /// The control beside it: Send (to the running reply), Queue or Cancel (`Rect::NOTHING`
+    /// when there is none).
     pub second: Rect,
+    /// Queue, beside Send while a reply runs (`Rect::NOTHING` otherwise).
+    pub third: Rect,
     /// A new chat's "where it works" picker under the field (`Rect::NOTHING` otherwise).
     pub place: Rect,
     /// The mic, rightmost when not busy (`Rect::NOTHING` otherwise).
@@ -49,6 +54,7 @@ impl Default for Rects {
             attach: Rect::NOTHING,
             send: Rect::NOTHING,
             second: Rect::NOTHING,
+            third: Rect::NOTHING,
             place: Rect::NOTHING,
             mode: Rect::NOTHING,
             mic: Rect::NOTHING,
@@ -150,7 +156,7 @@ impl ByobApp {
             ui.memory_mut(|m| m.request_focus(id));
             reveal = 2;
         }
-        // Enter sends (queues while a reply runs); Shift+Enter inserts a newline (consume
+        // Enter sends (to the running reply, or queues); Shift+Enter inserts a newline (consume
         // Enter before the editor sees it). Escape stops editing a queued message. While the
         // `/` menu is open it takes ↑/↓/Enter/Tab/Esc instead.
         let focused = ui.memory(|m| m.has_focus(id));
@@ -190,6 +196,10 @@ impl ByobApp {
         }
         let busy = self.busy();
         let editing = self.queue.editing;
+        // While a reply runs, Enter sends to it (it reads the message at its next step) where
+        // the engine can, and Alt+Enter (or Queue) keeps it for after the reply.
+        let steer_ok = busy && editing.is_none() && self.engine_has(byob_protocol::queue::CAP_STEER);
+        let mut queue_it = steer_ok && focused && !menu && ui.input_mut(consume_alt_enter);
         let mut send = enter;
         let mut cancel_edit = editing.is_some() && focused && !menu && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let actions = self.queue.show(ui, t);
@@ -265,7 +275,23 @@ impl ByobApp {
                         }
                         rects.send = stop.rect;
                         rects.send_fill = fill;
-                        if ready {
+                        if ready && steer_ok {
+                            let steer = crate::tip::keys(
+                                pill(ui, t, "Send", d, control_radius, true),
+                                t,
+                                &[("Send to the reply: it reads this at its next step", &[crate::tip::ENTER])],
+                            );
+                            send |= steer.clicked();
+                            rects.second = steer.rect;
+                            let alt = crate::tip::alt(ui.ctx());
+                            let queue = crate::tip::keys(
+                                pill(ui, t, "Queue", d, control_radius, false),
+                                t,
+                                &[("Send when the reply is done", &[alt, crate::tip::ENTER])],
+                            );
+                            queue_it |= queue.clicked();
+                            rects.third = queue.rect;
+                        } else if ready {
                             let queue =
                                 crate::tip::keys(pill(ui, t, "Queue", d, control_radius, true), t, &[("Send when the reply is done", &[crate::tip::ENTER])]);
                             send |= queue.clicked();
@@ -313,6 +339,7 @@ impl ByobApp {
                 let run_chat = self.sidebar.current().is_some_and(|c| c.origin.is_some());
                 let (long, short, tiny) = match (editing.is_some(), busy) {
                     (true, _) => ("Edit the queued message…  (Enter to save, Esc to cancel)", "Edit the queued message…", "Edit…"),
+                    (false, true) if steer_ok => ("Add to the reply…  (Enter: it reads this next; Alt+Enter: after it)", "Add to the reply…", "Add…"),
                     (false, true) => ("Queue a follow-up…  (Enter to queue, Shift+Enter for a new line)", "Queue a follow-up…", "Queue…"),
                     // A routine's run: you're here to ask about it.
                     (false, false) if run_chat => ("Ask about this run…  (Enter to send, Shift+Enter for a new line)", "Ask about this run…", "Ask…"),
@@ -417,9 +444,13 @@ impl ByobApp {
                 self.uploads.restore(files);
                 ui.memory_mut(|m| m.request_focus(id));
             }
-            None if send && ready => {
+            None if (send || queue_it) && ready => {
                 let text = std::mem::take(&mut self.input);
-                self.submit(text);
+                if steer_ok && !queue_it {
+                    self.steer(text);
+                } else {
+                    self.submit(text);
+                }
                 ui.memory_mut(|m| m.request_focus(id));
             }
             _ => {}
@@ -442,6 +473,11 @@ fn consume_plain_enter(i: &mut egui::InputState) -> bool {
     let before = i.events.len();
     i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none()));
     i.events.len() != before
+}
+
+/// Consume an Enter pressed with Alt (and nothing else).
+fn consume_alt_enter(i: &mut egui::InputState) -> bool {
+    i.consume_key(egui::Modifiers::ALT, egui::Key::Enter)
 }
 
 /// A round button `d` across: `fill` with `paint` in `icon` on it, a shade lighter or darker

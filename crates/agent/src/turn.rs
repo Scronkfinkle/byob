@@ -157,6 +157,23 @@ pub enum TurnEvent {
         content: usize,
         reasoning: usize,
     },
+    /// The user steered (the turn's steer flag is set) and entry `id`'s round is done: the
+    /// engine moves the steering messages into the transcript after entry `id` and answers
+    /// with them and the entry the reply goes on in, or `None` (nothing waits any more).
+    /// Dropping `reply` means `None`.
+    Steer {
+        id: u64,
+        reply: Sender<Option<Steered>>,
+    },
+}
+
+/// What a turn gets when the user steered it (see [`TurnEvent::Steer`]).
+#[derive(Debug, Clone)]
+pub struct Steered {
+    /// The assistant entry the reply goes on in.
+    pub entry: u64,
+    /// The user's message(s), as the model reads them.
+    pub message: ChatMessage,
 }
 
 /// A compaction a turn made.
@@ -232,6 +249,9 @@ pub struct Setup {
     /// Run this call instead of asking the model (a builtin command such as `/bench`): its
     /// result is the reply, and no model request is made.
     pub scripted: Option<ToolCall>,
+    /// Set by the engine when the user sent a message for this turn ([`TurnEvent::Steer`]);
+    /// checked after every round of tool calls. `None`: it can't be steered (a subagent).
+    pub steer: Option<Arc<AtomicBool>>,
 }
 
 /// A turn's tools, swappable between rounds (never during a call: a round works on the
@@ -316,10 +336,11 @@ fn failure_text(e: String) -> String {
 pub fn spawn(setup: Setup) -> std::io::Result<()> {
     thread::Builder::new().name("byob-turn".into()).spawn(move || {
         let started = Instant::now();
-        let id = setup.entry;
         let inbox = setup.inbox.clone();
         let mut turn = Turn::new(setup);
         let result = catch_unwind(AssertUnwindSafe(|| turn.run()));
+        // The entry it ended in (steering moves a reply on to a new one).
+        let id = turn.s.entry;
         // Free the slot before the chat can start its next turn (which wants it back).
         drop(turn.s.slot.take());
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -583,6 +604,7 @@ impl Turn {
             if self.cancelled() {
                 return Err(End::Stopped);
             }
+            self.take_steering();
         }
         Err(End::Error(format!("stopped after {max_rounds} model requests without an answer")))
     }
@@ -709,6 +731,36 @@ impl Turn {
         match self.messages.last_mut().filter(|m| m.role == "user") {
             Some(last) => last.content = Some(format!("{}\n\n{text}", last.content.take().unwrap_or_default())),
             None => self.messages.push(ChatMessage::user(text)),
+        }
+    }
+
+    /// Between rounds: if the user sent messages for this turn, get them from the engine
+    /// (which splits the reply around them in the transcript) and go on in the entry it
+    /// gives, with them as the newest user message.
+    fn take_steering(&mut self) {
+        let Some(flag) = self.s.steer.as_ref().filter(|f| f.load(Ordering::Relaxed)) else { return };
+        flag.store(false, Ordering::Relaxed);
+        let (reply, answer) = channel();
+        self.emit(TurnEvent::Steer { id: self.s.entry, reply });
+        // The engine answers at once; a closed channel (the engine is gone) is no steering.
+        let Ok(Some(steered)) = answer.recv() else { return };
+        if steered.entry != self.s.entry {
+            self.s.entry = steered.entry;
+            // A new entry: its text, reasoning and step offsets start over.
+            (self.content_len, self.tail_newlines, self.reasoned, self.reasoning_len) = (0, 0, false, 0);
+            self.content.clear();
+            self.nudged = false;
+        }
+        // After tool results that are user messages (prompt-based tools) or a round's images,
+        // joined to that message: some chat templates refuse two user messages in a row.
+        let mut message = steered.message;
+        match self.messages.last_mut().filter(|m| m.role == "user") {
+            Some(last) => {
+                let text = message.content.take().unwrap_or_default();
+                last.content = Some(format!("{}\n\n{text}", last.content.take().unwrap_or_default()));
+                last.images.append(&mut message.images);
+            }
+            None => self.messages.push(message),
         }
     }
 

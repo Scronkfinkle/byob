@@ -108,6 +108,14 @@ sliders next to a chat's title show what's inherited and what's set there: model
 saved models), approvals, tool calling, compaction, subagents and their model, extra
 instructions.
 
+**While a reply runs** you can keep typing. Enter (or **Send**) sends your message to the reply
+itself: byob reads it at its next step, as soon as the tools it is running finish, and it
+carries on with your correction in view; the message shows in the chat where it landed. Until
+then it waits above the box marked "next step", and if the reply finishes first it is sent
+next. Alt+Enter (or **Queue**) keeps a message for after the reply instead. Queued messages go
+one after another; click one to edit it, or use **Send now** to stop the reply and send it at
+once. **Stop** pauses what's queued until you press Resume.
+
 **Settings** (Ctrl/Cmd+, or the bottom of the chat list) is a screen of its own: the chat list
 gives way to Back, a search field (any setting by name, what it does, or a word you'd use for
 it; Ctrl/Cmd+F) and the categories: Models (saved models and their roles), Chats (what every

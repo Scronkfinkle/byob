@@ -24,6 +24,11 @@ pub fn shift(ctx: &egui::Context) -> &'static str {
     if mac(ctx) { "⇧" } else { "Shift" }
 }
 
+/// Alt: "⌥" on macOS, "Alt" elsewhere.
+pub fn alt(ctx: &egui::Context) -> &'static str {
+    if mac(ctx) { "⌥" } else { "Alt" }
+}
+
 /// Enter.
 pub const ENTER: &str = "↵";
 

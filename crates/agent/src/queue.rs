@@ -9,13 +9,29 @@
 //!   it, sends one item now, or retries the failed reply. A message typed into a paused chat
 //!   that isn't busy is sent at once and the queue stays paused.
 //! - A turn waiting for an approval is still running: the queue just waits.
+//! - Steering items ([`QueuedMessage::steer`], from `ClientMsg::Steer`) stand before the
+//!   others and set the running turn's steer flag; after its next round of tool calls the turn
+//!   asks for them ([`crate::turn::TurnEvent::Steer`]) and [`Engine::deliver_steering`]
+//!   splits the reply around them in the transcript. When a turn ends, the ones left over
+//!   become ordinary items (so the first starts the next turn, or waits in a paused queue).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use byob_protocol::queue::{MAX_QUEUE_BYTES, MAX_QUEUED, MAX_QUEUED_TEXT_BYTES};
 use byob_protocol::{ChatQueue, MediaRef, NoticeLevel, QueuePause, QueuedMessage, ServerMsg};
+use byob_store::NewMessage;
 
-use crate::{ClientId, Engine, compact};
+use crate::{ClientId, Engine, attachments, chats, compact, turn};
+
+/// A message that is a command (`/compact`, `/bench`, a plugin's `/name …`): it isn't text for
+/// a running reply, so it waits in the queue even when sent to steer.
+pub(crate) fn command_like(text: &str) -> bool {
+    text.strip_prefix('/')
+        .and_then(|rest| rest.split(char::is_whitespace).next())
+        .is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')))
+}
 
 #[derive(Default)]
 pub(crate) struct Queue {
@@ -66,8 +82,10 @@ impl Engine {
         self.send_viewers(chat, ServerMsg::Queue(view));
     }
 
-    /// `SendMessage` while `chat` is busy: append the message to its queue.
-    pub(crate) fn enqueue(&mut self, client: ClientId, chat: &str, text: String, attachments: Vec<MediaRef>) {
+    /// `SendMessage` while `chat` is busy: append the message to its queue. `Steer`
+    /// (`steer`): put it after the other steering items, before the rest, and tell the
+    /// running turn.
+    pub(crate) fn enqueue(&mut self, client: ClientId, chat: &str, text: String, attachments: Vec<MediaRef>, steer: bool) {
         let q = self.queues.entry(chat.to_owned()).or_default();
         if let Err(e) = q.check_room(text.len(), None) {
             self.notice(client, e);
@@ -75,8 +93,87 @@ impl Engine {
             return;
         }
         self.queue_ids = self.queue_ids.wrapping_add(1);
-        q.items.push_back(QueuedMessage { id: self.queue_ids, text, attachments });
+        let item = QueuedMessage { id: self.queue_ids, text, attachments, steer };
+        if steer {
+            let at = q.items.iter().rposition(|i| i.steer).map_or(0, |i| i.saturating_add(1));
+            q.items.insert(at, item);
+            for t in self.turns.values().filter(|t| t.chat == chat) {
+                t.steer.store(true, Ordering::Relaxed);
+            }
+        } else {
+            q.items.push_back(item);
+        }
         self.queue_changed(chat);
+    }
+
+    /// The running turn of entry `id` reached a step with steering messages waiting (see
+    /// [`turn::TurnEvent::Steer`]): take them out of the queue and into the transcript, where
+    /// the reply so far ends, the user's message (the items joined) follows and a new
+    /// assistant entry takes the rest of the reply. `None` if nothing waits any more (they were
+    /// removed or sent now) or the message couldn't be saved (they stay queued).
+    pub(crate) fn deliver_steering(&mut self, id: u64) -> Option<turn::Steered> {
+        let chat = self.turns.get(&id)?.chat.clone();
+        let q = self.queues.get_mut(&chat)?;
+        let (steer, rest): (VecDeque<QueuedMessage>, VecDeque<QueuedMessage>) = std::mem::take(&mut q.items).into_iter().partition(|i| i.steer);
+        q.items = rest;
+        if steer.is_empty() {
+            return None;
+        }
+        let text = steer.iter().map(|i| i.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let attached: Vec<MediaRef> = steer.iter().flat_map(|i| i.attachments.iter().cloned()).collect();
+        // Out of the queue before it shows up in the transcript.
+        self.queue_changed(&chat);
+        // The message as the model gets it; tables' previews are kept with it, so later
+        // requests send it the same (see `begin_turn_with`).
+        let quality = self.chat_settings(Some(&chat), None).effective.image_quality.value;
+        let mut previews = BTreeMap::new();
+        let message = match self.live.get(&chat).map(|l| Arc::clone(&l.workspace)) {
+            Some(ws) => attachments::user_message(&ws, &text, &attached, &mut previews, &mut self.model_files, quality, 0),
+            None => byob_llm::ChatMessage::user(text.as_str()),
+        };
+        let sent = attachments::Sent { text: None, previews };
+        // What the reply streamed so far belongs to the entry that ends here.
+        self.flush(id);
+        if let Err(e) = self.add_message(&chat, NewMessage::user(text), attached, sent) {
+            log::error!("saving a steering message: {e}");
+            let q = self.queues.entry(chat.clone()).or_default();
+            for item in steer.into_iter().rev() {
+                q.items.push_front(item);
+            }
+            self.send_viewers(&chat, ServerMsg::Notice { level: NoticeLevel::Error, text: format!("couldn't save your message for the reply: {e}") });
+            self.queue_changed(&chat);
+            return None;
+        }
+        let entry = match self.add_message(&chat, NewMessage::assistant_streaming(None), Vec::new(), attachments::Sent::default()) {
+            Ok(next) => {
+                self.finish_part(id, next);
+                next
+            }
+            Err(e) => {
+                // The reply goes on where it was (below the message, for now).
+                log::error!("saving the rest of a steered reply: {e}");
+                id
+            }
+        };
+        self.chat_changed(&chat);
+        Some(turn::Steered { entry, message })
+    }
+
+    /// Reply entry `id` ends where the user steered; the turn goes on in entry `next`.
+    fn finish_part(&mut self, id: u64, next: u64) {
+        if let Err(e) = self.store.finish_message(chats::message_id(id), None, None) {
+            log::error!("saving the first part of a steered reply: {e}");
+        }
+        if let Some(entry) = self.reply_mut(id) {
+            entry.done = true;
+        }
+        let Some(mut run) = self.turns.remove(&id) else { return };
+        // Steps are saved by message: the next entry's start over.
+        run.steps.clear();
+        let chat = run.chat.clone();
+        // Nothing waits for an answer here: the round's calls (and their approvals) are over.
+        self.turns.insert(next, run);
+        self.send_viewers(&chat, ServerMsg::EntryFinished { id, error: None, stats: None });
     }
 
     /// Append a message that came from outside a client (a phone's reply) to `chat`'s queue;
@@ -85,7 +182,7 @@ impl Engine {
         let q = self.queues.entry(chat.to_owned()).or_default();
         q.check_room(text.len(), None)?;
         self.queue_ids = self.queue_ids.wrapping_add(1);
-        q.items.push_back(QueuedMessage { id: self.queue_ids, text, attachments: Vec::new() });
+        q.items.push_back(QueuedMessage { id: self.queue_ids, text, attachments: Vec::new(), steer: false });
         let id = self.queue_ids;
         self.queue_changed(chat);
         Ok(id)
@@ -156,7 +253,9 @@ impl Engine {
         let Some((chat, i)) = self.queued(client, id) else { return };
         let busy = self.chat_busy(&chat);
         if let Some(q) = self.queues.get_mut(&chat) {
-            if let Some(item) = q.items.remove(i) {
+            if let Some(mut item) = q.items.remove(i) {
+                // It goes as a message of its own, not into the reply being stopped.
+                item.steer = false;
                 q.items.push_front(item);
             }
             q.paused = None;
@@ -189,6 +288,14 @@ impl Engine {
     pub(crate) fn queue_turn_ended(&mut self, chat: &str, pause: Option<QueuePause>) {
         let Some(q) = self.queues.get_mut(chat) else { return };
         let go_on = std::mem::take(&mut q.go_on);
+        // Steering items the reply didn't get to are ordinary follow-ups now.
+        if q.items.iter().any(|i| i.steer) {
+            for item in &mut q.items {
+                item.steer = false;
+            }
+            self.queue_changed(chat);
+        }
+        let Some(q) = self.queues.get_mut(chat) else { return };
         if let Some(why) = pause.filter(|_| !go_on && !q.items.is_empty()) {
             q.paused = Some(why);
             self.queue_changed(chat);
@@ -243,7 +350,17 @@ mod tests {
     use super::*;
 
     fn item(id: u64, text: &str) -> QueuedMessage {
-        QueuedMessage { id, text: text.into(), attachments: vec![] }
+        QueuedMessage { id, text: text.into(), attachments: vec![], steer: false }
+    }
+
+    #[test]
+    fn commands_wait_for_the_reply_to_end() {
+        for t in ["/compact", "/compact keep the numbers", "/bench", "/review src/a.rs", "/my-plugin:go x"] {
+            assert!(command_like(t), "{t}");
+        }
+        for t in ["/usr/bin is the wrong place", "/ no", "stop, use /tmp", "", "/", "/über"] {
+            assert!(!command_like(t), "{t}");
+        }
     }
 
     #[test]

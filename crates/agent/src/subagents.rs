@@ -211,7 +211,12 @@ impl Engine {
             // Child turns don't compact and are finished by their `delegate` step.
             // A subagent's broken request that is tried again shows both tries (its
             // transcript only grows); what the subagent reports back has the second only.
-            turn::TurnEvent::Finished { .. } | turn::TurnEvent::Compacting { .. } | turn::TurnEvent::Compacted { .. } | turn::TurnEvent::Retract { .. } => {}
+            // Subagents aren't steered (dropping the reply says so).
+            turn::TurnEvent::Finished { .. }
+            | turn::TurnEvent::Compacting { .. }
+            | turn::TurnEvent::Compacted { .. }
+            | turn::TurnEvent::Retract { .. }
+            | turn::TurnEvent::Steer { .. } => {}
         }
     }
 

@@ -792,6 +792,27 @@ keeps going when the window that filled it closes.
 - In memory only: an engine restart drops every queue. Deleting the chat (or removing its
   workspace) drops its queue.
 
+**Steering** (protocol 13.24, engine cap `steer`). `ClientMsg::Steer` is a message for the
+reply that is running: it waits in the same queue as a `QueuedMessage { steer: true }` item,
+ahead of the ordinary ones, and sets the running turn's steer flag (`Running::steer`, shared
+with the turn thread as `turn::Setup::steer`). After each round of tool calls (results in,
+next request not sent) the turn checks the flag and asks the engine
+(`TurnEvent::Steer`); `Engine::deliver_steering` takes every steering item out of the queue
+and splits the reply in the transcript where it stands: the reply entry so far is finished
+(no error, no stats), the items become one user entry (texts joined, attachments kept,
+saved like any message), and a new streaming assistant entry takes the rest of the turn
+(`Running` moves to it; the turn's stats and its end go there). The turn appends the message
+to its request (joined to a user message already last: prompt-mode tool results, a round's
+images) and goes on in the new entry. So the stored transcript is an ordinary
+user/assistant/user/assistant sequence: a reload, compaction and `compact::history` rebuild
+the same order the model saw (a part that wrote nothing but ran tools is sent as
+"(Tools used: …)", not skipped). Subagents aren't steered. A reply that ends without
+another round (its final answer) leaves the items in the queue; every turn end makes left-over
+steering items ordinary, so the first starts the next turn, or waits in a paused queue
+after a stop. Send now on one stops the reply and sends it as its own turn. A command
+(`/compact`, `/name …`) sent with `Steer` is queued as an ordinary item. A client
+without the cap (or talking to an engine without it) keeps queueing with `SendMessage`.
+
 The composer (`crates/ui-egui/src/composer.rs`) is one rounded field: attachment chips, then
 one row of a paperclip (attach), the text and the send control, a round arrow that fills with
 the accent once there is something to send. It starts one line tall; the text grows to ten
@@ -835,9 +856,11 @@ plain. Cmd/Ctrl+B and Cmd/Ctrl+I wrap the selection in `**`/`*` (or unwrap it) w
 composer is focused (on macOS Ctrl+B stays egui's cursor-left).
 
 It shows the queue as compact rows above it: while a reply runs
-the send control is **Stop**, and once something is typed Enter (or **Queue** beside it) adds
-to the queue; clicking a row edits it in the composer (the draft there is set aside until
-**Save** or Esc/**Cancel**).
+the send control is **Stop**, and once something is typed Enter (or **Send** beside it)
+steers the reply (`Steer`; its row says "next step" until the reply reads it) and Alt+Enter
+(or **Queue**) adds it for after the reply (`SendMessage`); against an engine without the
+`steer` cap, Enter and **Queue** queue. Clicking a row edits it in the composer (the draft
+there is set aside until **Save** or Esc/**Cancel**).
 
 ## Benchmark
 

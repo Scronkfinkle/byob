@@ -33,6 +33,7 @@ mod images;
 mod recovery;
 mod routines;
 mod sheets;
+mod steering;
 mod stopping;
 mod streams;
 mod undo;

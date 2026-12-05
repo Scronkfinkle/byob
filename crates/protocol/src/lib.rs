@@ -103,6 +103,17 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
     },
+    /// Send a user message to the reply running in the chat in view: it reaches the model at
+    /// the reply's next step (once the tool calls it is making have finished), and the reply
+    /// goes on with it in view. Until then it waits in the queue as a steering item
+    /// ([`QueuedMessage::steer`]); if the reply ends first it starts the next turn. With no
+    /// reply running it is [`ClientMsg::SendMessage`] (24, engine cap [`queue::CAP_STEER`];
+    /// see [`queue`]).
+    Steer {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
+    },
     /// Stop the running turn. Pending approvals are denied; the chat's queue pauses.
     Cancel,
     /// Take queued message `id` out of the queue of the chat in view.

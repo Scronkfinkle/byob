@@ -184,6 +184,17 @@ pub fn history(
             assistant(&mut out, &mut ids, stopped_reply(e, note), e.id);
             continue;
         }
+        // A reply that wrote nothing but used tools (the part before the user steered it,
+        // typically) lists them: skipped, the user's next message would follow a stand-in that
+        // says it failed.
+        if e.role == EntryRole::Assistant && e.error.is_none() && e.content.trim().is_empty() && !e.steps.is_empty() {
+            let mut text = tool_list(e, "(Tools used:)");
+            if e.undone {
+                text = format!("{text}\n\n{UNDONE_NOTE}");
+            }
+            assistant(&mut out, &mut ids, text, e.id);
+            continue;
+        }
         if e.error.is_some() || (e.content.is_empty() && e.attachments.is_empty()) {
             continue;
         }
@@ -238,31 +249,11 @@ const STOPPED_TITLE_CHARS: usize = 120;
 /// were, and `note`.
 fn stopped_reply(e: &Entry, note: &str) -> String {
     let mut out = e.content.trim_end().to_owned();
-    let steps: Vec<String> = e
-        .steps
-        .iter()
-        .take(STOPPED_STEPS)
-        .map(|s| {
-            let title = crate::limits::one_line(&s.title, STOPPED_TITLE_CHARS);
-            match s.status {
-                StepStatus::Done => format!("- {title}"),
-                // An approval the stop answered: Denied while byob runs, Failed once read back
-                // from the store; the same either way.
-                _ if s.detail == crate::turn::STOPPED => format!("- {title} (not run: stopped)"),
-                StepStatus::Denied => format!("- {title} (not allowed)"),
-                _ => format!("- {title} (failed or cut off)"),
-            }
-        })
-        .collect();
-    if !steps.is_empty() {
+    if !e.steps.is_empty() {
         if !out.is_empty() {
             out.push_str("\n\n");
         }
-        out.push_str("(Tools used before the stop:)\n");
-        out.push_str(&steps.join("\n"));
-        if e.steps.len() > STOPPED_STEPS {
-            let _ = write!(out, "\n- … and {} more", e.steps.len().saturating_sub(STOPPED_STEPS));
-        }
+        out.push_str(&tool_list(e, "(Tools used before the stop:)"));
     }
     if e.undone {
         if !out.is_empty() {
@@ -274,6 +265,26 @@ fn stopped_reply(e: &Entry, note: &str) -> String {
         out.push_str("\n\n");
     }
     out.push_str(note);
+    out
+}
+
+/// `heading`, then a line per tool step of `e` (at most [`STOPPED_STEPS`]).
+fn tool_list(e: &Entry, heading: &str) -> String {
+    let mut out = heading.to_owned();
+    for s in e.steps.iter().take(STOPPED_STEPS) {
+        let title = crate::limits::one_line(&s.title, STOPPED_TITLE_CHARS);
+        let _ = match s.status {
+            StepStatus::Done => write!(out, "\n- {title}"),
+            // An approval the stop answered: Denied while byob runs, Failed once read back
+            // from the store; the same either way.
+            _ if s.detail == crate::turn::STOPPED => write!(out, "\n- {title} (not run: stopped)"),
+            StepStatus::Denied => write!(out, "\n- {title} (not allowed)"),
+            _ => write!(out, "\n- {title} (failed or cut off)"),
+        };
+    }
+    if e.steps.len() > STOPPED_STEPS {
+        let _ = write!(out, "\n- … and {} more", e.steps.len().saturating_sub(STOPPED_STEPS));
+    }
     out
 }
 
@@ -778,6 +789,19 @@ mod tests {
         assert_eq!(texts[2], format!("Looking at\n\n(Tools used before the stop:)\n- Read notes.md\n- Ran `make` (failed or cut off)\n\n{STOPPED_NOTE}"));
         assert_eq!(&texts[3..], ["no, b", STOPPED_NOTE, "c", NO_REPLY, "d"]);
         assert_eq!(ids, [0, 1, 2, 3, 4, 5, 0, 7]);
+    }
+
+    /// A reply that only ran tools (the part of a reply before the user steered it) lists
+    /// them, so the user's message after it doesn't follow "(No reply: it failed …)".
+    #[test]
+    fn a_reply_that_only_used_tools_lists_them() {
+        let mut part = entry(2, EntryRole::Assistant, "");
+        part.steps = vec![step("Read notes.md", StepStatus::Done, "")];
+        let entries = vec![entry(1, EntryRole::User, "a"), part, entry(3, EntryRole::User, "not that one"), entry(4, EntryRole::Assistant, "ok")];
+        let (h, ids) = history(&entries, None, &BTreeMap::new(), Some("next"), "sys");
+        assert!(roles_alternate(&h), "{:?}", texts(&h));
+        assert_eq!(texts(&h)[1..], ["a", "(Tools used:)\n- Read notes.md", "not that one", "ok", "next"]);
+        assert_eq!(ids, [0, 1, 2, 3, 4, 0]);
     }
 
     fn step(title: &str, status: StepStatus, detail: &str) -> byob_protocol::Step {
