@@ -10,11 +10,12 @@
 //! - A summary that fails (server error, empty reply) never loses the turn: the request goes
 //!   on uncompacted and [`byob_llm::budget::fit_history`] shortens it as before.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use byob_llm::{ChatMessage, StreamEvent, Usage, budget, toolprompt};
-use byob_protocol::{Entry, EntryRole};
+use byob_protocol::{Entry, EntryRole, StepStatus};
 
 use crate::adapt::Plan;
 
@@ -131,7 +132,8 @@ pub fn fresh_tokens(messages: &[ChatMessage]) -> usize {
 
 /// The request transcript built from a chat: the system prompt, the latest compaction's
 /// summary, the finished entries after it, and the new user message (if any). Reasoning and
-/// tool steps are not sent back; failed or empty replies are skipped. Also returns the entry
+/// tool steps are not sent back; failed or empty replies are skipped, while a stopped one is
+/// sent as far as it got, with its tools listed and [`STOPPED_NOTE`]. Also returns the entry
 /// id each message came from (0 for the system prompt, the summary pair and the new message).
 pub fn history(entries: &[Entry], latest: Option<(u64, &str)>, new_user: Option<&str>, system_prompt: &str) -> (Vec<ChatMessage>, Vec<u64>) {
     let mut out = vec![ChatMessage::system(system_prompt)];
@@ -152,7 +154,17 @@ pub fn history(entries: &[Entry], latest: Option<(u64, &str)>, new_user: Option<
         out.push(m);
         ids.push(id);
     };
-    for e in entries.iter().filter(|e| e.id > through && e.done && e.error.is_none() && (!e.content.is_empty() || !e.attachments.is_empty())) {
+    for e in entries.iter().filter(|e| e.id > through && e.done) {
+        // A reply the user stopped is sent as far as it got, saying so: the model must see the
+        // next message as the user redirecting it, not as the aftermath of a failure.
+        if e.role == EntryRole::Assistant && e.error.as_deref() == Some(crate::turn::STOPPED) {
+            out.push(ChatMessage::assistant(stopped_reply(e)));
+            ids.push(e.id);
+            continue;
+        }
+        if e.error.is_some() || (e.content.is_empty() && e.attachments.is_empty()) {
+            continue;
+        }
         match e.role {
             EntryRole::User => user(&mut out, &mut ids, ChatMessage::user(crate::attachments::with_names(&e.content, &e.attachments)), e.id),
             // A reply whose file changes the user undid says so: the files aren't as it says.
@@ -175,8 +187,45 @@ pub fn history(entries: &[Entry], latest: Option<(u64, &str)>, new_user: Option<
 /// After a reply the user undid (see [`history`]).
 pub const UNDONE_NOTE: &str = "(The user undid this reply's file changes: the files are back as they were before it.)";
 
-/// The stand-in for a reply that was stopped or failed (see [`history`]).
-pub const NO_REPLY: &str = "(No reply: it was stopped or failed.)";
+/// The stand-in for a reply that failed or came back empty (see [`history`]).
+pub const NO_REPLY: &str = "(No reply: it failed or came back empty.)";
+
+/// Ends a reply the user stopped (see [`history`]).
+pub const STOPPED_NOTE: &str = "(The user stopped this reply here, before it finished. It didn't fail: go by the user's next message.)";
+
+/// Most tool steps a stopped reply lists.
+const STOPPED_STEPS: usize = 30;
+
+/// A stopped reply as the model reads it: what it wrote, the tools it had used (their effects
+/// stay, though the text may not say so yet), and [`STOPPED_NOTE`].
+fn stopped_reply(e: &Entry) -> String {
+    let mut out = e.content.trim_end().to_owned();
+    let steps: Vec<String> = e
+        .steps
+        .iter()
+        .take(STOPPED_STEPS)
+        .map(|s| match s.status {
+            StepStatus::Done => format!("- {}", s.title),
+            StepStatus::Denied => format!("- {} (not allowed)", s.title),
+            _ => format!("- {} (failed or cut off)", s.title),
+        })
+        .collect();
+    if !steps.is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str("(Tools used before the stop:)\n");
+        out.push_str(&steps.join("\n"));
+        if e.steps.len() > STOPPED_STEPS {
+            let _ = write!(out, "\n- … and {} more", e.steps.len().saturating_sub(STOPPED_STEPS));
+        }
+    }
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str(STOPPED_NOTE);
+    out
+}
 
 /// Index of the first message that isn't a system prompt.
 pub fn content_start(messages: &[ChatMessage]) -> usize {
@@ -637,6 +686,48 @@ mod tests {
         assert!(texts[1].starts_with(SUMMARY_HEADER) && texts[1].ends_with("they said a, b"));
         assert_eq!(&texts[2..], [SUMMARY_ACK, "c", "d", "e"]);
         assert_eq!(ids, [0, 0, 0, 3, 4, 0]);
+    }
+
+    #[test]
+    fn a_stopped_reply_is_sent_as_stopped_and_a_failed_one_is_skipped() {
+        let mut stopped = entry(2, EntryRole::Assistant, "Looking at ");
+        stopped.error = Some(crate::turn::STOPPED.into());
+        let step = |title: &str, status| byob_protocol::Step {
+            id: 1,
+            tool: "t".into(),
+            title: title.into(),
+            access: byob_protocol::ToolAccess::Read,
+            status,
+            detail: String::new(),
+            changes: vec![],
+            at: 0,
+            media: vec![],
+            preview: None,
+            artifacts: vec![],
+            delegation: None,
+            ask: None,
+            views: vec![],
+        };
+        stopped.steps = vec![step("Read notes.md", StepStatus::Done), step("Ran `make`", StepStatus::Failed)];
+        // Stopped before it wrote or did anything: still there, still saying so.
+        let mut silent = entry(4, EntryRole::Assistant, "");
+        silent.error = Some(crate::turn::STOPPED.into());
+        let mut failed = entry(6, EntryRole::Assistant, "half");
+        failed.error = Some("server error".into());
+        let entries = vec![
+            entry(1, EntryRole::User, "a"),
+            stopped,
+            entry(3, EntryRole::User, "no, b"),
+            silent,
+            entry(5, EntryRole::User, "c"),
+            failed,
+            entry(7, EntryRole::User, "d"),
+        ];
+        let (h, ids) = history(&entries, None, None, "sys");
+        let texts: Vec<_> = h.iter().map(|m| m.content.clone().unwrap()).collect();
+        assert_eq!(texts[2], format!("Looking at\n\n(Tools used before the stop:)\n- Read notes.md\n- Ran `make` (failed or cut off)\n\n{STOPPED_NOTE}"));
+        assert_eq!(&texts[3..], ["no, b", STOPPED_NOTE, "c", NO_REPLY, "d"]);
+        assert_eq!(ids, [0, 1, 2, 3, 4, 5, 0, 7]);
     }
 
     #[test]

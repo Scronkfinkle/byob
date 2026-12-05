@@ -27,6 +27,8 @@ use crate::limits::{DETAIL_CHARS, EXTRA_ROUNDS, MAX_OUTPUT, MAX_REPEATS, REPEAT_
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are byob, a helpful assistant running inside a desktop harness. Be concise and accurate. \
 Use the provided tools when they help; when a tool fails, read the error, fix the call and carry on; when the user declines a call, don't repeat it: explain instead.";
 
+/// The error of a reply the user stopped (in [`TurnEvent::Finished`] and the saved entry).
+pub const STOPPED: &str = "stopped";
 /// The model role (settings `models`) that looks at images for models that can't see.
 pub const VISION_ROLE: &str = "vision";
 /// What the vision model is asked when the call has no `question`.
@@ -323,7 +325,7 @@ pub fn spawn(setup: Setup) -> std::io::Result<()> {
         let stopped = matches!(result, Ok(Err(End::Stopped)));
         let (error, stats) = match result {
             Ok(Ok(())) => (None, Some(stats)),
-            Ok(Err(End::Stopped)) => (Some("stopped".to_owned()), Some(stats)),
+            Ok(Err(End::Stopped)) => (Some(STOPPED.to_owned()), Some(stats)),
             Ok(Err(End::Error(e))) => (Some(e), turn.rounds_done.then_some(stats)),
             Err(_) => (Some("internal error: the turn crashed".to_owned()), None),
         };

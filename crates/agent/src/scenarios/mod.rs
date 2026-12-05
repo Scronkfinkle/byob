@@ -177,6 +177,11 @@ impl Request {
         self.messages().iter().filter(|m| m["role"] == "user").map(content_text).collect()
     }
 
+    /// The assistant's earlier replies, oldest first, as the model reads them.
+    pub(crate) fn assistant_texts(&self) -> Vec<String> {
+        self.messages().iter().filter(|m| m["role"] == "assistant").map(content_text).collect()
+    }
+
     /// Names of the tools offered.
     pub(crate) fn tools(&self) -> Vec<String> {
         self.0["tools"].as_array().map(|t| t.iter().filter_map(|t| t["function"]["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default()

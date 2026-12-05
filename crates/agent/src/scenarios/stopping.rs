@@ -59,6 +59,50 @@ fn stopping_mid_reply_keeps_what_was_written() {
     let saved = w.seen.entries.iter().find(|e| e.id == reply.id).unwrap();
     assert_eq!(saved.content, reply.content);
     assert_eq!(saved.error.as_deref(), Some("stopped"));
-    w.model.says("Sure.");
+    // The model reads what it wrote, cut where the user stopped it, not a failure.
+    let partial = reply.content.trim_end().to_owned();
+    w.model.answers(move |r| {
+        assert_eq!(r.assistant_texts(), [format!("{partial}\n\n{}", crate::compact::STOPPED_NOTE)]);
+        Answer::text("Sure.")
+    });
     assert_eq!(w.send("shorter please").text(), "Sure.");
+}
+
+/// Steering: a follow-up typed while a command runs, sent now. The reply stops, and the model
+/// reads it as stopped by the user (what it wrote and the tools it used, not a failure), then
+/// the follow-up.
+#[test]
+fn a_follow_up_sent_now_reads_as_the_user_redirecting_the_stopped_reply() {
+    let mut w = World::new();
+    w.model.answers(|_| Answer::call("run_command", json!({"command": "sleep 30"})).with_text("Let me look at the logs first."));
+    w.start("clean up the logs", |m| {
+        matches!(m, ServerMsg::StepUpdated { step, .. } if step.tool == "run_command" && step.status == StepStatus::Running).then_some(())
+    });
+    w.tell(ClientMsg::SendMessage { text: "no, leave the logs; tidy the README".into(), attachments: vec![] });
+    let queued = w.wait(|m| match m {
+        ServerMsg::Queue(q) => q.items.first().map(|i| i.id),
+        _ => None,
+    });
+    w.model.answers(|r| {
+        assert_eq!(r.user_texts(), ["clean up the logs", "no, leave the logs; tidy the README"]);
+        let said = r.assistant_texts();
+        assert_eq!(said.len(), 1, "{said:?}");
+        let stopped = &said[0];
+        assert!(stopped.starts_with("Let me look at the logs first."), "{stopped}");
+        assert!(stopped.contains("sleep 30") && stopped.ends_with(crate::compact::STOPPED_NOTE), "{stopped}");
+        assert!(!stopped.contains("No reply"), "{stopped}");
+        Answer::text("OK, the README.")
+    });
+    w.tell(ClientMsg::SendQueuedNow { id: queued });
+    let mut errors = Vec::new();
+    while errors.len() < 2 {
+        let e = w.wait(|m| match m {
+            ServerMsg::EntryFinished { error, .. } => Some(error.clone()),
+            _ => None,
+        });
+        errors.push(e);
+    }
+    w.model.check();
+    assert_eq!(errors, [Some(crate::turn::STOPPED.to_owned()), None]);
+    assert_eq!(w.seen.entries.last().unwrap().content, "OK, the README.");
 }
