@@ -66,7 +66,7 @@ never removed, and if you delete it, it gets a new, empty one.
 - **Check-in.** Every companion checks in each morning at **8:00** (in its time zone). It's
   on by default; change the time or turn it off on its **Watches** tab, like any routine.
   **Check in now** (on its card, its page, the tray, or `byob --check-in NAME`) wakes it at
-  once, with an optional question.
+  once.
 - **Watches** are routines of its own: "look at the overnight test results at 7:00", or one a
   plugin's trigger starts. Ask for one in its chat and it makes one (never with more freedom
   than the companion itself), or press **Add watch** on its Watches tab. A companion's watches
@@ -102,9 +102,10 @@ When you talk to it, it follows your chat's approvals (or the ones you set for i
 Settings), like any chat.
 
 When it works on its own (a check-in, a watch, a plugin's trigger, a task handed to it, Check
-in now), it may **only read** unless you allowed more under **What it may do alone** (Read
-only, Edit freely or Work freely; never "Never ask"). Anything else waits for you. Whatever it
-may do, a step that sends a message or an email, sends invitations or spends money always asks
+in now), it may **only read** unless you allowed more under **What it may do alone**: Read
+only (the default), Read with anything else waiting for you, Read and change files on its
+computer, or Work freely; never "Never ask". Anything else waits for you. Whatever it may do,
+a step that sends a message or an email, sends invitations or spends money always asks
 first.
 
 ### How approvals reach you
@@ -150,14 +151,15 @@ why. Rewriting your message in its chat, undoing its changes and denying a step 
 feedback too.
 
 Once it has five new pieces of feedback (or fewer, a day after it last looked back, or a day
-after the first one if it never has), outside its quiet hours, it looks back on its own and keeps short notes in its own memory, like
-"Don't include book sales in digests (from feedback, Dec 5)". You hear "Wren learned 2
-things", with what it added and removed, and its later replies follow them.
+after the first one if it never has), outside its quiet hours, it looks back on its own and
+keeps short notes in its own memory, like "Don't include book sales in digests (from feedback,
+Dec 5)". You hear "Wren learned 2 things", with what it added and removed, and its later
+replies follow them.
 
-**What Wren has learned** (the tab on its page, or the Memory pane in its home chat) shows the
-notes: edit them, **Forget** one or **Add** your own. They are plain Markdown in byob's config
-folder (`companions/<id>/memory.md`), never in its project. **Notes never change what a
-companion may do**: only you change that, in its Settings.
+**What Wren has learned** (the tab on its page opens it: the Memory pane in its home chat)
+shows the notes: **Forget** one or **Add** your own. They are plain Markdown in byob's config
+folder (`companions/<id>/memory.md`, never in its project), so you can edit them in any editor
+too. **Notes never change what a companion may do**: only you change that, in its Settings.
 
 ## Rooms and hand-offs
 

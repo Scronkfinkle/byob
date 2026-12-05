@@ -873,8 +873,9 @@ reads a doc (`section`, `start` and an 8000-character cap per call), `query` ret
 best keyword-scored sections. Its docs are copies in `crates/help/docs` (so the published
 crate carries them) of README.md's user sections and the user docs under `docs/`, minus their
 developer sections (topics: byob, companions, mail, calendar, environments, views,
-plugin-backends; `xtask/src/help_docs.rs` lists their sources). The repo files are the source: `cargo xtask help-docs` rewrites the
-copies, and `cargo xtask ci` fails while one is stale.
+plugin-backends; `xtask/src/help_docs.rs` lists their sources). The repo files are the
+source: `cargo xtask help-docs` rewrites the copies, and `cargo xtask ci` fails while one is
+stale.
 
 ### Web surfaces: the bridge, MCP Apps, plugin web views
 

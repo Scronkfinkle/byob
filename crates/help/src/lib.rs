@@ -522,6 +522,14 @@ mod tests {
         has("last 30 work chats".to_owned());
         has("At most two companions work on their own at once".to_owned());
         has("byob --check-in NAME".to_owned());
+        // what it may do alone: the default and the bounds, in the words the app uses
+        use byob_types::config::Approvals;
+        has(format!("{} (the default)", Approvals::ReadOnly.label()));
+        has(format!("or {}; never \"{}\"", Approvals::AllowAll.label(), Approvals::Yolo.label()));
+        // no client sends Check in now with a question, and the pane can't edit a note in place
+        for wrong in ["with an optional question", "edit them, **Forget**"] {
+            assert!(!doc.contains(wrong), "{wrong}");
+        }
         for word in ["Dots", "Dottie", "OpenAI"] {
             assert!(!doc.contains(word), "{word}");
         }
