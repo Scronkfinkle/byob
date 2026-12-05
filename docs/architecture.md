@@ -803,6 +803,16 @@ as egui's `PasteImage` and is attached as `pasted-image-N.png`; in the browser, 
 reads a paste's text, so `upload.rs` listens for `paste` on the window (capture phase) and
 attaches the clipboard's files.
 
+A sent message keeps its attachments as references to the saved uploads (workspace-relative
+path and size, never the bytes): SQLite `messages.attachments` (JSON, schema v8; older rows
+have none), `attachments` on the folder store's `message_added`. The transcript shows them
+again after a restart, and every request rebuilds an earlier user message the way it was
+first sent (`attachments::resend`): the same notes, its images read again from the files
+(fitted and compressed once, then kept by file in `ModelImages`), newest first up to the
+eight-image limit. So the model still sees them, and the request matches the previous one up
+to the new message (the server's prompt cache holds). A file that is gone is noted in the
+message, not an error.
+
 The text is Markdown, styled as it is typed (`crates/ui-egui/src/compose_md.rs`): it stays a
 plain `TextEdit` over the raw text, which is what is sent, with a `layouter` that styles it.
 `pulldown-cmark` with source offsets (the transcript's CommonMark, so `snake_case` isn't
@@ -1649,7 +1659,7 @@ metadata and the UI's per-device pane prefs name only chat and artifact ids.
   ```
 
   Event kinds: `chat_created`, `renamed`, `workspace_set`, `pinned`, `touched`,
-  `message_added`, `message_delta` (one per ~250 ms batch), `message_updated`,
+  `message_added` (with the user's `attachments`), `message_delta` (one per ~250 ms batch), `message_updated`,
   `message_finished` (error, stats, and the final text lengths), `message_interrupted`,
   `message_undone`, `messages_deleted`, `step_added`/`step_finished`/`steps_deleted`,
   `grant`, `origin` (the routine whose run the chat is), `undo_op`/`undo_cleared`, `compaction_added` (`n`, `through` = last message

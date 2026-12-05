@@ -630,6 +630,8 @@ struct Engine {
     artifact_types: byob_tools::ArtifactTypes,
     /// Files being uploaded, and finished uploads that may be attached.
     uploads: attachments::Uploads,
+    /// Attached images made ready for the model, sent again with later turns.
+    model_images: attachments::ModelImages,
     compaction: CompactOptions,
     /// Manual compactions running, by chat (the flag stops them).
     compacting: BTreeMap<String, Arc<AtomicBool>>,
@@ -826,6 +828,7 @@ impl Engine {
             step_ids: Arc::default(),
             journals: steps::Journals::default(),
             uploads: attachments::Uploads::default(),
+            model_images: attachments::ModelImages::default(),
             auto_title: config.auto_title,
             provisional: BTreeMap::new(),
             compaction: config.compaction,
@@ -1943,9 +1946,11 @@ impl Engine {
         }
     }
 
-    /// Append a message to a chat (store, transcript, viewers). Returns its entry id.
-    fn add_message(&mut self, chat: &str, m: &NewMessage, attachments: Vec<MediaRef>) -> Result<u64, StoreError> {
-        let id = chats::entry_id(self.store.append_message(chat, m)?);
+    /// Append a message to a chat (store, transcript, viewers), with the files attached to
+    /// it. Returns its entry id.
+    fn add_message(&mut self, chat: &str, m: NewMessage, attachments: Vec<MediaRef>) -> Result<u64, StoreError> {
+        let m = NewMessage { attachments: chats::store_attachments(&attachments), ..m };
+        let id = chats::entry_id(self.store.append_message(chat, &m)?);
         let role = if m.role == Role::User { EntryRole::User } else { EntryRole::Assistant };
         let entry = Entry {
             id,
@@ -2119,15 +2124,19 @@ impl Engine {
             (history, ids, prior, Arc::clone(&live.workspace), live.entries.is_empty(), inputs)
         };
         let added = self
-            .add_message(&chat, &NewMessage::user(text.clone()), attached.clone())
-            .and_then(|_| self.add_message(&chat, &NewMessage::assistant_streaming(None), Vec::new()));
+            .add_message(&chat, NewMessage::user(text.clone()), attached.clone())
+            .and_then(|_| self.add_message(&chat, NewMessage::assistant_streaming(None), Vec::new()));
         let reply = added.map_err(|e| format!("couldn't save the message: {e}"))?;
         let mut history = history;
+        // Earlier messages' attachments go along again as first sent (images included, read
+        // from the saved files), so the request matches the one before it.
+        let new_images = attached.iter().filter(|a| a.kind == byob_protocol::MediaKind::Image).count();
+        if let Some(live) = self.live.get(&chat) {
+            let room = turn::MAX_LIVE_IMAGES.saturating_sub(new_images);
+            attachments::resend(&mut history, &ids, &live.entries, &workspace, &mut self.model_images, plan.image_quality, room);
+        }
         if let Some(last) = history.last_mut().filter(|_| !attached.is_empty()) {
-            *last = attachments::user_message(&workspace, &model_text, &attached);
-            for url in &mut last.images {
-                *url = byob_tools::images::compress_data_url(url, plan.image_quality);
-            }
+            *last = attachments::user_message(&workspace, &model_text, &attached, &mut self.model_images, plan.image_quality, 0);
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let title_from = (first && self.auto_title && self.provisional.contains_key(&chat)).then(|| text.clone());

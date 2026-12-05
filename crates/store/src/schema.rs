@@ -130,7 +130,13 @@ const V7: &str = "
 ALTER TABLE chats ADD COLUMN origin TEXT;
 ";
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
+/// v8: a user message's attachments, as a JSON array of `{path, size}` (references to the
+/// files saved in the workspace; NULL for none, as on every older row).
+const V8: &str = "
+ALTER TABLE messages ADD COLUMN attachments TEXT;
+";
+
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
 
 /// Schema version this build reads and writes.
 pub const LATEST: i64 = MIGRATIONS.len() as i64;

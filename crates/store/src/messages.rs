@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::error::{Result, StoreError};
-use crate::model::{MessageId, MessageStats, NewMessage, Role, StoredMessage};
+use crate::model::{MessageId, MessageStats, NewMessage, Role, StoredMessage, attachments_json, parse_attachments, sane_attachments};
 use crate::store::{Store, found, now};
 
-const MSG_COLS: &str = "id, chat_id, role, content, reasoning, done, error, stats, task_id, undone, created_at";
+const MSG_COLS: &str = "id, chat_id, role, content, reasoning, done, error, stats, task_id, undone, created_at, attachments";
 
 pub(crate) fn role_str(r: Role) -> &'static str {
     match r {
@@ -42,6 +42,7 @@ struct Raw {
     task_id: Option<String>,
     undone: bool,
     created_at: i64,
+    attachments: Option<String>,
 }
 
 fn raw_row(r: &Row<'_>) -> rusqlite::Result<Raw> {
@@ -57,6 +58,7 @@ fn raw_row(r: &Row<'_>) -> rusqlite::Result<Raw> {
         task_id: r.get(8)?,
         undone: r.get(9)?,
         created_at: r.get(10)?,
+        attachments: r.get(11)?,
     })
 }
 
@@ -70,6 +72,7 @@ impl Raw {
                 None
             }
         });
+        let attachments = parse_attachments(self.attachments.as_deref(), self.id);
         Ok(StoredMessage {
             id: MessageId(self.id),
             chat_id: self.chat_id,
@@ -82,6 +85,7 @@ impl Raw {
             task_id: self.task_id,
             undone: self.undone,
             created_at: self.created_at,
+            attachments,
             steps: Vec::new(),
         })
     }
@@ -92,8 +96,11 @@ impl Store {
     pub fn append_message(&self, chat_id: &str, m: &NewMessage) -> Result<MessageId> {
         let tx = self.write_tx()?;
         found(Store::touch_chat(&tx, chat_id)?, || format!("chat {chat_id}"))?;
-        tx.prepare_cached("INSERT INTO messages (chat_id, role, content, reasoning, done, task_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
-            .execute(params![chat_id, role_str(m.role), m.content, m.reasoning, m.done, m.task_id, now()])?;
+        let attachments = attachments_json(&sane_attachments(m.attachments.clone()))?;
+        tx.prepare_cached(
+            "INSERT INTO messages (chat_id, role, content, reasoning, done, task_id, created_at, attachments) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?
+        .execute(params![chat_id, role_str(m.role), m.content, m.reasoning, m.done, m.task_id, now(), attachments])?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
         Ok(MessageId(id))

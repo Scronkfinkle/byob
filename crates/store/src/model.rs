@@ -81,17 +81,60 @@ pub struct NewMessage {
     pub done: bool,
     /// Groups the undo journal entries this message's tool calls recorded.
     pub task_id: Option<String>,
+    /// Files the user attached, in order (see [`Attachment`]).
+    pub attachments: Vec<Attachment>,
 }
 
 impl NewMessage {
     /// A complete user message.
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: Role::User, content: content.into(), reasoning: String::new(), done: true, task_id: None }
+        Self { role: Role::User, content: content.into(), reasoning: String::new(), done: true, task_id: None, attachments: Vec::new() }
     }
 
     /// An empty assistant reply about to stream.
     pub fn assistant_streaming(task_id: Option<String>) -> Self {
-        Self { role: Role::Assistant, content: String::new(), reasoning: String::new(), done: false, task_id }
+        Self { role: Role::Assistant, content: String::new(), reasoning: String::new(), done: false, task_id, attachments: Vec::new() }
+    }
+}
+
+/// A file attached to a user message: a reference to where the upload was saved (the bytes
+/// stay there, not in the store). Read back, it may name a file that is gone or a path that
+/// was tampered with; the engine checks before using it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// Relative to the chat's workspace (`uploads/photo.png`).
+    pub path: String,
+    /// Size in bytes when attached.
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// Most attachments kept per message when reading one back.
+pub const MAX_STORED_ATTACHMENTS: usize = 32;
+/// Longest attachment path kept when reading one back (bytes).
+const MAX_ATTACHMENT_PATH: usize = 4096;
+
+/// Attachments as stored (JSON); `None` for none.
+pub(crate) fn attachments_json(a: &[Attachment]) -> serde_json::Result<Option<String>> {
+    if a.is_empty() { Ok(None) } else { serde_json::to_string(a).map(Some) }
+}
+
+/// Stored attachments, bounded: at most [`MAX_STORED_ATTACHMENTS`], empty and overlong
+/// paths dropped.
+pub(crate) fn sane_attachments(a: Vec<Attachment>) -> Vec<Attachment> {
+    a.into_iter().filter(|a| !a.path.is_empty() && a.path.len() <= MAX_ATTACHMENT_PATH).take(MAX_STORED_ATTACHMENTS).collect()
+}
+
+/// [`sane_attachments`] of a stored JSON value; damaged JSON reads as none (`id` names the
+/// message in the warning).
+pub(crate) fn parse_attachments(json: Option<&str>, id: i64) -> Vec<Attachment> {
+    let Some(json) = json.filter(|j| !j.trim().is_empty()) else { return Vec::new() };
+    match serde_json::from_str::<Vec<Attachment>>(json) {
+        Ok(a) => sane_attachments(a),
+        Err(e) => {
+            log::warn!("byob-store: message {id}: ignoring bad attachments: {e}");
+            Vec::new()
+        }
     }
 }
 
@@ -110,6 +153,8 @@ pub struct StoredMessage {
     /// The user undid this message's file changes.
     pub undone: bool,
     pub created_at: Millis,
+    /// Files the user attached, in order (none on messages saved before byob kept them).
+    pub attachments: Vec<Attachment>,
     /// Tool calls made while producing this message, by `seq`.
     pub steps: Vec<Step>,
 }

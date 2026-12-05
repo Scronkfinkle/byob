@@ -979,6 +979,103 @@ fn artifacts_are_created_versioned_served_and_restored() {
     assert_eq!(byob_protocol::media::decode(&data).unwrap(), br#"<button style="color:blue">Go</button>"#);
 }
 
+/// Send `text` with `attachments` and wait for the reply to end.
+fn attached_turn(c: &mut LocalConnection, text: &str, attachments: Vec<String>) -> View {
+    let mut view = View::default();
+    c.send(ClientMsg::SendMessage { text: text.into(), attachments });
+    while view.error.is_none() {
+        view.apply(recv(c));
+    }
+    view
+}
+
+/// The user messages of the turn requests (those offering tools), as sent.
+fn user_messages(requests: &Requests) -> Vec<Vec<Value>> {
+    let reqs = requests.lock().unwrap();
+    reqs.iter().filter(|r| r.get("tools").is_some()).map(|r| messages(r).into_iter().filter(|m| m["role"] == "user").collect()).collect()
+}
+
+/// Where `name` ended up under `root`.
+fn find_file(root: &std::path::Path, name: &str) -> Option<PathBuf> {
+    for e in std::fs::read_dir(root).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(found) = find_file(&p, name) {
+                return Some(found);
+            }
+        } else if p.file_name().is_some_and(|n| n == name) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Regression (#5): a pasted image is kept with its message. Later turns, and turns after a
+/// restart, send it again exactly as first sent (the model still sees it, and the request
+/// is the same up to the new message, so the server's prompt cache holds); the transcript
+/// shows it again after the restart. If the file goes, the turn still runs, with a note.
+#[test]
+fn attached_images_go_to_the_model_again_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let paths = byob_store::Paths::at(dir.path());
+    let (engine, requests) = artifact_engine(vec![Reply::Text("A red square.")], ws.path(), paths.clone());
+    let mut c = engine.connect(Arc::new(|| {}));
+    c.send(ClientMsg::hello("test"));
+    while !matches!(recv(&mut c), ServerMsg::Artifacts { .. }) {}
+    let mut png = Vec::new();
+    let img = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 0, 0]));
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let data = byob_protocol::media::encode(&png);
+    c.send(ClientMsg::Upload { upload: 1, name: "shot.png".into(), size: png.len() as u64, offset: 0, data, done: true });
+    let path = loop {
+        if let ServerMsg::Uploaded { attachment, error, .. } = recv(&mut c) {
+            break attachment.unwrap_or_else(|| panic!("{error:?}")).path;
+        }
+    };
+    assert_eq!(attached_turn(&mut c, "what is this?", vec![path.clone()]).error, Some(None));
+    assert_eq!(attached_turn(&mut c, "and its color?", vec![]).error, Some(None));
+    let sent = user_messages(&requests);
+    let first = sent[0][0].clone();
+    let parts = first["content"].as_array().cloned().unwrap_or_default();
+    assert!(parts.iter().any(|p| p["image_url"]["url"].as_str().is_some_and(|u| u.starts_with("data:image/"))), "{first}");
+    // The next turn sends the message as it was.
+    assert_eq!(sent[1][0], first);
+    drop(c);
+    drop(engine);
+
+    // After a restart: the transcript shows the attachment, and the model gets it again.
+    let (engine, requests) = artifact_engine(vec![Reply::Text("Still red.")], ws.path(), paths.clone());
+    let mut c = engine.connect(Arc::new(|| {}));
+    let entries = client_entries(&mut c);
+    assert_eq!(entries[0].attachments.iter().map(|a| (a.path.as_str(), a.kind)).collect::<Vec<_>>(), [(path.as_str(), byob_protocol::MediaKind::Image)]);
+    assert_eq!(attached_turn(&mut c, "remind me what I sent?", vec![]).error, Some(None));
+    let sent = user_messages(&requests);
+    assert_eq!(sent[0][0], first, "the rebuilt request differs from the original");
+    assert_eq!(sent[0].len(), 3);
+
+    // The file is gone: the turn still runs; the model is told.
+    let file = find_file(ws.path(), "shot.png").or_else(|| find_file(dir.path(), "shot.png")).unwrap();
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(attached_turn(&mut c, "and now?", vec![]).error, Some(None));
+    let sent = user_messages(&requests);
+    let gone = &sent[1][0];
+    assert!(gone["content"].as_str().is_some_and(|t| t.contains("shot.png") && t.contains("no longer in the workspace")), "{gone}");
+}
+
+/// Say hello on `c` and return the transcript of the chat it opens.
+fn client_entries(c: &mut LocalConnection) -> Vec<Entry> {
+    c.send(ClientMsg::hello("test"));
+    let mut entries = Vec::new();
+    loop {
+        match recv(c) {
+            ServerMsg::Transcript { entries: e } => entries = e,
+            ServerMsg::Artifacts { .. } => return entries,
+            _ => {}
+        }
+    }
+}
+
 /// The model makes an app that needs the web with network: true; the user switches it off
 /// and on from the pane (the viewers get the artifact again each time); a document can't
 /// have it, and asking says why.

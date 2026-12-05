@@ -34,7 +34,7 @@ use crate::error::{Result, StoreError};
 use crate::files::{load_json, save_json, write_atomic};
 use crate::model::{
     AgentRun, Chat, ChatCursor, ChatPage, Compaction, GrantScope, MessageId, MessageStats, NewAgentRun, NewCompaction, NewMessage, NewStep, Step, StepResult,
-    StoredMessage, UndoOp, agent_run_id_ok,
+    StoredMessage, UndoOp, agent_run_id_ok, sane_attachments,
 };
 use crate::settings::StorageKind;
 use crate::steps::{MAX_STEP_OUTPUT, bound};
@@ -599,7 +599,15 @@ fn import_lines(e: &ChatExport) -> Result<Vec<Line>> {
         let ts = m.created_at;
         lines.push(Line::new(
             ts,
-            Event::MessageAdded { m: n, role: m.role, content: m.content.clone(), reasoning: m.reasoning.clone(), done: m.done, task: m.task_id.clone() },
+            Event::MessageAdded {
+                m: n,
+                role: m.role,
+                content: m.content.clone(),
+                reasoning: m.reasoning.clone(),
+                done: m.done,
+                task: m.task_id.clone(),
+                attachments: sane_attachments(m.attachments.clone()),
+            },
         ));
         for s in &m.steps {
             lines.push(Line::new(
@@ -819,8 +827,15 @@ impl ChatStore for FolderStore {
         let mut inner = self.lock();
         let last = inner.state_or_404(chat_id)?.last_m;
         let n = last.checked_add(1).ok_or_else(|| StoreError::BadValue { column: "messages", detail: "message number overflow".into() })?;
-        let event =
-            Event::MessageAdded { m: n, role: m.role, content: m.content.clone(), reasoning: m.reasoning.clone(), done: m.done, task: m.task_id.clone() };
+        let event = Event::MessageAdded {
+            m: n,
+            role: m.role,
+            content: m.content.clone(),
+            reasoning: m.reasoning.clone(),
+            done: m.done,
+            task: m.task_id.clone(),
+            attachments: sane_attachments(m.attachments.clone()),
+        };
         inner.write(chat_id, vec![event], m.done, m.done)?;
         let slot = inner.entries.get(chat_id).map(|e| e.slot).unwrap_or_default();
         Ok(message_id(slot, n))

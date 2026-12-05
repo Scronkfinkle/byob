@@ -65,7 +65,7 @@ const CUT_OFF: &str =
 const FILTERED: &str = "(The server's content filter stopped this reply.)";
 
 /// Images from tool calls kept in a turn's messages (the latest ones).
-const MAX_LIVE_IMAGES: usize = 8;
+pub(crate) const MAX_LIVE_IMAGES: usize = 8;
 const OLD_IMAGE_NOTE: &str = "[an image shown earlier, no longer kept; look at it again if you need it]";
 /// How often a turn blocked on an approval re-checks its cancel flag.
 const APPROVAL_POLL: Duration = Duration::from_millis(50);

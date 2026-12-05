@@ -50,7 +50,7 @@ Last updated: 2026-11-09
    llvmpipe; `<select>`/date pickers (Servo embedder controls) and IME; a fully offline
    `nix build .#byob-artifact-host` check in CI; macOS/Windows helper builds.
 2. **Plugins UI**: list/enable plugins, settings values (secrets), add connector by pasting config.
-3. Persist undo journals, attachments and step media; "denied" step status in the store.
+3. Persist undo journals and step media; "denied" step status in the store.
 4. Media shown where the step happened (currently after the reply); header overflow on narrow widths.
 5. Legacy HTTP+SSE MCP transport; OAuth for MCP.
 6. macOS sandbox profile (untested); Windows sandboxing.

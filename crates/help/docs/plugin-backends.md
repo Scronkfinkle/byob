@@ -242,7 +242,7 @@ Each one is a `request` with `method: "hook"` and `params` `{event, …}`:
 | event | params | reply `modify` fields |
 |---|---|---|
 | `before_prompt` | `chat`, `workspace`, `sections` [{`id`, `text`}] so far | `add` (texts or {`id`, `text`}, appended), `sections` (the whole new list) |
-| `before_request` | `entry`, `round`, `child`, `messages` (OpenAI format; `null` over 512 KiB), `tools` (names), `estimated_tokens`, `context_window` | `messages` (the whole list; images are dropped), `tools` (names to keep) |
+| `before_request` | `entry`, `round`, `child`, `messages` (OpenAI format; `null` over 512 KiB), `tools` (names), `estimated_tokens`, `context_window` | `messages` (the whole list; images in a list a hook returns are dropped; without one, earlier attachments' images stay), `tools` (names to keep) |
 | `before_tool_call` | `chat`, `workspace`, `tool`, `args`, `access` (read/write/network/execute), `child` | `args` (an object) |
 | `after_tool_call` | `chat`, `workspace`, `tool`, `args`, `result`, `failed`, `child` | `result` (text), `card` (a view tree shown on the step) |
 | `on_turn_end` | `entry`, `chat`, `workspace`, `answer`, `error`, `stopped` | (ignored) |

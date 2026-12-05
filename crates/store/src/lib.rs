@@ -59,8 +59,8 @@ pub use error::{Result, StoreError};
 pub use files::Loaded;
 pub use folder::FolderStore;
 pub use model::{
-    AgentRun, Chat, ChatCursor, ChatPage, Compaction, GrantScope, MessageId, MessageStats, Millis, NewAgentRun, NewCompaction, NewMessage, NewStep, Role, Step,
-    StepAccess, StepChange, StepResult, StoredMessage, UndoOp, agent_run_id_ok,
+    AgentRun, Attachment, Chat, ChatCursor, ChatPage, Compaction, GrantScope, MAX_STORED_ATTACHMENTS, MessageId, MessageStats, Millis, NewAgentRun,
+    NewCompaction, NewMessage, NewStep, Role, Step, StepAccess, StepChange, StepResult, StoredMessage, UndoOp, agent_run_id_ok,
 };
 pub use paths::{HOME_ENV, Paths, migrate_workspace};
 pub use routines::{Routines, RunLog, RunLogs};

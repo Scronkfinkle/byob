@@ -5,14 +5,17 @@
 //!   when complete. Only paths that came out of an upload may be attached to a message.
 //! - **Telling the model**: an attached file is named in the user message with its path and
 //!   size; a CSV gets its header and first rows; a PNG/JPEG goes along as an `image_url`
-//!   part (downscaled) for vision models.
+//!   part (downscaled) for vision models. A message keeps its attachments (the store holds
+//!   the paths), so when a chat's history is rebuilt for a later turn, or after a restart,
+//!   earlier messages are made again the same way from the saved files ([`resend`]).
 //! - **Media**: charts and images a tool created become [`MediaRef`]s on its step; clients
 //!   fetch them with `GetMedia`, answered only for paths the transcript references.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use byob_llm::ChatMessage;
 use byob_protocol::media::{self, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES};
@@ -307,23 +310,70 @@ pub fn with_names(text: &str, attachments: &[MediaRef]) -> String {
     format!("{text}\n\n[Attached: {}]", names.join(", ")).trim_start().to_owned()
 }
 
-/// The new user message: text, a note per attached file (CSV: header and first rows), and
-/// images as `image_url` parts.
-pub fn user_message(workspace: &Path, text: &str, attachments: &[MediaRef]) -> ChatMessage {
+/// Images made ready for the model (fitted, then compressed at the chat's quality), kept by
+/// file: a chat's earlier images go along again on every turn, and decoding them each time
+/// would be slow. An image changed on disk is read again.
+#[derive(Default)]
+pub struct ModelImages {
+    ready: HashMap<(PathBuf, u64, Option<SystemTime>, u8), String>,
+}
+
+/// Images [`ModelImages`] keeps; it starts over when full.
+const MAX_READY_IMAGES: usize = 32;
+
+impl ModelImages {
+    /// The image at `file` as a `data:` URL for the model.
+    fn get(&mut self, file: &Path, quality: u8) -> Result<String, String> {
+        let meta = std::fs::metadata(file).map_err(|e| format!("{}: {e}", file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()))?;
+        let key = (file.to_path_buf(), meta.len(), meta.modified().ok(), quality);
+        if let Some(url) = self.ready.get(&key) {
+            return Ok(url.clone());
+        }
+        let (mime, data) = read_capped(file, MAX_IMAGE_FILE).and_then(|b| fit_image(b, MODEL_IMAGE_SIDE, MAX_IMAGE_BYTES))?;
+        let url = byob_tools::images::compress_data_url(&format!("data:{mime};base64,{}", media::encode(&data)), quality);
+        if self.ready.len() >= MAX_READY_IMAGES {
+            self.ready.clear();
+        }
+        self.ready.insert(key, url.clone());
+        Ok(url)
+    }
+}
+
+/// A user message as the model sees it: text, a note per attached file (CSV: header and
+/// first rows), and images as `image_url` parts, in the order attached, at JPEG `quality`.
+/// The first `skip` images are only named (older ones past the live-image limit). Used for
+/// the new message and again, the same way, for earlier ones when a chat's history is
+/// rebuilt, so the request stays what it was. A file that's gone is noted, not an error.
+pub fn user_message(workspace: &Path, text: &str, attachments: &[MediaRef], images: &mut ModelImages, quality: u8, skip: usize) -> ChatMessage {
     if attachments.is_empty() {
         return ChatMessage::user(text);
     }
     let mut out = text.trim().to_owned();
-    let mut images = Vec::new();
+    let mut urls = Vec::new();
+    let mut skip = skip;
     out.push_str("\n\n[The user attached these files; they are saved in the workspace]");
     for a in attachments {
         out.push_str(&format!("\n- {} ({})", a.path, media::size_label(a.size)));
-        let Ok(file) = sandbox::resolve_follow(workspace, &a.path) else { continue };
+        let file = match sandbox::resolve_follow(workspace, &a.path) {
+            Ok(f) => f,
+            Err(e) => {
+                out.push_str(&format!(" — can't read it: {e}"));
+                continue;
+            }
+        };
+        if std::fs::symlink_metadata(&file.abs).is_err() {
+            out.push_str(" — no longer in the workspace");
+            continue;
+        }
         match a.kind {
-            MediaKind::Image => match read_capped(&file.abs, MAX_IMAGE_FILE).and_then(|b| fit_image(b, MODEL_IMAGE_SIDE, MAX_IMAGE_BYTES)) {
-                Ok((mime, data)) => {
+            MediaKind::Image if skip > 0 => {
+                skip = skip.saturating_sub(1);
+                out.push_str(" — image, no longer shown; look at it again if you need it");
+            }
+            MediaKind::Image => match images.get(&file.abs, quality) {
+                Ok(url) => {
                     out.push_str(" — image, shown below");
-                    images.push(format!("data:{mime};base64,{}", media::encode(&data)));
+                    urls.push(url);
                 }
                 Err(e) => out.push_str(&format!(" — can't show it: {e}")),
             },
@@ -331,7 +381,25 @@ pub fn user_message(workspace: &Path, text: &str, attachments: &[MediaRef]) -> C
             _ => out.push_str(" — read it with read_file if you need its contents"),
         }
     }
-    ChatMessage::user_with_images(out.trim_start(), images)
+    ChatMessage::user_with_images(out.trim_start(), urls)
+}
+
+/// Rebuilt history (`compact::history`, which names earlier attachments only) with each
+/// earlier user message that had attachments made again as [`user_message`] made it: its
+/// images go to the model again, in order, read from the files saved in the workspace.
+/// `ids` maps messages to entries; at most `max_images` images are shown, the newest.
+pub fn resend(history: &mut [ChatMessage], ids: &[u64], entries: &[Entry], workspace: &Path, images: &mut ModelImages, quality: u8, max_images: usize) {
+    let mut room = max_images;
+    for (m, id) in history.iter_mut().zip(ids).rev() {
+        if *id == 0 {
+            continue;
+        }
+        let Some(e) = entries.iter().find(|e| e.id == *id && e.role == byob_protocol::EntryRole::User && !e.attachments.is_empty()) else { continue };
+        let pictures = e.attachments.iter().filter(|a| a.kind == MediaKind::Image).count();
+        let shown = pictures.min(room);
+        room = room.saturating_sub(shown);
+        *m = user_message(workspace, &e.content, &e.attachments, images, quality, pictures.saturating_sub(shown));
+    }
 }
 
 fn is_table(path: &str) -> bool {
@@ -550,7 +618,8 @@ mod tests {
         std::fs::write(d.path().join("uploads/sales.csv"), &csv).unwrap();
         std::fs::write(d.path().join("uploads/p.png"), png(20, 20)).unwrap();
         let refs = vec![MediaRef::new("uploads/sales.csv", csv.len() as u64), MediaRef::new("uploads/p.png", 10)];
-        let m = user_message(d.path(), "chart it", &refs);
+        let mut images = ModelImages::default();
+        let m = user_message(d.path(), "chart it", &refs, &mut images, 0, 0);
         let text = m.content.as_deref().unwrap();
         assert!(text.starts_with("chart it\n\n[The user attached"));
         assert!(text.contains("uploads/sales.csv"));
@@ -559,7 +628,15 @@ mod tests {
         assert!(!text.contains("m20,20"));
         assert_eq!(m.images.len(), 1);
         assert!(m.images[0].starts_with("data:image/png;base64,"));
-        assert_eq!(user_message(d.path(), "hi", &[]), ChatMessage::user("hi"));
+        assert_eq!(user_message(d.path(), "hi", &[], &mut images, 0, 0), ChatMessage::user("hi"));
+        // Made again later (a rebuilt history), it's the same message; skipped images are only
+        // named, and a file that's gone is noted.
+        assert_eq!(user_message(d.path(), "chart it", &refs, &mut images, 0, 0), m);
+        let skipped = user_message(d.path(), "chart it", &refs, &mut images, 0, 1);
+        assert!(skipped.images.is_empty() && skipped.content.as_deref().unwrap().contains("uploads/p.png (10 B) — image, no longer shown"));
+        std::fs::remove_file(d.path().join("uploads/p.png")).unwrap();
+        let gone = user_message(d.path(), "chart it", &refs, &mut images, 0, 0);
+        assert!(gone.images.is_empty() && gone.content.as_deref().unwrap().contains("uploads/p.png (10 B) — no longer in the workspace"), "{gone:?}");
         assert_eq!(with_names("see", &refs[..1]), "see\n\n[Attached: uploads/sales.csv]");
         assert_eq!(with_names("", &refs[..1]), "[Attached: uploads/sales.csv]");
     }

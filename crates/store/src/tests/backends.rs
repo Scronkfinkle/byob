@@ -47,6 +47,42 @@ for_each_backend!(
     folder_stats_count_every_chat,
 );
 
+/// A user message's attachments (references to saved uploads) come back in order after the
+/// store is closed and opened again; messages without any have none.
+fn attachments_survive_a_reopen(f: super::Fixture) {
+    chat(&*f, "c");
+    let files = vec![
+        Attachment { path: "uploads/second.png".into(), size: 20 },
+        Attachment { path: "uploads/first.png".into(), size: 10 },
+        Attachment { path: "uploads/data (2).csv".into(), size: 3 },
+    ];
+    let sent = f.append_message("c", &NewMessage { attachments: files.clone(), ..NewMessage::user("what do these show?") }).unwrap();
+    f.append_message("c", &NewMessage::assistant_streaming(None)).unwrap();
+    f.append_message("c", &NewMessage::user("thanks")).unwrap();
+    let f = f.reopen();
+    let msgs = f.messages("c").unwrap();
+    assert_eq!(msgs.len(), 3);
+    assert_eq!((msgs[0].id, &msgs[0].attachments), (sent, &files));
+    assert!(msgs[1].attachments.is_empty() && msgs[2].attachments.is_empty());
+    assert_eq!(f.message(sent).unwrap().unwrap().attachments, files);
+    // Exported and imported elsewhere, they come along.
+    let exp = f.export_chat("c").unwrap().unwrap();
+    for other in [super::sqlite(), super::folder()] {
+        other.import_chat(&exp).unwrap();
+        assert_eq!(other.reopen().messages("c").unwrap()[0].attachments, files);
+    }
+}
+
+#[test]
+fn attachments_survive_a_reopen_on_sqlite() {
+    attachments_survive_a_reopen(super::sqlite());
+}
+
+#[test]
+fn attachments_survive_a_reopen_on_folder() {
+    attachments_survive_a_reopen(super::folder());
+}
+
 fn folder_stats_count_every_chat(s: &dyn ChatStore) {
     assert!(s.folder_stats().unwrap().is_empty());
     // More than one page, across two folders.
@@ -224,6 +260,7 @@ fn import_keeps_everything(s: &dyn ChatStore) {
         task_id: None,
         undone: false,
         created_at,
+        attachments: Vec::new(),
         steps: Vec::new(),
     };
     let mut reply = msg("Done.", Role::Assistant, 1_700_000_002_000);
@@ -235,6 +272,8 @@ fn import_keeps_everything(s: &dyn ChatStore) {
     reply.steps = vec![step(1, Some(StepResult { output: "a\nb".into(), failed: true, changes: vec![], card: None, title: None })), step(2, None)];
     let mut streaming = msg("half", Role::Assistant, 1_700_000_003_000);
     streaming.done = false;
+    let mut question = msg("Q?", Role::User, 1_700_000_001_000);
+    question.attachments = vec![Attachment { path: "uploads/b.png".into(), size: 2 }, Attachment { path: "uploads/a.csv".into(), size: 1 }];
     let exp = ChatExport {
         chat: Chat {
             id: "imp".into(),
@@ -246,7 +285,7 @@ fn import_keeps_everything(s: &dyn ChatStore) {
             archived_at: None,
             origin: None,
         },
-        messages: vec![msg("Q?", Role::User, 1_700_000_001_000), reply, streaming],
+        messages: vec![question, reply, streaming],
         grants: vec!["a_tool".into(), "b_tool".into()],
         undo: vec![("imp-t".into(), vec![UndoOp::Created { path: "/w/x".into() }])],
         compactions: vec![

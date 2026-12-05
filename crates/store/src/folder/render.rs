@@ -92,6 +92,10 @@ fn render_message(out: &mut String, msg: &Msg) {
     if !msg.content.trim().is_empty() {
         let _ = writeln!(out, "{}\n", msg.content.trim_end());
     }
+    if !msg.attachments.is_empty() {
+        let names: Vec<String> = msg.attachments.iter().map(|a| format!("`{}`", one_line(&a.path))).collect();
+        let _ = writeln!(out, "_Attached:_ {}\n", names.join(", "));
+    }
     if let Some(e) = &msg.error {
         let _ = writeln!(out, "> **Error:** {}\n", one_line(e));
     }

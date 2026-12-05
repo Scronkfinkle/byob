@@ -6,6 +6,7 @@ use crate::backend::ChatExport;
 use crate::compactions::{MAX_SUMMARY, int};
 use crate::error::Result;
 use crate::messages::role_str;
+use crate::model::{attachments_json, sane_attachments};
 use crate::steps::{MAX_STEP_OUTPUT, bound};
 use crate::store::{Store, now, path_text};
 
@@ -22,11 +23,24 @@ impl Store {
         let mut ids = Vec::with_capacity(e.messages.len());
         for m in &e.messages {
             let stats = m.stats.as_ref().map(serde_json::to_string).transpose()?;
+            let attachments = attachments_json(&sane_attachments(m.attachments.clone()))?;
             tx.prepare_cached(
-                "INSERT INTO messages (chat_id, role, content, reasoning, done, error, stats, task_id, undone, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO messages (chat_id, role, content, reasoning, done, error, stats, task_id, undone, created_at, attachments)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?
-            .execute(params![c.id, role_str(m.role), m.content, m.reasoning, m.done, m.error, stats, m.task_id, m.undone, m.created_at])?;
+            .execute(params![
+                c.id,
+                role_str(m.role),
+                m.content,
+                m.reasoning,
+                m.done,
+                m.error,
+                stats,
+                m.task_id,
+                m.undone,
+                m.created_at,
+                attachments
+            ])?;
             let id = tx.last_insert_rowid();
             ids.push(id);
             for s in &m.steps {

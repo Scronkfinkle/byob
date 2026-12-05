@@ -817,6 +817,7 @@ mod tests {
             task_id: None,
             undone: false,
             created_at: 0,
+            attachments: vec![],
             steps: vec![],
         };
         let stats = byob_store::MessageStats { prompt_tokens: 100, completion_tokens: 10, elapsed_ms: 1000, model_calls: 3, context_tokens: 0 };

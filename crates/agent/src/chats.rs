@@ -117,9 +117,14 @@ pub fn entry(m: StoredMessage, step_ids: &AtomicU64) -> Option<Entry> {
         steps,
         undoable: false,
         undone: m.undone,
-        // Attachments and step media aren't stored yet (ROADMAP).
-        attachments: Vec::new(),
+        // Step media isn't stored (see `restore_step_files`); attachments are.
+        attachments: m.attachments.into_iter().map(|a| MediaRef::new(a.path, a.size)).collect(),
     })
+}
+
+/// A message's attachments, for the store: the paths of the saved files, not their bytes.
+pub fn store_attachments(attachments: &[MediaRef]) -> Vec<byob_store::Attachment> {
+    attachments.iter().map(|a| byob_store::Attachment { path: a.path.clone(), size: a.size }).collect()
 }
 
 /// A stored step for display. A step without a result was cut off when byob stopped.

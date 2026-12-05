@@ -299,6 +299,7 @@ fn chat_md_snapshot() {
         task_id: None,
         undone: false,
         created_at,
+        attachments: Vec::new(),
         steps: vec![],
     };
     let mut reply = msg(Role::Assistant, "It's **42**.\n", 1_762_684_260_000);

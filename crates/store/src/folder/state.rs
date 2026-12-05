@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::event::{Bad, Event, Line, Parsed};
-use crate::model::{Chat, Compaction, MessageId, MessageStats, Millis, Role, Step, StepAccess, StepResult, StoredMessage, UndoOp};
+use crate::model::{
+    Attachment, Chat, Compaction, MessageId, MessageStats, Millis, Role, Step, StepAccess, StepResult, StoredMessage, UndoOp, sane_attachments,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StepRec {
@@ -31,6 +33,7 @@ pub(crate) struct Msg {
     pub task: Option<String>,
     pub undone: bool,
     pub created_at: Millis,
+    pub attachments: Vec<Attachment>,
     pub steps: Vec<StepRec>,
 }
 
@@ -217,7 +220,7 @@ impl ChatState {
             Event::Archived { archived_at } => self.chat.archived_at = *archived_at,
             Event::Origin { origin } => self.chat.origin.clone_from(origin),
             Event::Touched { updated_at } => self.chat.updated_at = *updated_at,
-            Event::MessageAdded { m, role, content, reasoning, done, task } => {
+            Event::MessageAdded { m, role, content, reasoning, done, task, attachments } => {
                 let msg = Msg {
                     role: *role,
                     content: content.clone(),
@@ -228,6 +231,7 @@ impl ChatState {
                     task: task.clone(),
                     undone: false,
                     created_at: l.ts,
+                    attachments: sane_attachments(attachments.clone()),
                     steps: Vec::new(),
                 };
                 self.add_message(l.ts, *m, msg);
@@ -388,6 +392,7 @@ impl ChatState {
             task_id: msg.task.clone(),
             undone: msg.undone,
             created_at: msg.created_at,
+            attachments: msg.attachments.clone(),
             steps: self.steps(slot, m),
         })
     }

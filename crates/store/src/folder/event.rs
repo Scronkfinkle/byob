@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Result, StoreError};
-use crate::model::{MessageStats, Millis, Role, StepAccess, StepChange, UndoOp};
+use crate::model::{Attachment, MessageStats, Millis, Role, StepAccess, StepChange, UndoOp};
 
 /// Version written into every line. Readers accept any version and skip (with a warning)
 /// lines they can't parse, so additive changes don't need a bump.
@@ -64,6 +64,9 @@ pub(crate) enum Event {
         done: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
+        /// Files the user attached, in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     /// One batch of streamed text, appended to the message.
     MessageDelta {
