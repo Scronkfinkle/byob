@@ -1967,8 +1967,12 @@ fn entry_view(
     let shape = crate::layout::get(ui.ctx());
     let (details, on_hover) = entry.stats.filter(|_| entry.role == EntryRole::Assistant).map(|s| reply_details(&shape, &s)).unwrap_or_default();
     ui.with_layout(layout, |ui| {
-        let shown = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(t.round(8.0)).inner_margin(margin).show(ui, |ui| {
-            ui.set_width(width - 2.0 * margin);
+        let frame = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(t.round(8.0)).inner_margin(margin);
+        // The bubble, border and (whole-point) margins included, is `width` wide: wider, it
+        // widened the chat, and every message after it ran past the window's edge.
+        let inner = (width - frame.total_margin().sum().x).max(1.0);
+        let shown = frame.show(ui, |ui| {
+            ui.set_width(inner);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 let waiting = entry.pending_approvals().next().is_some();
                 if shape.visible("message.role", hovered) {
@@ -2184,6 +2188,9 @@ mod app_tests {
 
     /// The window across arrangements, themes and sizes, checked for layout invariants.
     mod matrix;
+
+    /// Messages wrap inside the window.
+    mod wrap;
 
     /// A connection that delivers queued messages and records what the app sends.
     #[derive(Clone, Default)]

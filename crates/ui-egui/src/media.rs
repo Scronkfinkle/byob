@@ -151,9 +151,13 @@ fn image(ui: &mut egui::Ui, t: &Tokens, tex: &egui::TextureHandle, r: &MediaRef)
     if natural.x <= 0.0 || natural.y <= 0.0 {
         return;
     }
-    let scale = (ui.available_width() / natural.x).min(MAX_IMAGE_HEIGHT / natural.y).min(1.0);
+    let frame = egui::Frame::new().stroke(Stroke::new(1.0, t.border)).corner_radius(t.round(8.0)).inner_margin(4.0);
+    // As wide as the room inside the frame at most: an image as wide as the chat plus the
+    // frame around it widened the chat, so the messages after it ran past the window's edge.
+    let room = (ui.available_width() - frame.total_margin().sum().x).max(1.0);
+    let scale = (room / natural.x).min(MAX_IMAGE_HEIGHT / natural.y).min(1.0);
     let size = natural * scale;
-    egui::Frame::new().stroke(Stroke::new(1.0, t.border)).corner_radius(t.round(8.0)).inner_margin(4.0).show(ui, |ui| {
+    frame.show(ui, |ui| {
         ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size)).corner_radius(t.round(6.0))).on_hover_text(&r.path);
         ui.label(egui::RichText::new(r.name()).small().color(t.text_dim));
     });
