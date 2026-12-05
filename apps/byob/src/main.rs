@@ -10,6 +10,7 @@
 //! byob --background            start with the window hidden (at login), if closing it would
 //!                             hide it too (Settings → System → Keep running in the background)
 //! byob --run-routine NAME      ask the byob that's running to run the routine NAME now, then exit
+//! byob --check-in NAME        ask the byob that's running to have the companion NAME check in now, then exit
 //!     --web-dir DIR           serve the browser UI from DIR (or $BYOB_WEB_DIR) instead of the built-in copy
 //!     --allow-user LOGIN      only admit this Tailscale login via `tailscale serve` (repeatable)
 //!     --inference-url URL     OpenAI-compatible base URL (default: settings.json)
@@ -107,6 +108,8 @@ struct Args {
     background: bool,
     /// `--run-routine NAME`: ask the running byob to run a routine now.
     run_routine: Option<String>,
+    /// `--check-in NAME`: ask the running byob to have a companion check in now.
+    check_in: Option<String>,
     /// Explicit `--web-dir` / `$BYOB_WEB_DIR`; otherwise the embedded UI.
     web_dir: Option<PathBuf>,
     allowed_users: Vec<String>,
@@ -138,7 +141,7 @@ struct Args {
     help: bool,
 }
 
-const USAGE: &str = "usage: byob [--serve [ADDR] | --headless [ADDR]] [--background] [--run-routine NAME] [--web-dir DIR] [--allow-user LOGIN]... [--inference-url URL] [--model NAME] [--workspace DIR] [--storage sqlite|folder] [--chats-folder DIR] [--export-chats-to sqlite|folder] [--plugin DIR]... [--auto-approve | --yolo] [--dev-tools] [--theme system|dark|light|THEME] [--backdrop FILE|off] [--arrangement docked|floating|focus] [--look KEY=VALUE]...";
+const USAGE: &str = "usage: byob [--serve [ADDR] | --headless [ADDR]] [--background] [--run-routine NAME] [--check-in NAME] [--web-dir DIR] [--allow-user LOGIN]... [--inference-url URL] [--model NAME] [--workspace DIR] [--storage sqlite|folder] [--chats-folder DIR] [--export-chats-to sqlite|folder] [--plugin DIR]... [--auto-approve | --yolo] [--dev-tools] [--theme system|dark|light|THEME] [--backdrop FILE|off] [--arrangement docked|floating|focus] [--look KEY=VALUE]...";
 
 fn storage_kind(flag: &str, v: Option<String>) -> Result<StorageKind, String> {
     match v.as_deref() {
@@ -171,6 +174,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         headless: false,
         background: false,
         run_routine: None,
+        check_in: None,
         allowed_users: Vec::new(),
         web_dir: std::env::var_os("BYOB_WEB_DIR").map(PathBuf::from),
         inference_url: None,
@@ -214,6 +218,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--background" => args.background = true,
             "--run-routine" => args.run_routine = Some(it.next().ok_or("--run-routine needs a routine's name")?),
+            "--check-in" => args.check_in = Some(it.next().ok_or("--check-in needs a companion's name")?),
             "--web-dir" => args.web_dir = Some(it.next().ok_or("--web-dir needs a path")?.into()),
             "--allow-user" => args.allowed_users.push(it.next().ok_or("--allow-user needs a Tailscale login")?),
             "--inference-url" => args.inference_url = Some(it.next().ok_or("--inference-url needs a URL")?),
@@ -655,13 +660,22 @@ enum Started {
 /// Scripted runs (`--screenshot`) stay out, so they can run beside the real one.
 fn claim_instance(paths: Option<&Paths>, args: &Args, bus: &background::Bus) -> Result<Started, String> {
     use background::instance::{Claim, Request, claim};
+    // `--run-routine` / `--check-in`: only to ask the running byob.
+    let asks = args.run_routine.is_some() || args.check_in.is_some();
     let Some(paths) = paths.filter(|_| args.script.screenshot.is_none()) else {
-        return if args.run_routine.is_some() { Err("--run-routine needs byob's data folder".to_owned()) } else { Ok(Started::Alone(None)) };
+        return match (&args.run_routine, &args.check_in) {
+            (Some(_), _) => Err("--run-routine needs byob's data folder".to_owned()),
+            (None, Some(_)) => Err("--check-in needs byob's data folder".to_owned()),
+            (None, None) => Ok(Started::Alone(None)),
+        };
     };
     match claim(&paths.data_dir) {
         // Nothing to ask: this byob would be the only one (the lock goes with `instance`).
         Ok(Claim::First(_)) if args.run_routine.is_some() => {
             Err("byob isn't running; start it, then run the routine (or use Run now on its Routines page)".to_owned())
+        }
+        Ok(Claim::First(_)) if args.check_in.is_some() => {
+            Err("byob isn't running; start it, then ask again (or use Check in now on its Companions page)".to_owned())
         }
         Ok(Claim::First(instance)) => {
             let (bus, headless) = (bus.clone(), args.headless);
@@ -679,6 +693,14 @@ fn claim_instance(paths: Option<&Paths>, args: &Args, bus: &background::Bus) -> 
                     }
                     None => Err(format!("there's no routine called {name:?}")),
                 },
+                Request::Wake(_) if headless => Err("that byob runs without a window (--headless); use Check in now on its Companions page".to_owned()),
+                Request::Wake(name) => match bus.find_companion(&name) {
+                    Some(id) => {
+                        bus.send(background::Event::CheckIn(id));
+                        Ok(())
+                    }
+                    None => Err(format!("there's no companion called {name:?}")),
+                },
             };
             if let Err(e) = instance.listen(answer) {
                 log::warn!("{e}; launching byob again won't find this one");
@@ -689,6 +711,12 @@ fn claim_instance(paths: Option<&Paths>, args: &Args, bus: &background::Bus) -> 
             let name = args.run_routine.clone().unwrap_or_default();
             running.send(&Request::Run(name.clone())).map_err(|e| format!("couldn't run {name:?}: {e}"))?;
             eprintln!("byob: started a run of {name:?}");
+            Ok(Started::HandedOver)
+        }
+        Ok(Claim::Taken(running)) if args.check_in.is_some() => {
+            let name = args.check_in.clone().unwrap_or_default();
+            running.send(&Request::Wake(name.clone())).map_err(|e| format!("couldn't wake {name:?}: {e}"))?;
+            eprintln!("byob: asked {name:?} to check in");
             Ok(Started::HandedOver)
         }
         Ok(Claim::Taken(running)) if args.headless => {
@@ -704,7 +732,7 @@ fn claim_instance(paths: Option<&Paths>, args: &Args, bus: &background::Bus) -> 
             eprintln!("byob: already running (pid {}); showed its window", running.pid);
             Ok(Started::HandedOver)
         }
-        Err(e) if args.run_routine.is_some() => Err(e),
+        Err(e) if asks => Err(e),
         Err(e) => {
             log::warn!("{e}; not checking for another byob on this data folder");
             Ok(Started::Alone(None))
@@ -1068,6 +1096,30 @@ mod tests {
             .unwrap();
         assert!(matches!(claim_instance(Some(&paths), &argv(&["--run-routine", "Loom deals"]), &bus), Ok(Started::HandedOver)));
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(Request::Run("Loom deals".into())));
+    }
+
+    /// `--check-in NAME` asks the running byob to wake that companion; with none running it
+    /// says so rather than starting one.
+    #[test]
+    fn check_in_asks_the_running_byob() {
+        use background::instance::{Claim, Request, claim};
+        let argv = |a: &[&str]| parse_args_from(a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().into_iter()).unwrap();
+        let (bus, _events) = background::Bus::new();
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::at(home.path());
+        let alone = claim_instance(Some(&paths), &argv(&["--check-in", "Wren"]), &bus);
+        assert!(alone.as_ref().is_err_and(|e| e.contains("isn't running")), "{:?}", alone.as_ref().err());
+        assert!(parse_args_from(["--check-in".to_owned()].into_iter()).is_err(), "it needs a name");
+        let Claim::First(first) = claim(&paths.data_dir).unwrap() else { panic!("the folder is free again") };
+        let (tx, rx) = std::sync::mpsc::channel();
+        first
+            .listen(move |r| {
+                tx.send(r).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(claim_instance(Some(&paths), &argv(&["--check-in", "Wren"]), &bus), Ok(Started::HandedOver)));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(Request::Wake("Wren".into())));
     }
 
     #[test]

@@ -1,12 +1,38 @@
 //! Desktop notifications: `notify(title, body, action)`. Clicking one brings the window back
-//! and hands its action id to the app ([`super::Event::Clicked`]), e.g. to open a chat.
+//! and hands its action id to the app ([`super::Event::Clicked`]), e.g. to open a chat. A
+//! note may carry buttons ([`Note::buttons`]): a companion's approval has Allow and Deny,
+//! whose ids ([`approve_action`]) answer the step without opening anything ([`parse_action`]).
 //!
 //! - Linux and the BSDs: `org.freedesktop.Notifications` over D-Bus (zbus 5, which byob has
 //!   already; notify-rust is on zbus 6), with a `default` action whose `ActionInvoked`
-//!   signal is the click.
-//! - macOS and Windows: notify-rust, best effort (shown, but a click doesn't come back).
+//!   signal is the click, and the buttons as more actions.
+//! - macOS and Windows: notify-rust, best effort (shown, without buttons; a click doesn't come
+//!   back, so an approval is answered in byob).
+
+use byob_protocol::{ApprovalAnswer, ClientMsg};
 
 use super::Bus;
+
+/// The prefix of a button that answers an approval: `approve:<step>:allow|deny`.
+const APPROVE: &str = "approve:";
+
+/// The id of the button that answers approval `step` (`allow`, or deny).
+pub fn approve_action(step: u64, allow: bool) -> String {
+    format!("{APPROVE}{step}:{}", if allow { "allow" } else { "deny" })
+}
+
+/// What a notification button's id asks of the engine (an approval's Allow or Deny); `None`
+/// for any other action (a chat to open).
+pub fn parse_action(id: &str) -> Option<ClientMsg> {
+    let (step, answer) = id.strip_prefix(APPROVE)?.split_once(':')?;
+    let step = step.parse::<u64>().ok()?;
+    let answer = match answer {
+        "allow" => ApprovalAnswer::Allow,
+        "deny" => ApprovalAnswer::Deny,
+        _ => return None,
+    };
+    Some(ClientMsg::Approve { step, answer })
+}
 
 /// Sends notifications; set up on first use, so a byob that never notifies never connects.
 pub struct Notifier {
@@ -22,6 +48,9 @@ pub struct Note {
     pub body: String,
     /// What a click means to the app (`None`: just show the window).
     pub action: Option<String>,
+    /// Buttons (id, label), where the desktop shows them (Linux): their id comes back as the
+    /// action instead.
+    pub buttons: Vec<(String, String)>,
 }
 
 impl Notifier {
@@ -35,7 +64,12 @@ impl Notifier {
 
     /// Show a notification (in the background: this never blocks or fails; problems are logged).
     pub fn notify(&mut self, title: &str, body: &str, action: Option<&str>) {
-        let note = Note { title: title.to_owned(), body: body.to_owned(), action: action.map(str::to_owned) };
+        let note = Note { title: title.to_owned(), body: body.to_owned(), action: action.map(str::to_owned), buttons: Vec::new() };
+        self.send(note);
+    }
+
+    /// Show a notification with buttons.
+    pub fn notify_note(&mut self, note: Note) {
         self.send(note);
     }
 
@@ -135,8 +169,8 @@ mod dbus {
     /// Clicks remembered for notifications still up, at most (the oldest are forgotten).
     const MAX_PENDING: usize = 64;
 
-    /// Notification id → its action (`""`: none, just show the window).
-    type Pending = Arc<Mutex<HashMap<u32, String>>>;
+    /// Notification id → its action (`""`: none, just show the window) and its buttons' ids.
+    type Pending = Arc<Mutex<HashMap<u32, (String, Vec<String>)>>>;
 
     /// A thread that sends notes; it listens for their clicks on another.
     pub fn start(bus: Bus) -> Sender<Note> {
@@ -162,7 +196,11 @@ mod dbus {
         for note in rx {
             let mut hints: HashMap<&str, Value> = HashMap::new();
             hints.insert("desktop-entry", Value::from("byob"));
-            let actions: Vec<&str> = vec!["default", "Open byob"];
+            let mut actions: Vec<&str> = vec!["default", "Open byob"];
+            for (id, label) in &note.buttons {
+                actions.push(id);
+                actions.push(label);
+            }
             let reply =
                 conn.call_method(Some(DEST), PATH, Some(DEST), "Notify", &("byob", 0u32, "", note.title.as_str(), note.body.as_str(), actions, hints, -1i32));
             match reply.and_then(|m| m.body().deserialize::<u32>()) {
@@ -173,7 +211,8 @@ mod dbus {
                     {
                         map.remove(&oldest);
                     }
-                    map.insert(id, note.action.unwrap_or_default());
+                    let buttons = note.buttons.iter().map(|(id, _)| id.clone()).collect();
+                    map.insert(id, (note.action.clone().unwrap_or_default(), buttons));
                 }
                 Err(e) => log::warn!("couldn't show a notification: {e}"),
             }
@@ -207,21 +246,40 @@ mod dbus {
             let (bus, pending) = (bus.clone(), pending.clone());
             let spawned = std::thread::Builder::new().name("byob-notify-clicks".into()).spawn(move || {
                 for msg in iter.flatten() {
-                    let id = if clicked {
-                        msg.body().deserialize::<(u32, String)>().ok().map(|(id, _key)| id)
+                    let said = if clicked {
+                        msg.body().deserialize::<(u32, String)>().ok()
                     } else {
-                        msg.body().deserialize::<(u32, u32)>().ok().map(|(id, _reason)| id)
+                        msg.body().deserialize::<(u32, u32)>().ok().map(|(id, _reason)| (id, String::new()))
                     };
-                    let Some(id) = id else { continue };
-                    let action = pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
-                    if clicked && let Some(action) = action {
-                        bus.send(Event::Clicked(action));
+                    let Some((id, key)) = said else { continue };
+                    let pending = pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                    if clicked && let Some((action, buttons)) = pending {
+                        // One of its buttons (only those it was shown with), else the click.
+                        let chosen = if buttons.contains(&key) { key } else { action };
+                        bus.send(Event::Clicked(chosen));
                     }
                 }
             });
             if let Err(e) = spawned {
                 log::warn!("notification clicks won't open byob: {e}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A companion's approval notification: its Allow and Deny ids answer that step; nothing
+    /// else (a chat id, a made-up answer) does.
+    #[test]
+    fn action_ids_parse_to_approve() {
+        assert_eq!(parse_action(&approve_action(42, true)), Some(ClientMsg::Approve { step: 42, answer: ApprovalAnswer::Allow }));
+        assert_eq!(parse_action(&approve_action(7, false)), Some(ClientMsg::Approve { step: 7, answer: ApprovalAnswer::Deny }));
+        assert_eq!(approve_action(42, true), "approve:42:allow");
+        for other in ["", "c-123", "approve:", "approve:x:allow", "approve:5:always", "approve:5", "approve:-1:deny"] {
+            assert_eq!(parse_action(other), None, "{other:?}");
         }
     }
 }

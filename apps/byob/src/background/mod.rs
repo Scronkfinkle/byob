@@ -8,6 +8,12 @@
 //!
 //! Where a window can't be hidden (Wayland: winit can't unmap one), it is closed instead and
 //! byob waits without one ([`Background::wait_to_reopen`]); showing it opens a new window.
+//!
+//! Companions reach you here too: their events ([`ServerMsg::CompanionEvent`]) are
+//! notifications (an approval with Allow and Deny where the desktop has buttons), held during
+//! a companion's quiet hours and shown as one summary when they end; the tray lists them
+//! (Talk, Check in now, Pause or Wake) and what waits for you; `byob --check-in NAME` asks
+//! the running byob to wake one.
 
 pub mod autostart;
 pub mod instance;
@@ -18,13 +24,16 @@ pub mod tray;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xembed;
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use byob_protocol::companions::{Companion, CompanionEventKind, CompanionStatus, CompanionView};
 use byob_protocol::routines::{RoutineView, RunStatus};
 use byob_protocol::{ClientMsg, Connection, RoutineEventKind, ServerMsg};
 use byob_store::KeepRunning;
 use byob_ui_egui::ByobApp;
+use chrono::{DateTime, Utc};
 
 /// Something for the window to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +46,17 @@ pub enum Event {
     TogglePause,
     /// Run a routine now, by id (the tray's Run ▸, `byob --run-routine`).
     Run(String),
-    /// A notification was clicked: its action id (`""`: none).
+    /// Have a companion check in now, by id (the tray, `byob --check-in`).
+    CheckIn(String),
+    /// Open a companion's home chat, by id (the tray's Talk).
+    Talk(String),
+    /// Pause or wake a companion, by id (the tray).
+    ToggleAwake(String),
+    /// Open the first chat that waits for you (the tray's "N waiting for you").
+    OpenWaiting,
+    /// A minute went by (while notes are held for quiet hours).
+    Tick,
+    /// A notification was clicked: its action id (`""`: none), or one of its buttons'.
     Clicked(String),
     /// Whether a tray host shows our icon (it can come and go).
     TrayHost(bool),
@@ -53,12 +72,25 @@ pub struct Bus {
     ctx: Arc<Mutex<Option<egui::Context>>>,
     /// The routines (id, name), for `run <name>` from another launch.
     routines: Arc<Mutex<Vec<(String, String)>>>,
+    /// The companions (id, name), for `wake <name>` from another launch.
+    companions: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Bus {
     pub fn new() -> (Self, Receiver<Event>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        (Self { tx, ctx: Arc::default(), routines: Arc::default() }, rx)
+        (Self { tx, ctx: Arc::default(), routines: Arc::default(), companions: Arc::default() }, rx)
+    }
+
+    /// The companion `name` (or id) stands for, ignoring case.
+    pub fn find_companion(&self, name: &str) -> Option<String> {
+        let name = name.trim();
+        let list = self.companions.lock().unwrap_or_else(PoisonError::into_inner);
+        list.iter().find(|(id, n)| id == name || n.to_lowercase() == name.to_lowercase()).map(|(id, _)| id.clone())
+    }
+
+    fn set_companions(&self, items: &[CompanionView]) {
+        *self.companions.lock().unwrap_or_else(PoisonError::into_inner) = items.iter().map(|v| (v.companion.id.clone(), v.companion.name.clone())).collect();
     }
 
     /// Wake this window for every event from now on (events before it wait for its first frame).
@@ -118,14 +150,60 @@ pub fn note_for(kind: RoutineEventKind, name: &str, title: &str, body: &str) -> 
     }
 }
 
+/// A line cut to `max` characters, its whitespace as single spaces.
+fn short(s: &str, max: usize) -> String {
+    let line = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max { line } else { format!("{}…", line.chars().take(max.saturating_sub(1)).collect::<String>()) }
+}
+
+/// A companion's event as a notification, or `None` for one that isn't news on the desktop
+/// (a hand-off, a note it learned). Waiting: "Wren is waiting for you", the step, Allow and
+/// Deny (`step`); a digest or message: "Wren: <title>" and its words; a failure as it is.
+/// A click opens the chat it's about.
+pub fn companion_note(kind: CompanionEventKind, name: &str, title: &str, body: &str, chat: Option<&str>, step: Option<u64>) -> Option<notify::Note> {
+    let (title, body, buttons) = match kind {
+        CompanionEventKind::Waiting => {
+            let title = if title.is_empty() { format!("{name} is waiting for you") } else { short(title, 120) };
+            let buttons = step
+                .map(|s| vec![(notify::approve_action(s, true), "Allow".to_owned()), (notify::approve_action(s, false), "Deny".to_owned())])
+                .unwrap_or_default();
+            (title, short(body, 200), buttons)
+        }
+        CompanionEventKind::Reported | CompanionEventKind::Message => {
+            let title = if title.starts_with(name) { short(title, 120) } else { short(&format!("{name}: {title}"), 120) };
+            (title, short(&byob_ui_egui::markdown::plain_text(body), 300), Vec::new())
+        }
+        CompanionEventKind::Failed => (short(title, 120), short(body, 200), Vec::new()),
+        _ => return None,
+    };
+    Some(notify::Note { title, body, action: chat.map(str::to_owned), buttons })
+}
+
+/// Whether it's companion `c`'s quiet hours at `now` (in its zone, else this computer's).
+pub fn quiet_now(c: &Companion, now: DateTime<Utc>) -> bool {
+    use chrono::Timelike;
+    let Some(q) = &c.quiet else { return false };
+    let local = byob_when::time::UserZone::detect(q.zone.as_deref()).local(now);
+    q.covers(local.hour() * 60 + local.minute())
+}
+
 /// Shows notifications (the desktop's; tests record them).
 pub trait Notify {
     fn notify(&mut self, title: &str, body: &str, action: Option<&str>);
+
+    /// A notification with buttons (where the desktop has them).
+    fn notify_note(&mut self, note: notify::Note) {
+        self.notify(&note.title, &note.body, note.action.as_deref());
+    }
 }
 
 impl Notify for notify::Notifier {
     fn notify(&mut self, title: &str, body: &str, action: Option<&str>) {
         notify::Notifier::notify(self, title, body, action);
+    }
+
+    fn notify_note(&mut self, note: notify::Note) {
+        notify::Notifier::notify_note(self, note);
     }
 }
 
@@ -137,6 +215,7 @@ struct EngineLink {
     routines: Vec<RoutineView>,
     /// The engine's Pause routines.
     paused: bool,
+    companions: Vec<CompanionView>,
 }
 
 /// The window's colors as the tray menu's.
@@ -152,9 +231,10 @@ fn look_of(ctx: &egui::Context) -> tray::Look {
     }
 }
 
-/// What a close of the window does now: hide it (byob goes on) or quit.
-pub fn hides_on_close(keep: KeepRunning, routines_on: bool) -> bool {
-    keep.hides_on_close(routines_on)
+/// What a close of the window does now: hide it (byob goes on) or quit. `on`: a routine is
+/// on, or a companion is awake (When routines are on keeps byob for them too).
+pub fn hides_on_close(keep: KeepRunning, on: bool) -> bool {
+    keep.hides_on_close(on)
 }
 
 /// Which "byob is still running" notifications were shown already (kept with the window's state).
@@ -204,6 +284,12 @@ pub struct Background {
     told: Told,
     /// The window's colors, for the menu the X11 tray draws.
     look: tray::Look,
+    /// Companions' notes held during their quiet hours, by companion.
+    held: BTreeMap<String, Vec<notify::Note>>,
+    /// A minute's tick runs (started when the first note is held).
+    ticking: bool,
+    /// The time (tests set it).
+    clock: Box<dyn Fn() -> DateTime<Utc>>,
 }
 
 /// What the window has to do about an event.
@@ -233,26 +319,42 @@ impl Background {
             open_chat: None,
             told: Told::default(),
             look: tray::Look::default(),
+            held: BTreeMap::new(),
+            ticking: false,
+            clock: Box::new(Utc::now),
         }
     }
 
     /// Give the background a connection of its own to the engine (`engine.connect` with
-    /// [`Bus::engine_waker`]): it says hello, wanting only routines, and views no chat.
+    /// [`Bus::engine_waker`]): it says hello, wanting only routines and companions, and views
+    /// no chat.
     pub fn connect(&mut self, mut conn: Box<dyn Connection>) {
         if !self.enabled {
             return;
         }
         let ClientMsg::Hello { protocol, minor, .. } = ClientMsg::hello("background") else { return };
-        conn.send(ClientMsg::Hello { protocol, minor, client: "background".into(), caps: vec![byob_protocol::routines::CAP_ROUTINES.to_owned()] });
+        let caps = vec![byob_protocol::routines::CAP_ROUTINES.to_owned(), byob_protocol::companions::CAP_COMPANIONS.to_owned()];
+        conn.send(ClientMsg::Hello { protocol, minor, client: "background".into(), caps });
         conn.send(ClientMsg::NewChat { workspace: None });
         self.engine.conn = Some(conn);
         self.drain();
+    }
+
+    /// The companion `id`, as the engine last said.
+    fn companion(&self, id: &str) -> Option<&CompanionView> {
+        self.engine.companions.iter().find(|v| v.companion.id == id)
+    }
+
+    /// Whether any companion is awake (it may wake on its own while byob runs).
+    fn companions_awake(&self) -> bool {
+        self.engine.companions.iter().any(|v| v.companion.awake)
     }
 
     /// Take what the engine sent the background's connection.
     fn drain(&mut self) {
         let mut notes = Vec::new();
         let Some(conn) = &mut self.engine.conn else { return };
+        let mut events = Vec::new();
         while let Some(msg) = conn.try_recv() {
             match msg {
                 ServerMsg::State(s) => self.engine.paused = s.routines_paused.unwrap_or(false),
@@ -260,15 +362,84 @@ impl Background {
                     self.bus.set_routines(&items);
                     self.engine.routines = items;
                 }
-                ServerMsg::RoutineEvent { name, chat, kind, title, body, .. } => {
-                    let (title, body) = note_for(kind, &name, &title, &body);
-                    notes.push((title, body, chat));
+                ServerMsg::Companions { items, .. } => {
+                    self.bus.set_companions(&items);
+                    self.engine.companions = items;
+                }
+                ServerMsg::RoutineEvent { routine, name, chat, kind, title, body } => events.push((routine, name, chat, kind, title, body)),
+                ServerMsg::CompanionEvent { companion, name, chat, kind, title, body, step } => {
+                    let Some(note) = companion_note(kind, &name, &title, &body, chat.as_deref(), step) else { continue };
+                    notes.push((Some((companion, kind)), note));
                 }
                 _ => {}
             }
         }
-        for (title, body, chat) in notes {
-            self.notify(&title, &body, chat.as_deref());
+        for (routine, name, chat, kind, title, body) in events {
+            // A companion's watch: its companion tells (CompanionEvent), not the routine.
+            let owner = self.engine.routines.iter().find(|v| v.routine.id == routine).and_then(|v| v.routine.companion.clone());
+            if owner.is_some_and(|c| self.companion(&c).is_some()) {
+                continue;
+            }
+            let (title, body) = note_for(kind, &name, &title, &body);
+            notes.push((None, notify::Note { title, body, action: chat, buttons: Vec::new() }));
+        }
+        for (from, note) in notes {
+            match from {
+                Some((companion, kind)) => self.companion_notify(&companion, kind, note),
+                None => self.notify_note(note),
+            }
+        }
+        self.flush_quiet();
+    }
+
+    /// A companion's note: shown, or held during its quiet hours (a digest, a message, an
+    /// approval: the tray's dot says something waits).
+    fn companion_notify(&mut self, id: &str, kind: CompanionEventKind, note: notify::Note) {
+        let now = (self.clock)();
+        let quiet = self.companion(id).is_some_and(|v| quiet_now(&v.companion, now));
+        let holds = matches!(kind, CompanionEventKind::Reported | CompanionEventKind::Message | CompanionEventKind::Waiting);
+        if !(quiet && holds) {
+            return self.notify_note(note);
+        }
+        self.held.entry(id.to_owned()).or_default().push(note);
+        if !std::mem::replace(&mut self.ticking, true) {
+            let bus = self.bus.clone();
+            let started = std::thread::Builder::new().name("byob-quiet".into()).spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    bus.send(Event::Tick);
+                }
+            });
+            if let Err(e) = started {
+                log::warn!("held notifications show when something else happens: {e}");
+            }
+        }
+    }
+
+    /// Companions whose quiet hours are over: what was held, as one summary each
+    /// ("Wren: 2 updates"); its click opens the latest chat.
+    fn flush_quiet(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let now = (self.clock)();
+        let over: Vec<String> = self.held.keys().filter(|id| !self.companion(id).is_some_and(|v| quiet_now(&v.companion, now))).cloned().collect();
+        for id in over {
+            let Some(notes) = self.held.remove(&id).filter(|n| !n.is_empty()) else { continue };
+            let name = self.companion(&id).map_or_else(|| id.clone(), |v| v.companion.name.clone());
+            let n = notes.len();
+            let title = format!("{name}: {n} {}", if n == 1 { "update" } else { "updates" });
+            let body = short(&notes.iter().map(|x| x.title.trim_start_matches(&format!("{name}: ")).to_owned()).collect::<Vec<_>>().join(" · "), 300);
+            let action = notes.iter().rev().find_map(|x| x.action.clone()).or_else(|| self.companion(&id).and_then(|v| v.companion.home.clone()));
+            self.notify_note(notify::Note { title, body, action, buttons: Vec::new() });
+        }
+    }
+
+    /// Show a notification; clicking it shows the window, and the app gets its action back
+    /// ([`Event::Clicked`]); a button's id comes back instead.
+    fn notify_note(&mut self, note: notify::Note) {
+        if self.enabled {
+            self.notifier.notify_note(note);
         }
     }
 
@@ -294,18 +465,23 @@ impl Background {
         self.told
     }
 
-    /// Show a notification; clicking it shows the window, and the app gets `action` back
-    /// ([`Event::Clicked`]).
-    pub fn notify(&mut self, title: &str, body: &str, action: Option<&str>) {
-        if self.enabled {
-            self.notifier.notify(title, body, action);
-        }
-    }
-
     fn menu(&self) -> tray::Menu {
         let routines = self.engine.routines.iter().map(|v| tray::Routine { id: v.routine.id.clone(), label: v.routine.name.clone() }).collect();
-        let attention = self.engine.routines.iter().any(|v| v.last_run.as_ref().is_some_and(|r| r.status == RunStatus::Waiting));
-        tray::Menu { routines, paused: self.engine.paused, attention, look: self.look }
+        let companions: Vec<tray::TrayCompanion> = self
+            .engine
+            .companions
+            .iter()
+            .map(|v| tray::TrayCompanion {
+                id: v.companion.id.clone(),
+                name: v.companion.name.clone(),
+                status: if v.companion.awake { v.state.status } else { CompanionStatus::Asleep },
+                waiting: v.state.waiting,
+            })
+            .collect();
+        let attention = self.engine.routines.iter().any(|v| v.last_run.as_ref().is_some_and(|r| r.status == RunStatus::Waiting))
+            || companions.iter().any(|c| c.waiting > 0)
+            || !self.held.is_empty();
+        tray::Menu { routines, paused: self.engine.paused, attention, companions, look: self.look }
     }
 
     /// Every frame, and while the window is hidden whenever something wakes it.
@@ -316,7 +492,7 @@ impl Background {
         // The engine's setting (until its state arrives, closing quits).
         self.look = look_of(ctx);
         let keep = ui.keep_running();
-        let hides = keep.is_some_and(|k| hides_on_close(k, routines_on(ui)));
+        let hides = keep.is_some_and(|k| hides_on_close(k, routines_on(ui) || self.companions_awake()));
         self.keep_tray(hides);
         if keep.is_some() && std::mem::take(&mut self.start_hidden) && hides {
             self.hide(ctx);
@@ -398,11 +574,40 @@ impl Background {
         match event {
             Event::Show => Some(Action::Show),
             Event::Clicked(action) => {
+                // An approval's Allow or Deny: answered, nothing to open.
+                if let Some(msg) = notify::parse_action(&action) {
+                    self.tell_engine(msg);
+                    return None;
+                }
                 // A run's notification: open its chat.
                 if !action.is_empty() {
                     self.open_chat = Some(action);
                 }
                 Some(Action::Show)
+            }
+            Event::CheckIn(id) => {
+                self.tell_engine(ClientMsg::WakeCompanion { id, text: String::new() });
+                None
+            }
+            Event::Talk(id) => {
+                self.open_chat = self.companion(&id).and_then(|v| v.companion.home.clone());
+                Some(Action::Show)
+            }
+            Event::ToggleAwake(id) => {
+                let awake = !self.companion(&id).is_some_and(|v| v.companion.awake);
+                if let Some(v) = self.engine.companions.iter_mut().find(|v| v.companion.id == id) {
+                    v.companion.awake = awake;
+                }
+                self.tell_engine(ClientMsg::SetCompanionAwake { id, awake });
+                None
+            }
+            Event::OpenWaiting => {
+                self.open_chat = self.engine.companions.iter().filter(|v| v.state.waiting > 0).find_map(|v| v.state.chat.clone());
+                Some(Action::Show)
+            }
+            Event::Tick => {
+                self.flush_quiet();
+                None
             }
             Event::Quit => Some(Action::Quit),
             Event::TogglePause => {
@@ -636,6 +841,200 @@ mod tests {
         }
     }
 
+    /// Notifications with their buttons.
+    #[derive(Clone, Default)]
+    struct Noted(Arc<Mutex<Vec<notify::Note>>>);
+
+    impl Notify for Noted {
+        fn notify(&mut self, title: &str, body: &str, action: Option<&str>) {
+            self.notify_note(notify::Note { title: title.into(), body: body.into(), action: action.map(str::to_owned), buttons: Vec::new() });
+        }
+        fn notify_note(&mut self, note: notify::Note) {
+            self.0.lock().unwrap().push(note);
+        }
+    }
+
+    fn wren(waiting: u32, quiet: Option<byob_protocol::companions::Quiet>) -> CompanionView {
+        CompanionView {
+            companion: Companion { id: "wren".into(), name: "Wren".into(), home: Some("home-1".into()), quiet, ..Companion::default() },
+            state: byob_protocol::CompanionState {
+                status: if waiting > 0 { CompanionStatus::Waiting } else { CompanionStatus::Idle },
+                waiting,
+                chat: (waiting > 0).then(|| "work-1".to_owned()),
+                ..Default::default()
+            },
+            routines: Vec::new(),
+        }
+    }
+
+    fn waiting_event(step: u64) -> ServerMsg {
+        ServerMsg::CompanionEvent {
+            companion: "wren".into(),
+            name: "Wren".into(),
+            chat: Some("work-1".into()),
+            kind: CompanionEventKind::Waiting,
+            title: "Wren is waiting for you".into(),
+            body: "Send an email to the club".into(),
+            step: Some(step),
+        }
+    }
+
+    fn digest(title: &str) -> ServerMsg {
+        ServerMsg::CompanionEvent {
+            companion: "wren".into(),
+            name: "Wren".into(),
+            chat: Some("work-2".into()),
+            kind: CompanionEventKind::Reported,
+            title: title.into(),
+            body: "**RSVP** sent.".into(),
+            step: None,
+        }
+    }
+
+    /// A background with a fake engine and recorded notifications, at `now`.
+    fn linked(now: &'static str) -> (Background, Bus, Fake, Noted) {
+        let (bus, rx) = Bus::new();
+        let mut bg = Background::new(bus.clone(), rx, true, false);
+        bg.tray_failed = true;
+        let shown = Noted::default();
+        bg.notifier = Box::new(shown.clone());
+        let at = chrono::NaiveDateTime::parse_from_str(now, "%Y-%m-%d %H:%M").unwrap().and_utc();
+        bg.clock = Box::new(move || at);
+        let engine = Fake::default();
+        bg.connect(Box::new(engine.clone()));
+        (bg, bus, engine, shown)
+    }
+
+    /// A companion's approval is a notification with Allow and Deny: Allow answers the step
+    /// on the background link (the window isn't shown); its click opens the chat. A digest
+    /// reads "Wren: <title>". The tray lists Wren and what waits; Talk opens its home chat,
+    /// Check in now and Pause go to the engine; another launch's `wake wren` finds it.
+    #[test]
+    fn companion_events_are_notifications_with_buttons_and_the_tray_lists_them() {
+        let ctx = egui::Context::default();
+        let (mut bg, bus, engine, shown) = linked("2026-11-24 12:00");
+        let hello = engine.sent.lock().unwrap().clone();
+        assert!(matches!(&hello[0], ClientMsg::Hello { caps, .. } if caps == &["routines".to_owned(), "companions".to_owned()]), "{hello:?}");
+        engine.inbox.lock().unwrap().extend([
+            ServerMsg::Companions { items: vec![wren(1, None)], rooms: Vec::new() },
+            waiting_event(42),
+            digest("Club work day Sat 9:00"),
+        ]);
+        bus.send(Event::Engine);
+        let window = Fake::default();
+        let mut ui = app_on(KeepRunning::Always, false, window.clone());
+        pass(&ctx, &mut bg, &mut ui, false);
+        let notes = shown.0.lock().unwrap().clone();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(
+            (notes[0].title.as_str(), notes[0].body.as_str(), notes[0].action.as_deref()),
+            ("Wren is waiting for you", "Send an email to the club", Some("work-1"))
+        );
+        assert_eq!(notes[0].buttons, vec![("approve:42:allow".to_owned(), "Allow".to_owned()), ("approve:42:deny".to_owned(), "Deny".to_owned())]);
+        assert_eq!((notes[1].title.as_str(), notes[1].body.as_str()), ("Wren: Club work day Sat 9:00", "RSVP sent."));
+        assert!(notes[1].buttons.is_empty());
+
+        // Allow, from the notification: answered on the background link; no window.
+        engine.sent.lock().unwrap().clear();
+        bus.send(Event::Clicked(notes[0].buttons[0].0.clone()));
+        let cmds = pass(&ctx, &mut bg, &mut ui, false);
+        assert!(!cmds.contains(&egui::ViewportCommand::Visible(true)), "{cmds:?}");
+        assert_eq!(*engine.sent.lock().unwrap(), vec![ClientMsg::Approve { step: 42, answer: byob_protocol::ApprovalAnswer::Allow }]);
+
+        // The tray: Wren, one waiting, the dot.
+        let menu = bg.menu();
+        assert_eq!(menu.companions, vec![tray::TrayCompanion { id: "wren".into(), name: "Wren".into(), status: CompanionStatus::Waiting, waiting: 1 }]);
+        assert_eq!(menu.waiting_label().as_deref(), Some("1 waiting for you"));
+        assert!(menu.attention);
+        // "1 waiting for you" opens the chat that waits; Talk its home chat.
+        window.sent.lock().unwrap().clear();
+        bus.send(Event::OpenWaiting);
+        pass(&ctx, &mut bg, &mut ui, false);
+        bus.send(Event::Talk("wren".into()));
+        pass(&ctx, &mut bg, &mut ui, false);
+        let opened: Vec<ClientMsg> = window.sent.lock().unwrap().iter().filter(|m| matches!(m, ClientMsg::OpenChat { .. })).cloned().collect();
+        assert_eq!(opened, vec![ClientMsg::OpenChat { id: "work-1".into() }, ClientMsg::OpenChat { id: "home-1".into() }]);
+        // Check in now and Pause.
+        engine.sent.lock().unwrap().clear();
+        bus.send(Event::CheckIn("wren".into()));
+        bus.send(Event::ToggleAwake("wren".into()));
+        pass(&ctx, &mut bg, &mut ui, false);
+        assert_eq!(
+            *engine.sent.lock().unwrap(),
+            vec![ClientMsg::WakeCompanion { id: "wren".into(), text: String::new() }, ClientMsg::SetCompanionAwake { id: "wren".into(), awake: false }]
+        );
+        assert_eq!(bg.menu().companions[0].status, CompanionStatus::Asleep, "paused: the menu offers Wake");
+        assert_eq!(bus.find_companion("WREN"), Some("wren".into()));
+        assert_eq!(bus.find_companion("robin"), None);
+    }
+
+    /// In its quiet hours a companion's digests and approvals are held (the tray's dot says
+    /// something waits) and show as one summary when the hours end; outside them they show at
+    /// once. A watch's routine event isn't shown twice (its companion's event is).
+    #[test]
+    fn quiet_hours_hold_notes_and_show_one_summary_after() {
+        let quiet = byob_protocol::companions::Quiet { from: "22:00".into(), to: "07:00".into(), zone: Some("UTC".into()) };
+        let (mut bg, _bus, engine, shown) = linked("2026-11-24 23:30");
+        let watch = RoutineView {
+            routine: byob_protocol::routines::Routine {
+                id: "mail".into(),
+                name: "Club mail".into(),
+                companion: Some("wren".into()),
+                instructions: "x".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        engine.inbox.lock().unwrap().extend([
+            ServerMsg::Companions { items: vec![wren(0, Some(quiet))], rooms: Vec::new() },
+            ServerMsg::Routines { items: vec![watch] },
+            digest("Frost tonight"),
+            waiting_event(7),
+            ServerMsg::RoutineEvent {
+                routine: "mail".into(),
+                name: "Club mail".into(),
+                chat: Some("work-2".into()),
+                kind: RoutineEventKind::Reported,
+                title: "Frost tonight".into(),
+                body: String::new(),
+            },
+        ]);
+        bg.drain();
+        assert!(shown.0.lock().unwrap().is_empty(), "held at night: {:?}", shown.0.lock().unwrap());
+        assert!(bg.menu().attention, "the tray's dot says something waits");
+        bg.apply(Event::Tick);
+        assert!(shown.0.lock().unwrap().is_empty(), "still night");
+        let morning = chrono::NaiveDateTime::parse_from_str("2026-11-25 07:01", "%Y-%m-%d %H:%M").unwrap().and_utc();
+        bg.clock = Box::new(move || morning);
+        bg.apply(Event::Tick);
+        let notes = shown.0.lock().unwrap().clone();
+        assert_eq!(notes.len(), 1, "one summary: {notes:?}");
+        assert_eq!((notes[0].title.as_str(), notes[0].body.as_str()), ("Wren: 2 updates", "Frost tonight · Wren is waiting for you"));
+        assert_eq!(notes[0].action.as_deref(), Some("work-1"), "opens the latest chat");
+        assert!(!bg.menu().attention);
+        // By day it shows at once.
+        engine.inbox.lock().unwrap().push(digest("Sunny"));
+        bg.drain();
+        assert_eq!(shown.0.lock().unwrap().last().unwrap().title, "Wren: Sunny");
+    }
+
+    /// "When routines are on" keeps byob in the background while a companion is awake too.
+    #[test]
+    fn closing_hides_while_a_companion_is_awake() {
+        let ctx = egui::Context::default();
+        for (awake, hides) in [(true, true), (false, false)] {
+            let (mut bg, _bus, engine, _shown) = linked("2026-11-24 12:00");
+            bg.told = Told { tray: true, no_tray: true };
+            let mut c = wren(0, None);
+            c.companion.awake = awake;
+            engine.inbox.lock().unwrap().push(ServerMsg::Companions { items: vec![c], rooms: Vec::new() });
+            bg.drain();
+            let mut ui = app_on(KeepRunning::WhenRoutines, false, Fake::default());
+            let cmds = pass(&ctx, &mut bg, &mut ui, true);
+            assert_eq!(cmds.contains(&egui::ViewportCommand::Visible(false)), hides, "awake: {awake}: {cmds:?}");
+        }
+    }
+
     fn loom(waiting: bool) -> RoutineView {
         let run = byob_protocol::routines::RunRecord { status: if waiting { RunStatus::Waiting } else { RunStatus::Quiet }, ..Default::default() };
         RoutineView {
@@ -694,7 +1093,10 @@ mod tests {
         let engine = Fake::default();
         bg.connect(Box::new(engine.clone()));
         let hello = engine.sent.lock().unwrap().clone();
-        assert!(matches!(&hello[..], [ClientMsg::Hello { caps, .. }, ClientMsg::NewChat { workspace: None }] if caps == &["routines".to_owned()]), "{hello:?}");
+        assert!(
+            matches!(&hello[..], [ClientMsg::Hello { caps, .. }, ClientMsg::NewChat { workspace: None }] if caps == &["routines".to_owned(), "companions".to_owned()]),
+            "{hello:?}"
+        );
         engine.inbox.lock().unwrap().extend([
             ServerMsg::Routines { items: vec![loom(true)] },
             ServerMsg::RoutineEvent {

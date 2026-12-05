@@ -171,6 +171,17 @@ struct Worker {
 fn menu_rows(menu: &Menu) -> (Vec<Row>, Vec<Option<Event>>) {
     let item = |label: &str, checked| Row::Item { label: label.to_owned(), checked };
     let mut rows = vec![(item("Open byob", None), Some(Event::Show))];
+    if let Some(label) = menu.waiting_label() {
+        rows.push((item(&label, None), Some(Event::OpenWaiting)));
+    }
+    if !menu.companions.is_empty() {
+        rows.push((Row::Heading("Companions".into()), None));
+        for c in &menu.companions {
+            rows.push((item(&format!("Talk to {}", c.label()), None), Some(Event::Talk(c.id.clone()))));
+            rows.push((item(&format!("Check in now: {}", c.name), None), Some(Event::CheckIn(c.id.clone()))));
+            rows.push((item(&format!("{}: {}", c.toggle_label(), c.name), None), Some(Event::ToggleAwake(c.id.clone()))));
+        }
+    }
     if !menu.routines.is_empty() {
         rows.push((Row::Heading("Run now".into()), None));
         rows.extend(menu.routines.iter().map(|r| (item(&r.label, None), Some(Event::Run(r.id.clone())))));
@@ -507,5 +518,15 @@ mod tests {
         // No routines: no Run now.
         let (rows, _) = menu_rows(&Menu::default());
         assert!(!rows.iter().any(|r| matches!(r, Row::Heading(_))));
+        // Companions: what waits, then each one's Talk, Check in now, Pause.
+        let wren =
+            crate::background::tray::TrayCompanion { id: "wren".into(), name: "Wren".into(), status: byob_protocol::CompanionStatus::Waiting, waiting: 1 };
+        let (rows, events) = menu_rows(&Menu { companions: vec![wren], ..Default::default() });
+        assert_eq!(rows[1], Row::Item { label: "1 waiting for you".into(), checked: None });
+        assert_eq!(rows[2], Row::Heading("Companions".into()));
+        assert_eq!(
+            events[1..6],
+            [Some(Event::OpenWaiting), None, Some(Event::Talk("wren".into())), Some(Event::CheckIn("wren".into())), Some(Event::ToggleAwake("wren".into()))]
+        );
     }
 }

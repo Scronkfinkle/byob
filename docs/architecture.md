@@ -327,36 +327,49 @@ start at login and nothing else):
   it decides with `KeepRunning::hides_on_close(routines_on)` (the engine's `keep_running`,
   saved in settings.json and sent in `EngineState`; until the state arrives, closing quits:
   `always` (default), `when-routines-are-on`, `never`; `routines_on` is the engine's
-  `EngineState::routines_active`): hide (`CancelClose` + `Visible(false)`) or let the close through.
+  `EngineState::routines_active`, or any companion awake): hide (`CancelClose` + `Visible(false)`) or let the close through.
   Quit byob (tray) or Ctrl/Cmd+Q sets `quitting` and sends `Close`, which goes through.
   `--background` (login launches) hides the window at the first frame if closing would.
   Wayland can't hide a window (winit), so there it's closed: `run_native` returns,
   `Background::wait_to_reopen` blocks on the bus, and a Show runs `run_native` again (eframe
   reuses its event loop) with a new `App`; `Background` (tray, told, paused) outlives windows.
 - **The bus.** The tray, the instance listener and notification clicks send `Event`s (Show,
-  Quit, TogglePause, Run, Clicked, TrayHost, Engine) on an mpsc channel and wake the window.
+  Quit, TogglePause, Run, CheckIn, Talk, ToggleAwake, OpenWaiting, Tick, Clicked, TrayHost,
+  Engine) on an mpsc channel and wake the window.
 - **Its own engine connection.** `Background::connect` attaches a client of its own (caps
-  `routines` only, viewing no chat; `Bus::engine_waker` turns its messages into
+  `routines` and `companions`, viewing no chat; `Bus::engine_waker` turns its messages into
   `Event::Engine`), so it works with no window open (Wayland closes it): `RoutineEvent`s become
   notifications whose action id is the run's chat (a click shows the window and opens it),
   `Routines` fill the tray's Run ▸ and its attention (a run waiting for you), and
   `EngineState::routines_paused` its Pause routines (`ClientMsg::PauseRoutines`). The routine
   names it keeps answer another launch's `run <name>` (`Bus::find_routine`).
+  `CompanionEvent`s become notifications too (`companion_note`: Waiting with Allow and Deny
+  buttons whose ids, `approve:<step>:allow|deny`, send `ClientMsg::Approve` on this link
+  without showing the window; Reported and Message as "Wren: <title>"; Failed), and a watch's
+  `RoutineEvent` is left to its companion's. In a companion's quiet hours (`quiet_now`, its
+  zone) Reported, Message and Waiting notes are held, the tray's dot is on, and a minute's
+  `Tick` shows each companion's as one summary ("Wren: 2 updates") once they end.
+  `Companions` fill the tray's Companions ▸ (`tray::TrayCompanion`: Talk opens its home chat,
+  Check in now sends `WakeCompanion`, Pause/Wake `SetCompanionAwake`), the "N waiting for
+  you" item (opens the first waiting chat) and the attention dot; their names answer another
+  launch's `wake <name>` (`Bus::find_companion`, `byob --check-in NAME`).
 - **One byob per data folder.** `<data>/instance.lock` is held with an OS file lock
   (`File::try_lock`; released by the OS when the process ends, so a crash leaves nothing to
   clean up); `<data>/instance.addr` (0600) has the pid, a loopback port and a token (apart
   from the lock: on Windows a locked file can't be read). The listener takes one line,
-  `<token> show` or `<token> run <routine>`, and answers `ok` or `err <why>`. A second launch
+  `<token> show`, `<token> run <routine>` or `<token> wake <companion>` (a `--headless` byob
+  refuses the last two), and answers `ok` or `err <why>`. A second launch
   sends `show` and exits 0; a second `--headless` refuses to start. `--screenshot` runs skip
   all of it (and the tray and notifications).
 - **Tray.** Linux/BSD: ksni (StatusNotifierItem, zbus 5 with `async-io`, its own thread);
   no watcher → `TrayHost(false)` and the first hide's notification says to open byob again.
   macOS/Windows: tray-icon, made from `logic` on the main thread, its global menu/click
-  handlers feeding the bus. The menu comes from `tray::Menu` (routines for Run ▸, paused,
-  attention), redrawn when it changes. It's up while closing hides the window.
+  handlers feeding the bus. The menu comes from `tray::Menu` (routines for Run ▸, companions,
+  paused, attention), redrawn when it changes. It's up while closing hides the window.
 - **Notifications.** Linux: `org.freedesktop.Notifications.Notify` over zbus with a `default`
-  action; `ActionInvoked` → `Event::Clicked(action id)`. macOS/Windows: notify-rust (shown;
-  clicks don't come back).
+  action and a note's buttons as more actions; `ActionInvoked` → `Event::Clicked(action id)`,
+  or the button's id when it is one the note was shown with. macOS/Windows: notify-rust
+  (shown, no buttons; clicks don't come back).
 - **Start at login.** `autostart.rs`: an XDG autostart entry, a LaunchAgent, or the HKCU Run
   key (`reg.exe`), each starting `byob --background`; the entry's presence is the setting. A Nix install
   starts the `byob` its profile puts on PATH (the link, not the store path it points at).
@@ -723,12 +736,29 @@ the user outside the app. The engine (`crates/agent/src/messaging.rs`) owns pair
 codes), the allowlist of paired peers and "My phone" (`<config>/channels.json`, global), and
 routes what comes back: a button answers its approval or question (must-confirm calls too:
 their text says everything the call will do, as the card does), a reply continues the chat of
-the message it answers (a normal turn, the answer texted back; queued while the chat is busy),
+the message it answers (a normal turn, the answer texted back; while the chat is busy it steers
+the running reply: `enqueue_from(.., steer)`, and that reply answers the phone),
 `/new` starts a chat, `/chats` and `/find WORDS` list chats as buttons (a tap posts the chat's
 last answer in its thread), and anything else gets a note of what a phone can do; strangers
 get nothing. Routines with Text me (`channels: ["phone"]`) text their
-reports and the approvals their runs wait on; runs get `text_me`. Caps: 10 texts a day per
-routine (then one batch), 30 an hour overall, 10 inbound a minute per peer. Deliveries go
+reports and the approvals their runs wait on; runs get `text_me`. Companions: `@name TEXT` and
+`/to NAME TEXT` are turns in its home chat (attended: its persona, the chat's rules); a message
+for nobody goes to the only companion whose `channels` include `phone`, or a picker (buttons
+`TOKEN:pN`, and `TOKEN:new` for a new chat) asks which; `/companions` lists them. A companion
+working alone that reaches the phone texts its approvals (header: its glyph and name; Allow,
+Deny and "Always for Wren", which `answer` turns into `grant_companion`; never Always for a
+must-confirm step) and its digests (`CompanionEvent` Reported or Message, via one call in
+`companion_event` → `companion_phone_event`) with 👍 / 👎 (`TOKEN:+` / `TOKEN:-`:
+`learn::feedback` on its latest message in that chat; a reply to the thanks is a `note`); its
+own work gets `text_me`. What texts is a source (`byob_types::channel::Source`:
+`routine:<id>` or `companion:<id>`; a bare id in an older channels.json reads as a routine),
+which keys the daily cap, the held batch and `Delivered.source`; `deliver` gets `sender
+{name, glyph}` for a companion's texts. A companion's texts but approvals wait out its quiet
+hours in the held batch. Caps: 10 texts a day per source (then one batch), 30 an hour overall,
+approvals apart (`APPROVAL_HOURLY_CAP`, 30 an hour, so a chatty source can't block one; a
+companion's approval that can't go out is noted in its activity), 10 inbound a minute per
+peer. A button whose request is gone (answered elsewhere, or byob restarted) answers "That
+request already ended". Deliveries go
 through one courier thread (backend requests block). Protocol: `ServerMsg::Phone`,
 `ClientMsg::{PairPhone, CancelPairing, UnpairPhone, TestPhone}` (cap `phone`); the UI is
 Settings → Plugins → My phone (`crates/ui-egui/src/phone.rs`).

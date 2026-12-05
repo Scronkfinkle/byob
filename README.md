@@ -170,7 +170,13 @@ its own (Check in now, its check-ins), it works in a new chat filed under it, an
 writes files, sends something or spends money waits for you; "Always" there is for that
 companion only, never your other chats. Each wake has a time budget (20 minutes by default;
 waiting for you doesn't count) and each day a number of wakes (12). Deleting one keeps its files
-and its home chat.
+and its home chat. What it needs from you reaches you: a notification (on Linux with Allow and
+Deny buttons; a click opens its chat), the tray (Companions: Talk, Check in now, Pause; and "N
+waiting for you"), and, if its Reach me includes My phone, a text with Allow, Deny and "Always
+for Wren". Its digests arrive the same way, a text with 👍 / 👎 (reply to the thanks to say
+why). During its quiet hours (22:00 to 07:00 unless you change them) its notifications and
+texts wait and come together when they end; what it asks still reaches you. `byob --check-in
+Wren` has the running byob wake it now.
 
 Every companion checks in each morning (its **Check-in**, 8:00 by default: change the time or
 turn it off like any routine). Its **watches** are routines of its own ("look at the overnight
@@ -184,8 +190,8 @@ quiet. In its quiet hours (22:00 to 7:00 unless you change them) a check-in or w
 due waits for them to end and then runs once; a paused companion skips them.
 
 **In the background** (Settings → System): closing the window hides it to the tray and byob
-goes on, so routines keep running (Keep running in the background: Always; or only When
-routines are on, or Never). Its tray icon opens it again (a click) or quits it (its menu). Without a tray, open byob again: a second launch brings
+goes on, so routines and companions keep running (Keep running in the background: Always; or
+only When routines are on, which counts a companion that's awake, or Never). Its tray icon opens it again (a click) or quits it (its menu). Without a tray, open byob again: a second launch brings
 the running one's window back (one byob runs per data folder). Start byob when you log in
 starts it hidden.
 
@@ -198,9 +204,14 @@ or Always allow; a question's choices; for what must always be confirmed, like s
 text says everything it will do), and a reply to a
 text continues that chat (each chat is its own reply thread), with the answer texted back.
 `/new` starts a new chat from the phone (`/new` and what it's about, or `/new` alone); `/chats`
-lists the latest and `/find` and some words looks for one, and a tap picks it up there. byob
+lists the latest and `/find` and some words looks for one, and a tap picks it up there.
+`@wren` and a message (or `/to wren` and a message) talks to that companion in its home chat;
+a message that isn't a reply goes to your only companion that reaches My phone, or byob asks
+which one (or a new chat); `/companions` lists them. A message while that chat is still working
+reaches the reply at its next step. byob
 only asks Telegram for the bot's messages (no open port); people who aren't paired get nothing.
-At most 10 texts a day per routine; the rest arrive together, later. Or, one way and with no
+At most 10 texts a day per routine or companion; the rest arrive together, later (what it asks
+of you has its own allowance, so a busy hour of texts never holds up a question). Or, one way and with no
 account, push notifications through the ntfy app (pick a topic name; you answer in byob).
 
 **What's shown** (Settings → Appearance, shared by every window and browser tab): each detail

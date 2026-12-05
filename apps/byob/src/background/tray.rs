@@ -1,5 +1,6 @@
-//! The tray icon: Open byob · Run ▸ (each routine) · Pause routines · Quit byob, and an
-//! attention state when a run waits for you.
+//! The tray icon: Open byob · N waiting for you · Companions ▸ (each: Talk, Check in now,
+//! Pause or Wake) · Run ▸ (each routine) · Pause routines · Quit byob, and an attention state
+//! when a run or a companion waits for you.
 //!
 //! - Linux and the BSDs: a StatusNotifierItem (ksni) on its own thread. Without a host for
 //!   those (i3bar, polybar, dwm, older XFCE) but with an X11 system tray, an XEmbed icon
@@ -7,6 +8,8 @@
 //!   AppIndicator extension) it reports [`Event::TrayHost`]`(false)` and byob carries on.
 //! - macOS and Windows: tray-icon on the main thread (made from `App::logic`, inside the
 //!   event loop); its clicks come through its global handlers onto the [`Bus`].
+
+use byob_protocol::companions::CompanionStatus;
 
 use super::{Bus, Event};
 
@@ -16,8 +19,10 @@ pub struct Menu {
     /// Routines to start from Run ▸; none: no Run submenu.
     pub routines: Vec<Routine>,
     pub paused: bool,
-    /// Something waits for you (a run asks for approval): the icon says so.
+    /// Something waits for you (a run or a companion asks for approval): the icon says so.
     pub attention: bool,
+    /// Companions for Companions ▸; none: no submenu.
+    pub companions: Vec<TrayCompanion>,
     /// The window's colors, for a menu byob draws itself (the X11 tray's; the other trays
     /// draw their own).
     #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
@@ -50,18 +55,73 @@ pub struct Routine {
     pub label: String,
 }
 
+/// A companion in the menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayCompanion {
+    pub id: String,
+    pub name: String,
+    pub status: CompanionStatus,
+    /// Approvals it waits on.
+    pub waiting: u32,
+}
+
+impl TrayCompanion {
+    /// Its submenu's label: its name, and whether it waits or sleeps.
+    pub fn label(&self) -> String {
+        match self.status {
+            _ if self.waiting > 0 => format!("{} · waiting for you", self.name),
+            CompanionStatus::Working => format!("{} · working", self.name),
+            CompanionStatus::Asleep => format!("{} · paused", self.name),
+            _ => self.name.clone(),
+        }
+    }
+
+    /// Pause or Wake.
+    pub fn toggle_label(&self) -> &'static str {
+        if self.status == CompanionStatus::Asleep { "Wake" } else { "Pause" }
+    }
+}
+
+impl Menu {
+    /// Approvals companions wait on, all together.
+    pub fn waiting(&self) -> u32 {
+        self.companions.iter().map(|c| c.waiting).fold(0, u32::saturating_add)
+    }
+
+    /// "N waiting for you", when something waits.
+    pub fn waiting_label(&self) -> Option<String> {
+        let n = self.waiting();
+        (n > 0).then(|| format!("{n} waiting for you"))
+    }
+}
+
 const OPEN: &str = "open";
 const PAUSE: &str = "pause";
 const QUIT: &str = "quit";
 const RUN: &str = "run:";
+const TALK: &str = "talk:";
+const CHECK_IN: &str = "checkin:";
+const AWAKE: &str = "awake:";
+const WAITING: &str = "waiting";
+
+/// The menu item ids of companion `id`: Talk, Check in now, Pause or Wake.
+pub fn companion_ids(id: &str) -> [String; 3] {
+    [format!("{TALK}{id}"), format!("{CHECK_IN}{id}"), format!("{AWAKE}{id}")]
+}
 
 /// The event a menu item's id stands for.
 pub fn event_for(id: &str) -> Option<Event> {
+    let rest = |prefix: &str| id.strip_prefix(prefix).filter(|r| !r.is_empty()).map(str::to_owned);
     match id {
         OPEN => Some(Event::Show),
         PAUSE => Some(Event::TogglePause),
         QUIT => Some(Event::Quit),
-        _ => id.strip_prefix(RUN).filter(|r| !r.is_empty()).map(|r| Event::Run(r.to_owned())),
+        WAITING => Some(Event::OpenWaiting),
+        _ => rest(RUN)
+            .map(Event::Run)
+            .or_else(|| rest(TALK).map(Event::Talk))
+            .or_else(|| rest(CHECK_IN).map(Event::CheckIn))
+            .or_else(|| rest(AWAKE).map(Event::ToggleAwake)),
     }
 }
 
@@ -104,7 +164,7 @@ mod imp {
 
     use ksni::blocking::TrayMethods;
 
-    use super::{Menu, OPEN, PAUSE, QUIT, RUN, event_for, icon_rgba};
+    use super::{Menu, OPEN, PAUSE, QUIT, RUN, WAITING, companion_ids, event_for, icon_rgba};
     use crate::background::{Bus, Event};
 
     struct Sni {
@@ -154,6 +214,22 @@ mod imp {
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             let mut items = vec![self.item(OPEN, "Open byob")];
+            if let Some(label) = self.menu.waiting_label() {
+                items.push(self.item(WAITING, &label));
+            }
+            if !self.menu.companions.is_empty() {
+                let submenu = self
+                    .menu
+                    .companions
+                    .iter()
+                    .map(|c| {
+                        let [talk, check_in, awake] = companion_ids(&c.id);
+                        let submenu = vec![self.item(&talk, "Talk"), self.item(&check_in, "Check in now"), self.item(&awake, c.toggle_label())];
+                        ksni::menu::SubMenu { label: c.label(), submenu, ..Default::default() }.into()
+                    })
+                    .collect();
+                items.push(ksni::menu::SubMenu { label: "Companions".into(), submenu, ..Default::default() }.into());
+            }
             if !self.menu.routines.is_empty() {
                 let submenu = self.menu.routines.iter().map(|r| self.item(&format!("{RUN}{}", r.id), &r.label)).collect();
                 items.push(ksni::menu::SubMenu { label: "Run".into(), submenu, ..Default::default() }.into());
@@ -310,7 +386,7 @@ mod imp {
     use tray_icon::menu::{CheckMenuItem, IsMenuItem, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-    use super::{Menu, OPEN, PAUSE, QUIT, RUN, event_for, icon_rgba};
+    use super::{Menu, OPEN, PAUSE, QUIT, RUN, WAITING, companion_ids, event_for, icon_rgba};
     use crate::background::{Bus, Event};
 
     pub struct Tray {
@@ -326,6 +402,21 @@ mod imp {
     fn build(menu: &Menu) -> tray_icon::menu::Menu {
         let m = tray_icon::menu::Menu::new();
         log_err(m.append(&MenuItem::with_id(OPEN, "Open byob", true, None)));
+        if let Some(label) = menu.waiting_label() {
+            log_err(m.append(&MenuItem::with_id(WAITING, label, true, None)));
+        }
+        if !menu.companions.is_empty() {
+            let all = Submenu::new("Companions", true);
+            for c in &menu.companions {
+                let [talk, check_in, awake] = companion_ids(&c.id);
+                let sub = Submenu::new(c.label(), true);
+                log_err(sub.append(&MenuItem::with_id(talk, "Talk", true, None)));
+                log_err(sub.append(&MenuItem::with_id(check_in, "Check in now", true, None)));
+                log_err(sub.append(&MenuItem::with_id(awake, c.toggle_label(), true, None)));
+                log_err(all.append(&sub));
+            }
+            log_err(m.append(&all));
+        }
         if !menu.routines.is_empty() {
             let items: Vec<MenuItem> = menu.routines.iter().map(|r| MenuItem::with_id(format!("{RUN}{}", r.id), &r.label, true, None)).collect();
             let refs: Vec<&dyn IsMenuItem> = items.iter().map(|i| i as &dyn IsMenuItem).collect();
@@ -405,6 +496,29 @@ mod tests {
         assert_eq!(event_for("run:morning-news"), Some(Event::Run("morning-news".into())));
         assert_eq!(event_for("run:"), None);
         assert_eq!(event_for("nope"), None);
+        let [talk, check_in, awake] = companion_ids("wren");
+        assert_eq!(event_for(&talk), Some(Event::Talk("wren".into())));
+        assert_eq!(event_for(&check_in), Some(Event::CheckIn("wren".into())));
+        assert_eq!(event_for(&awake), Some(Event::ToggleAwake("wren".into())));
+        assert_eq!(event_for(WAITING), Some(Event::OpenWaiting));
+        assert_eq!(event_for("talk:"), None);
+    }
+
+    /// The menu lists companions (paused ones say so, and offer Wake) and how many approvals
+    /// wait, all together.
+    #[test]
+    fn the_menu_lists_companions_and_the_waiting_count() {
+        let c = |id: &str, status, waiting| TrayCompanion { id: id.into(), name: id.to_uppercase(), status, waiting };
+        let menu = Menu {
+            companions: vec![c("wren", CompanionStatus::Waiting, 2), c("robin", CompanionStatus::Asleep, 0), c("finch", CompanionStatus::Idle, 1)],
+            ..Menu::default()
+        };
+        assert_eq!(menu.waiting(), 3);
+        assert_eq!(menu.waiting_label().as_deref(), Some("3 waiting for you"));
+        assert_eq!(menu.companions[0].label(), "WREN · waiting for you");
+        assert_eq!((menu.companions[1].label().as_str(), menu.companions[1].toggle_label()), ("ROBIN · paused", "Wake"));
+        assert_eq!((menu.companions[2].toggle_label()), "Pause");
+        assert_eq!(Menu::default().waiting_label(), None, "nothing waits: no item");
     }
 
     #[test]

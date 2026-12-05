@@ -283,7 +283,7 @@ most 3 waiting per channel), the paired peers (by their immutable platform id) a
 
 | method | params | result |
 |---|---|---|
-| `deliver` | `channel`, `to` (a paired peer), `text` (plain text, cut to `max_len`), `buttons`? (`[{id, label}]`, ids ≤ 64 bytes; only where `buttons`), `reply_to`?, `chat`?, `routine`? | `{"ref": "<the platform's message id>"}` (a reply to that message continues its chat) |
+| `deliver` | `channel`, `to` (a paired peer), `text` (plain text, cut to `max_len`), `buttons`? (`[{id, label}]`, ids ≤ 64 bytes; only where `buttons`), `reply_to`?, `chat`?, `routine`?, `sender`? (`{name, glyph}`: the companion it is from; the text already starts with its glyph and name, so a backend may ignore it) | `{"ref": "<the platform's message id>"}` (a reply to that message continues its chat) |
 | `pair_start` | `channel`, `code` (byob made it) | `{"link"?, "name"?, "instructions"?}` (a link that pairs with one tap) |
 | `unpair` | `channel`, `peer` | anything |
 
@@ -293,7 +293,7 @@ backend sends:
 
 | type | fields | meaning |
 |---|---|---|
-| `inbound` | `channel`, `peer` (immutable id), `peer_name`?, `text`? or `button`? (a button's id), `reply_to`? (the message answered) | something a person sent. byob drops it unless the peer is paired; a button answers the approval or question it was sent for (must-confirm calls too: their text says all the card does); a reply continues that message's chat (the answer goes back); `/new`, `/chats`, `/find WORDS` and `/help` are commands; anything else gets a note of what works from a phone. Without `text` (a photo), it gets "only text" back. Text is cut to 4000 characters; at most 10 a minute per peer |
+| `inbound` | `channel`, `peer` (immutable id), `peer_name`?, `text`? or `button`? (a button's id), `reply_to`? (the message answered) | something a person sent. byob drops it unless the peer is paired; a button answers the approval or question it was sent for (must-confirm calls too: their text says all the card does); a reply continues that message's chat (the answer goes back); `/new`, `/chats`, `/find WORDS`, `/companions`, `/to NAME TEXT` and `/help` are commands and `@name TEXT` talks to a companion; a reply while its chat works steers it; anything else goes to the only companion on the phone, a picker of them, or gets a note of what works from a phone. Without `text` (a photo), it gets "only text" back. Text is cut to 4000 characters; at most 10 a minute per peer |
 | `pair_claim` | `channel`, `peer`, `peer_name`?, `code` | someone sent a code (Telegram: `/start CODE` or the code itself). Only a waiting code pairs; that person becomes My phone |
 | `channel_status` | `channel`, `ok`, `text` | how it's doing ("Connected as @my_byob_bot", "Telegram refused the bot token"), shown in Settings → My phone |
 

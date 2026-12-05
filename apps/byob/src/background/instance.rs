@@ -7,7 +7,8 @@
 //! The port, with the pid and a token, is in `<data>/instance.addr` rather than in the lock
 //! file itself: on Windows a locked file can't be read by anyone else.
 //!
-//! The protocol is one line each way: `<token> show` or `<token> run <routine>`, answered
+//! The protocol is one line each way: `<token> show`, `<token> run <routine>` or
+//! `<token> wake <companion>` (`byob --check-in NAME`: "Check in now"), answered
 //! with `ok` or `err <why>`. The token keeps other users' programs on this machine (who can
 //! reach loopback too, but not our data folder) from driving it.
 
@@ -38,6 +39,8 @@ pub enum Request {
     Show,
     /// Run a routine now (by name).
     Run(String),
+    /// Have a companion check in now (by name).
+    Wake(String),
 }
 
 impl Request {
@@ -45,9 +48,11 @@ impl Request {
     pub fn parse(text: &str) -> Option<Request> {
         let text = text.trim();
         let (verb, rest) = text.split_once(' ').map_or((text, ""), |(v, r)| (v, r.trim()));
+        let name = (!rest.is_empty() && rest.chars().count() <= MAX_NAME && !rest.chars().any(char::is_control)).then(|| rest.to_owned());
         match verb {
             "show" if rest.is_empty() => Some(Request::Show),
-            "run" if !rest.is_empty() && rest.chars().count() <= MAX_NAME && !rest.chars().any(char::is_control) => Some(Request::Run(rest.to_owned())),
+            "run" => name.map(Request::Run),
+            "wake" => name.map(Request::Wake),
             _ => None,
         }
     }
@@ -56,6 +61,7 @@ impl Request {
         match self {
             Request::Show => "show".to_owned(),
             Request::Run(name) => format!("run {name}"),
+            Request::Wake(name) => format!("wake {name}"),
         }
     }
 }
@@ -241,7 +247,12 @@ mod tests {
             assert_eq!(Request::parse(bad), None, "{bad:?}");
         }
         assert_eq!(Request::parse(&format!("run {}", "x".repeat(MAX_NAME + 1))), None, "too long");
-        for r in [Request::Show, Request::Run("weekly report".into())] {
+        assert_eq!(Request::parse(" wake  Wren "), Some(Request::Wake("Wren".into())));
+        for bad in ["wake", "wake ", "wake a\u{7}b", "WAKE wren"] {
+            assert_eq!(Request::parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(Request::parse(&format!("wake {}", "x".repeat(MAX_NAME + 1))), None, "too long");
+        for r in [Request::Show, Request::Run("weekly report".into()), Request::Wake("Mr Wren".into())] {
             assert_eq!(Request::parse(&r.to_line()), Some(r));
         }
     }
