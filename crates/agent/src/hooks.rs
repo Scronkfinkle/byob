@@ -354,19 +354,19 @@ impl Hooks {
             let flow = match &b.run {
                 Runner::Native(h) => guard(|| h.before_request(ctx), Flow::Continue),
                 Runner::Backend { .. } => {
-                    let messages = serde_json::to_value(&*ctx.messages).ok().filter(|v| v.to_string().len() <= MAX_MESSAGES_JSON).unwrap_or(Value::Null);
+                    let messages = messages_for_hooks(ctx.messages);
                     let payload = json!({
                         "entry": ctx.entry,
                         "round": ctx.round,
                         "child": ctx.child,
-                        "messages": messages,
+                        "messages": messages.clone(),
                         "tools": ctx.specs.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
                         "estimated_tokens": ctx.plan.raw_tokens(ctx.messages, ctx.specs),
                         "context_window": ctx.plan.context,
                     });
                     match self.ask(b, payload, ctx.cancel) {
                         Reply::Modify(m) => {
-                            apply_request(b, &m, ctx);
+                            apply_request(b, &m, ctx, &messages);
                             Flow::Continue
                         }
                         Reply::Stop(r) | Reply::Failed(r) => Flow::Stop(r),
@@ -577,15 +577,106 @@ fn apply_sections(b: &Binding, m: &serde_json::Map<String, Value>, sections: &mu
 /// Longest system prompt hooks may build (bytes).
 const MAX_PROMPT_BYTES: usize = 256 * 1024;
 
+/// A request's messages as `before_request` backend hooks get them (OpenAI format): each
+/// image replaced by a short placeholder line in its message's text (`[image: image/jpeg,
+/// 120 KB]`), so a chat with images still fits; `null` past [`MAX_MESSAGES_JSON`].
+fn messages_for_hooks(messages: &[ChatMessage]) -> Value {
+    let list: Vec<ChatMessage> = messages
+        .iter()
+        .map(|m| {
+            if m.images.is_empty() {
+                return m.clone();
+            }
+            let mut text = m.content.clone().unwrap_or_default();
+            for url in &m.images {
+                text.push('\n');
+                text.push_str(&image_placeholder(url));
+            }
+            ChatMessage { content: Some(text.trim_start().to_owned()), images: Vec::new(), ..m.clone() }
+        })
+        .collect();
+    serde_json::to_value(&list).ok().filter(|v| v.to_string().len() <= MAX_MESSAGES_JSON).unwrap_or(Value::Null)
+}
+
+/// `[image: image/png, 12 KB]` for a `data:` URL, `[image: <url>]` for another.
+fn image_placeholder(url: &str) -> String {
+    match url.strip_prefix("data:").and_then(|rest| rest.split_once(',')) {
+        Some((head, data)) => {
+            let mime = head.split(';').next().filter(|m| !m.is_empty()).unwrap_or("image");
+            let bytes = u64::try_from(data.len()).unwrap_or(u64::MAX).saturating_mul(3) / 4;
+            format!("[image: {}, {}]", crate::limits::prefix(mime, 64), byob_protocol::media::size_label(bytes))
+        }
+        None => format!("[image: {}]", crate::limits::prefix(url, 200)),
+    }
+}
+
+/// One message from a hook, its content a string or a list of parts (`text`, `image_url`).
+fn message_from_hook(v: &Value) -> Result<ChatMessage, String> {
+    let mut v = v.clone();
+    let mut images = Vec::new();
+    if let Some(o) = v.as_object_mut()
+        && let Some(Value::Array(parts)) = o.get("content")
+    {
+        let mut texts: Vec<&str> = Vec::new();
+        for p in parts {
+            match p.get("type").and_then(Value::as_str) {
+                Some("text") => texts.extend(p.get("text").and_then(Value::as_str)),
+                Some("image_url") => images.extend(p.get("image_url").and_then(|i| i.get("url")).and_then(Value::as_str).map(str::to_owned)),
+                _ => {}
+            }
+        }
+        let text = texts.join("\n");
+        o.insert("content".into(), Value::String(text));
+    }
+    let mut m: ChatMessage = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    m.images = images;
+    Ok(m)
+}
+
+fn messages_from_hook(v: &Value) -> Result<Vec<ChatMessage>, String> {
+    v.as_array().ok_or_else(|| "not a list".to_owned())?.iter().map(message_from_hook).collect()
+}
+
+/// The messages a hook returned, with each it didn't change (the same as it was sent, at
+/// its place or, failing that, the one message like it) made the original again: its
+/// images, and what doesn't go to hooks (the reasoning's field, Anthropic's own blocks).
+/// The second value: whether that's every message, in the same places.
+fn restore(list: Vec<ChatMessage>, sent: &[ChatMessage], originals: &[ChatMessage]) -> (Vec<ChatMessage>, bool) {
+    let mut unchanged = list.len() == originals.len();
+    let out = list
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let at = if sent.get(i) == Some(&m) {
+                Some(i)
+            } else {
+                let mut like = sent.iter().enumerate().filter(|(_, s)| **s == m).map(|(j, _)| j);
+                like.next().filter(|_| like.next().is_none())
+            };
+            unchanged &= at == Some(i);
+            match at.and_then(|j| originals.get(j)) {
+                Some(o) => o.clone(),
+                None => m,
+            }
+        })
+        .collect();
+    (out, unchanged)
+}
+
 /// `before_request` modify: `messages` (the whole list) and/or `tools` (names to keep).
-fn apply_request(b: &Binding, m: &serde_json::Map<String, Value>, ctx: &mut RequestCtx<'_>) {
+/// `sent`: the messages as the hook got them ([`messages_for_hooks`]).
+fn apply_request(b: &Binding, m: &serde_json::Map<String, Value>, ctx: &mut RequestCtx<'_>, sent: &Value) {
     if let Some(v) = m.get("messages").filter(|v| !v.is_null()) {
-        match serde_json::from_value::<Vec<ChatMessage>>(v.clone()) {
+        match messages_from_hook(v) {
             Ok(list) if !list.is_empty() => {
+                let sent = messages_from_hook(sent).unwrap_or_default();
+                let (list, unchanged) = restore(list, &sent, ctx.messages);
                 *ctx.messages = list;
                 // Which entry each message came from is unknown now (a compaction then
                 // covers none of the stored entries rather than the wrong ones).
-                ctx.ids = &[];
+                if !unchanged {
+                    ctx.ids = &[];
+                }
             }
             Ok(_) => report(b, "before_request: \"messages\" can't be empty; the request keeps its messages"),
             Err(e) => report(b, &format!("before_request: \"messages\" isn't a list of messages ({e}); the request keeps its messages")),
@@ -798,9 +889,92 @@ mod tests {
             state: &mut state,
             emit: &|_| {},
         };
-        apply_request(&b, &modify(json!({"tools": []})), &mut ctx);
+        let sent = messages_for_hooks(ctx.messages);
+        apply_request(&b, &modify(json!({"tools": []})), &mut ctx, &sent);
         assert_eq!(ctx.ids, [0, 7], "only the tools changed");
-        apply_request(&b, &modify(json!({"messages": [{"role": "user", "content": "other"}]})), &mut ctx);
+        apply_request(&b, &modify(json!({"messages": sent.clone()})), &mut ctx, &sent);
+        assert_eq!(ctx.ids, [0, 7], "the messages came back as they were");
+        apply_request(&b, &modify(json!({"messages": [{"role": "user", "content": "other"}]})), &mut ctx, &sent);
         assert!(ctx.ids.is_empty());
+    }
+
+    /// A `data:` URL of about `kb` KiB.
+    fn picture(kb: usize) -> String {
+        format!("data:image/jpeg;base64,{}", "A".repeat(kb * 1024))
+    }
+
+    /// Regression: `before_request` backend hooks got the messages with every image as a
+    /// base64 `data:` URL, so one or two of a chat's earlier images (which go to the model on
+    /// every turn) put the list over the 512 KiB cap and hooks got `null`. Images go as
+    /// short placeholders now.
+    #[test]
+    fn hooks_get_the_messages_with_images_as_placeholders() {
+        let messages = vec![
+            ChatMessage::system("s"),
+            ChatMessage::user_with_images("what are these?", vec![picture(400), picture(400)]),
+            ChatMessage::assistant("two squares"),
+        ];
+        let v = messages_for_hooks(&messages);
+        let user = &v[1];
+        assert_eq!(user["content"], "what are these?\n[image: image/jpeg, 300 KB]\n[image: image/jpeg, 300 KB]", "{user}");
+        assert!(v.to_string().len() < 1024);
+        assert_eq!(v[2]["content"], "two squares");
+    }
+
+    /// Regression: a hook that sent the messages back (or changed one of them) failed to
+    /// parse where a message had images (its content was a list of parts), and when it
+    /// parsed the images were lost. Either shape is taken; messages the hook didn't change
+    /// get their images back.
+    #[test]
+    fn messages_a_hook_returns_keep_their_images_where_unchanged() {
+        let b = native("p", 0, 0, Push("x", Flow::Continue));
+        let llm = byob_llm::Client::new(byob_types::InferenceConfig::default()).unwrap();
+        let plan =
+            adapt::Plan { key: String::new(), prompt_tools: false, fallback: false, context: 1000, reserve: 0, vision: None, image_quality: 0, slots: None };
+        let original = vec![
+            ChatMessage::system("s"),
+            ChatMessage::user_with_images("see", vec![picture(1)]),
+            ChatMessage::assistant("a square"),
+            ChatMessage::user_with_images("and this", vec![picture(2)]),
+        ];
+        let (mut messages, mut specs, mut usage, mut calls, mut state) = (original.clone(), Vec::new(), Usage::default(), 0, BTreeMap::new());
+        let ids = [0, 1, 2, 3];
+        let mut ctx = RequestCtx {
+            entry: 1,
+            round: 0,
+            child: false,
+            chat: "c",
+            workspace: Path::new("/w"),
+            messages: &mut messages,
+            specs: &mut specs,
+            llm: &llm,
+            plan: &plan,
+            cancel: &AtomicBool::new(false),
+            ids: &ids,
+            prior: 3,
+            compact: None,
+            usage: &mut usage,
+            model_calls: &mut calls,
+            state: &mut state,
+            emit: &|_| {},
+        };
+        let sent = messages_for_hooks(ctx.messages);
+        // Sent back as they came: the same messages, images and all.
+        apply_request(&b, &modify(json!({"messages": sent.clone()})), &mut ctx, &sent);
+        assert_eq!(*ctx.messages, original);
+        // The system prompt changed and the assistant's reply dropped: the user messages are
+        // found again (by place, else by their text) and keep their images.
+        let mut changed = sent.as_array().unwrap().clone();
+        changed[0]["content"] = json!("s, shorter");
+        changed.remove(2);
+        apply_request(&b, &modify(json!({"messages": changed})), &mut ctx, &sent);
+        assert_eq!(ctx.messages.len(), 3);
+        assert_eq!((&ctx.messages[1], &ctx.messages[2]), (&original[1], &original[3]));
+        assert!(ctx.ids.is_empty());
+        // The OpenAI shape with parts is taken too, its images with it.
+        let parts =
+            json!([{"role": "user", "content": [{"type": "text", "text": "new"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ"}}]}]);
+        apply_request(&b, &modify(json!({"messages": parts})), &mut ctx, &sent);
+        assert_eq!(*ctx.messages, vec![ChatMessage::user_with_images("new", vec!["data:image/png;base64,QQ".into()])]);
     }
 }

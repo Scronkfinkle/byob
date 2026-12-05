@@ -4,7 +4,8 @@
 //! caches what it found per URL + model, and turns that into a [`Plan`] for every turn:
 //! native or prompt-based tool calling, a token budget for the history, and whether image
 //! parts may be sent. A turn that finds out the server rejects native tools reports it back
-//! ([`Event::ToolsRejected`]) so later turns go straight to prompt mode.
+//! ([`Event::ToolsRejected`]) so later turns go straight to prompt mode; one that finds out
+//! it rejects images does too ([`Event::ImagesRejected`]), so later turns send none.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -123,6 +124,13 @@ pub fn rejects_images(err: &LlmError) -> bool {
     (400..600).contains(status) && ["image", "multimodal", "vision", "mmproj"].iter().any(|w| m.contains(w))
 }
 
+/// Could the images in a request be why the server refused it, though it didn't say so? A
+/// client error that isn't about the key, the URL, the rate or the context window.
+pub fn may_be_the_images(err: &LlmError) -> bool {
+    let LlmError::Http { status, .. } = err else { return false };
+    (400..500).contains(status) && ![401, 402, 403, 404, 405, 408, 429].contains(status) && !overflows_context(err)
+}
+
 /// Did the server refuse the request as too long for the model's context window? (llama-
 /// server, vLLM, OpenAI, Anthropic, LM Studio wordings.)
 pub fn overflows_context(err: &LlmError) -> bool {
@@ -159,6 +167,10 @@ pub enum Event {
     ToolsRejected {
         key: String,
     },
+    /// A turn's request with images was rejected; it went again without them.
+    ImagesRejected {
+        key: String,
+    },
 }
 
 /// What the engine knows about the endpoints it has used.
@@ -169,6 +181,9 @@ pub struct Endpoints {
     probing: BTreeSet<String>,
     /// Endpoints whose server rejected native tools during a turn.
     rejected: BTreeSet<String>,
+    /// Endpoints whose server rejected images during a turn: later turns send none (earlier
+    /// attachments go to the model again on every turn, so each would fail first).
+    blind: BTreeSet<String>,
 }
 
 impl Endpoints {
@@ -213,6 +228,10 @@ impl Endpoints {
                 log::warn!("endpoint {key} rejected native tools; using prompt-based tool calling");
                 self.rejected.insert(key);
             }
+            Event::ImagesRejected { key } => {
+                log::warn!("endpoint {key} rejected images; later requests leave them out");
+                self.blind.insert(key);
+            }
         }
     }
 
@@ -254,7 +273,7 @@ impl Endpoints {
                 _ => (false, true),
             },
         };
-        let vision = caps.and_then(|c| c.vision);
+        let vision = if self.blind.contains(&key) { Some(false) } else { caps.and_then(|c| c.vision) };
         Plan { key, prompt_tools, fallback, context, reserve, vision, image_quality: 0, slots: caps.and_then(|c| c.slots) }
     }
 
@@ -366,6 +385,26 @@ mod tests {
         assert_eq!(e.info(&config()).tools, ToolsMode::Prompt);
         let other = InferenceConfig { model: "other".into(), ..config() };
         assert!(!e.plan(&other).prompt_tools);
+    }
+
+    /// Regression: a server of unknown vision that refused images was only left them out of
+    /// that turn; with earlier attachments re-sent on every turn, each later turn failed
+    /// first (or failed outright). The refusal is remembered per endpoint.
+    #[test]
+    fn an_image_rejection_is_remembered_per_endpoint() {
+        let mut e = Endpoints::default();
+        assert_eq!(e.plan(&config()).vision, None);
+        e.handle(Event::ImagesRejected { key: key(&config()) });
+        assert_eq!(e.plan(&config()).vision, Some(false));
+        assert_eq!(e.info(&config()).vision, Some(false));
+        assert_eq!(e.plan(&InferenceConfig { model: "other".into(), ..config() }).vision, None);
+        let http = |status, message: &str| LlmError::Http { status, message: message.into() };
+        assert!(may_be_the_images(&http(400, "Bad Request")));
+        assert!(may_be_the_images(&http(413, "payload too large")));
+        assert!(!may_be_the_images(&http(401, "Invalid API key")));
+        assert!(!may_be_the_images(&http(429, "slow down")));
+        assert!(!may_be_the_images(&http(500, "oops")));
+        assert!(!may_be_the_images(&http(400, "context length exceeded: too long")));
     }
 
     #[test]

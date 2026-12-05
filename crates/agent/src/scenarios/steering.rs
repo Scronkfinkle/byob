@@ -136,6 +136,35 @@ fn a_part_with_only_tools_reads_as_its_tools_later() {
     assert_eq!(w.send("next").text(), "OK.");
 }
 
+/// Regression: a message steered in with ten images went to the model with all ten, but
+/// later turns, rebuilding the history, show only as many as the limit allows, so the
+/// request changed at that message (and the server's prompt cache missed from there). It
+/// goes with the images later turns will show.
+#[test]
+fn a_steered_messages_images_go_the_same_on_later_turns() {
+    use super::images::{images_in, png};
+    let mut w = World::new();
+    w.file("a.txt", "a\n");
+    let shots: Vec<String> = (0..10).map(|i| w.upload(&format!("s{i}.png"), &png(i))).collect();
+    let (go, first) = held(Answer::call("read_file", json!({"path": "a.txt"})));
+    w.model.script.lock().unwrap().push_back(first);
+    w.model.says("Ten squares.");
+    w.begin("look at a.txt");
+    w.tell(ClientMsg::Steer { text: "and at these".into(), attachments: shots });
+    w.wait(|m| match m {
+        ServerMsg::Queue(q) => q.items.iter().any(|i| i.steer).then_some(()),
+        _ => None,
+    });
+    go.send(()).unwrap();
+    assert_eq!(w.replies_done(2), [None, None]);
+    w.model.says("Still ten.");
+    assert_eq!(w.send("how many?").error, None);
+    let reqs = w.model.requests();
+    let steered = |r: &Request| r.messages().iter().find(|m| content_text(m).starts_with("and at these")).cloned().expect("the steered message");
+    assert!(images_in(&reqs[1]) <= crate::turn::MAX_LIVE_IMAGES, "{} images shown", images_in(&reqs[1]));
+    assert_eq!(steered(&reqs[1]), steered(&reqs[2]), "the steered message changed on the next turn");
+}
+
 /// A message steered in while the model gives its final answer (no next step) isn't lost: it
 /// starts the next turn, as a queued one would.
 #[test]

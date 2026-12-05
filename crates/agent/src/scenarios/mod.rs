@@ -582,9 +582,29 @@ impl World {
         self.wait(|m| matches!(m, ServerMsg::Artifacts { .. }).then_some(()));
     }
 
+    /// Upload a file as a client does (in one chunk); its path in the workspace, to attach.
+    pub(crate) fn upload(&mut self, name: &str, bytes: &[u8]) -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let upload = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let data = byob_protocol::media::encode(bytes);
+        self.ui.send(ClientMsg::Upload { upload, name: name.into(), size: bytes.len() as u64, offset: 0, data, done: true });
+        self.wait(|m| match m {
+            ServerMsg::Uploaded { upload: u, attachment, error } if *u == upload => {
+                Some(attachment.as_ref().map(|a| a.path.clone()).unwrap_or_else(|| panic!("upload failed: {error:?}")))
+            }
+            _ => None,
+        })
+    }
+
     /// Send a message and wait for the reply to finish.
     pub(crate) fn send(&mut self, text: &str) -> Turn {
-        self.ui.send(ClientMsg::SendMessage { text: text.into(), attachments: vec![] });
+        self.send_with(text, vec![])
+    }
+
+    /// Send a message with files attached (paths from [`World::upload`]) and wait for the
+    /// reply to finish.
+    pub(crate) fn send_with(&mut self, text: &str, attachments: Vec<String>) -> Turn {
+        self.ui.send(ClientMsg::SendMessage { text: text.into(), attachments });
         // A new chat is made with its first message (announced before the reply starts).
         let mut made = None;
         let mut reply = None;

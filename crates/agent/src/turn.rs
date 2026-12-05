@@ -64,9 +64,9 @@ const CUT_OFF: &str =
 /// `finish_reason: content_filter`).
 const FILTERED: &str = "(The server's content filter stopped this reply.)";
 
-/// Images from tool calls kept in a turn's messages (the latest ones).
+/// Images shown to the model at most: earlier attachments (the latest ones), and, apart
+/// from them, images from tool calls in a turn (see [`crate::attachments::hidden_images`]).
 pub(crate) const MAX_LIVE_IMAGES: usize = 8;
-const OLD_IMAGE_NOTE: &str = "[an image shown earlier, no longer kept; look at it again if you need it]";
 /// How often a turn blocked on an approval re-checks its cancel flag.
 const APPROVAL_POLL: Duration = Duration::from_millis(50);
 
@@ -426,6 +426,8 @@ struct Turn {
     ran: BTreeMap<String, usize>,
     /// Images tools showed this round, for the model after the round's results.
     round_images: Vec<String>,
+    /// Images tools showed this turn, still in the messages (see [`crate::attachments::ToolImages`]).
+    tool_images: crate::attachments::ToolImages,
 }
 
 /// A call that passed the checks and the gate, about to run.
@@ -505,6 +507,7 @@ impl Turn {
             content: String::new(),
             ran: BTreeMap::new(),
             round_images: Vec::new(),
+            tool_images: Default::default(),
         }
     }
 
@@ -801,13 +804,31 @@ impl Turn {
                 self.emit(TurnEvent::Notice { id: self.s.entry, text });
                 self.stream(specs)
             }
-            // A model that can't take images, on a server that didn't say so: again without them.
-            Err(e) if self.s.plan.vision != Some(false) && self.messages.iter().any(|m| !m.images.is_empty()) && adapt::rejects_images(&e) => {
-                log::warn!("the server refused the images ({e}); sending the request without them");
+            // A model that can't take images, on a server that didn't say so: again without
+            // them. A refusal that doesn't name images may be about them too (earlier
+            // attachments go along on every turn): tried once without them as well. Either
+            // way the endpoint remembers, unless its probe said it sees and the refusal
+            // didn't name images.
+            Err(e)
+                if self.s.plan.vision != Some(false)
+                    && self.messages.iter().any(|m| !m.images.is_empty())
+                    && (adapt::rejects_images(&e) || adapt::may_be_the_images(&e)) =>
+            {
+                let named = adapt::rejects_images(&e);
+                let probed = self.s.plan.vision == Some(true);
+                log::warn!("the server refused a request with images ({e}); sending it without them");
                 self.s.plan.vision = Some(false);
-                let text = "This model can't take images, so they were left out. A \"vision\" model role in settings can look at them for it.".to_owned();
-                self.emit(TurnEvent::Notice { id: self.s.entry, text });
-                self.stream(specs)
+                let result = self.stream(specs);
+                if named || (result.is_ok() && !probed) {
+                    let _ = self.s.inbox.send(Input::Adapt(adapt::Event::ImagesRejected { key: self.s.plan.key.clone() }));
+                    let text = "This model can't take images, so they were left out. A \"vision\" model role in settings can look at them for it.".to_owned();
+                    self.emit(TurnEvent::Notice { id: self.s.entry, text });
+                }
+                // Not the images after all: the first refusal says what went wrong.
+                if result.is_err() && !named {
+                    return Err(e);
+                }
+                result
             }
             result => result,
         }
@@ -1232,25 +1253,13 @@ impl Turn {
             return;
         }
         let images = std::mem::take(&mut self.round_images);
+        self.tool_images.add(&images);
         match self.messages.last_mut().filter(|m| prompt && m.role == "user") {
             Some(last) => last.images.extend(images),
             None => self.messages.push(ChatMessage::user_with_images("[The image(s) from the tool results above]", images)),
         }
-        // Only the latest MAX_LIVE_IMAGES stay; older ones leave a note (attachments too:
-        // they are saved in the workspace and can be looked at again).
-        let mut live = 0usize;
-        for m in self.messages.iter_mut().rev() {
-            if m.images.is_empty() {
-                continue;
-            }
-            let keep = MAX_LIVE_IMAGES.saturating_sub(live).min(m.images.len());
-            let dropped = m.images.len().saturating_sub(keep);
-            m.images.drain(..dropped);
-            for _ in 0..dropped {
-                m.content = Some(format!("{}\n{OLD_IMAGE_NOTE}", m.content.take().unwrap_or_default()));
-            }
-            live = live.saturating_add(keep);
-        }
+        // Tool images have their own budget: the earlier messages' attachments stay as sent.
+        self.tool_images.drop_old(&mut self.messages, MAX_LIVE_IMAGES);
     }
 
     /// A call's title, access, preview and must-confirm card, from its arguments. Tool code

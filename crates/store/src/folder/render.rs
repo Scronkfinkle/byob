@@ -64,6 +64,16 @@ fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `s` as an inline code span (CommonMark): fenced by a backtick run longer than any inside
+/// it, padded with a space at each end where a backtick or space there would be misread.
+fn code_span(s: &str) -> String {
+    let longest = s.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.saturating_add(1));
+    let pad = s.starts_with('`') || s.ends_with('`') || (s.starts_with(' ') && s.ends_with(' ') && !s.trim().is_empty());
+    let space = if pad { " " } else { "" };
+    format!("{fence}{space}{s}{space}{fence}")
+}
+
 fn render_message(out: &mut String, msg: &Msg) {
     let mut flags = String::new();
     if !msg.done {
@@ -93,7 +103,7 @@ fn render_message(out: &mut String, msg: &Msg) {
         let _ = writeln!(out, "{}\n", msg.content.trim_end());
     }
     if !msg.attachments.is_empty() {
-        let names: Vec<String> = msg.attachments.iter().map(|a| format!("`{}`", one_line(&a.path))).collect();
+        let names: Vec<String> = msg.attachments.iter().map(|a| code_span(&one_line(&a.path))).collect();
         let _ = writeln!(out, "_Attached:_ {}\n", names.join(", "));
     }
     if let Some(e) = &msg.error {
@@ -151,4 +161,19 @@ pub(crate) fn chat_md(state: &ChatState) -> String {
         render_compaction(&mut out, c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: an attachment path with a backtick in it broke its code span in chat.md
+    /// (the span ended at the path's backtick). The fence is longer than any run inside it.
+    #[test]
+    fn code_spans_hold_paths_with_backticks() {
+        assert_eq!(code_span("uploads/a.png"), "`uploads/a.png`");
+        assert_eq!(code_span("uploads/a`b.png"), "``uploads/a`b.png``");
+        assert_eq!(code_span("x```y"), "````x```y````");
+        assert_eq!(code_span("`edge`"), "`` `edge` ``");
+    }
 }

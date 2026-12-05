@@ -11,7 +11,7 @@
 //! - **Media**: charts and images a tool created become [`MediaRef`]s on its step; clients
 //!   fetch them with `GetMedia`, answered only for paths the transcript references.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -348,7 +348,16 @@ pub struct ModelFiles {
     tick: u64,
     /// Bytes that may still be read from disk while rebuilding a history (`None`: no limit).
     allowance: Option<u64>,
+    /// Image files (as they are on disk) that couldn't be made ready: they don't count
+    /// toward the images shown ([`plan_images`]).
+    failed: HashSet<FileKey>,
 }
+
+/// A file as it is on disk: path, size, modified time.
+type FileKey = (PathBuf, u64, Option<SystemTime>);
+
+/// Most failed image files remembered (past it the list starts over).
+const MAX_FAILED: usize = 1024;
 
 /// A file as it is on disk (path, size, modified time), and the form it is made ready in.
 type ReadyKey = (PathBuf, u64, Option<SystemTime>, Form);
@@ -411,9 +420,27 @@ impl ModelFiles {
             }
             self.allowance = Some(left.saturating_sub(meta.len()));
         }
-        let value = make(file).map_err(Unready::Failed)?;
+        let value = match make(file) {
+            Ok(v) => v,
+            Err(e) => {
+                if matches!(form, Form::Image(_)) {
+                    if self.failed.len() >= MAX_FAILED {
+                        self.failed.clear();
+                    }
+                    self.failed.insert((key.0, key.1, key.2));
+                }
+                return Err(Unready::Failed(e));
+            }
+        };
         self.keep(key, value.clone());
         Ok(value)
+    }
+
+    /// Whether the image at `file` can be shown, as far as can be told without reading it:
+    /// it's there, a file, not too big, and didn't fail before.
+    fn usable(&self, file: &Path) -> bool {
+        std::fs::metadata(file)
+            .is_ok_and(|m| m.is_file() && m.len() <= MAX_IMAGE_FILE && !self.failed.contains(&(file.to_path_buf(), m.len(), m.modified().ok())))
     }
 
     fn keep(&mut self, key: ReadyKey, value: String) {
@@ -437,7 +464,8 @@ impl ModelFiles {
 
 /// A user message as the model sees it: text, a note per attached file (CSV: header and
 /// first rows), and images as `image_url` parts, in the order attached, at JPEG `quality`.
-/// The first `skip` images are only named (older ones past the live-image limit). A table's
+/// The first `skip` images that could be shown are only named (older ones past the
+/// live-image limit, see [`plan_images`]). A table's
 /// preview is taken from `previews` (by path) if there, else made and added to it. Used for
 /// the new message and again, the same way, for earlier ones when a chat's history is
 /// rebuilt, so the request stays what it was. A file that's gone is noted, not an error.
@@ -477,9 +505,10 @@ pub fn user_message(
             continue;
         }
         match a.kind {
-            MediaKind::Image if skip > 0 => {
+            MediaKind::Image if skip > 0 && files.usable(&file.abs) => {
                 skip = skip.saturating_sub(1);
-                out.push_str(" — image, no longer shown; look at it again if you need it");
+                out.push_str(" — ");
+                out.push_str(NOT_SHOWN);
             }
             MediaKind::Image => match files.image(&file.abs, quality) {
                 Ok(url) => {
@@ -502,12 +531,125 @@ pub fn user_message(
     ChatMessage::user_with_images(out.trim_start(), urls)
 }
 
+/// How an image no longer shown to the model is described, an attachment's or a tool's.
+pub const NOT_SHOWN: &str = "image, no longer shown; look at it again if you need it";
+
+/// How many of `count` images, oldest first, go unshown so that at most `max` are shown:
+/// none up to `max`; past it the oldest go in steps of half of `max`, so the shown ones
+/// drop to about half and the request changes (and the server's prompt cache misses from
+/// that message on) only every few images, not with every new one.
+pub fn hidden_images(count: usize, max: usize) -> usize {
+    if count <= max {
+        return 0;
+    }
+    let step = (max / 2).max(1);
+    count.saturating_sub(max).div_ceil(step).saturating_mul(step).min(count)
+}
+
+/// The images tools showed in a turn that are still in its messages, by content (a hash of
+/// the URL, and how many times). They are kept to their own [`hidden_images`] budget,
+/// apart from the earlier messages' attachments, so a tool's image doesn't change (and
+/// break the server's prompt cache at) a message from before the turn.
+#[derive(Debug, Default)]
+pub struct ToolImages(HashMap<u64, usize>);
+
+fn url_hash(url: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    h.finish()
+}
+
+impl ToolImages {
+    /// `images` were added to the messages.
+    pub fn add(&mut self, images: &[String]) {
+        for u in images {
+            let n = self.0.entry(url_hash(u)).or_default();
+            *n = n.saturating_add(1);
+        }
+    }
+
+    /// Past `max` tool images in `messages`, the oldest go (see [`hidden_images`]), each
+    /// leaving a note. Which images are the tools' is told by content; one that's also
+    /// attached earlier counts as the tools' only in its newest places.
+    pub fn drop_old(&mut self, messages: &mut [ChatMessage], max: usize) {
+        let mut owed = self.0.clone();
+        // (message, image) of the tools' images, newest first.
+        let mut theirs: Vec<(usize, usize, u64)> = Vec::new();
+        for (i, m) in messages.iter().enumerate().rev() {
+            for (j, u) in m.images.iter().enumerate().rev() {
+                let h = url_hash(u);
+                if let Some(n) = owed.get_mut(&h).filter(|n| **n > 0) {
+                    *n = n.saturating_sub(1);
+                    theirs.push((i, j, h));
+                }
+            }
+        }
+        let drop = hidden_images(theirs.len(), max);
+        let mut doomed: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (i, j, h) in theirs.iter().rev().take(drop) {
+            doomed.entry(*i).or_default().push(*j);
+            if let Some(n) = self.0.get_mut(h) {
+                *n = n.saturating_sub(1);
+            }
+        }
+        self.0.retain(|_, n| *n > 0);
+        for (i, mut js) in doomed {
+            let Some(m) = messages.get_mut(i) else { continue };
+            js.sort_unstable_by(|a, b| b.cmp(a));
+            for j in js {
+                if j < m.images.len() {
+                    m.images.remove(j);
+                    m.content = Some(format!("{}\n[{NOT_SHOWN}]", m.content.take().unwrap_or_default()));
+                }
+            }
+        }
+    }
+}
+
+/// Which attachment images of a history are only named, by entry, and of the new message
+/// (`new`, the last of the history, not saved yet).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ImagePlan {
+    skip: BTreeMap<u64, usize>,
+    /// Images of the new message only named.
+    pub new: usize,
+}
+
+/// The [`ImagePlan`] for a history (`ids` maps its messages to `entries`) and the new
+/// message's attachments `new`: of all the images that can be shown, in order, the oldest
+/// [`hidden_images`] are only named. An image whose file is gone or can't be shown takes
+/// no place. The new message's images are made ready here (they go to the model now).
+pub fn plan_images(ids: &[u64], entries: &[Entry], new: &[MediaRef], workspace: &Path, files: &mut ModelFiles, quality: u8, max: usize) -> ImagePlan {
+    let images = |atts: &[MediaRef]| -> Vec<PathBuf> {
+        atts.iter().filter(|a| a.kind == MediaKind::Image).filter_map(|a| sandbox::resolve_follow(workspace, &a.path).ok()).map(|f| f.abs).collect()
+    };
+    let mut counts: Vec<(u64, usize)> = Vec::new();
+    for id in ids.iter().filter(|id| **id != 0) {
+        let Some(e) = entries.iter().find(|e| e.id == *id && e.role == byob_protocol::EntryRole::User && !e.attachments.is_empty()) else { continue };
+        counts.push((*id, images(&e.attachments).iter().filter(|f| files.usable(f)).count()));
+    }
+    let fresh = images(new).iter().filter(|f| files.usable(f) && files.image(f, quality).is_ok()).count();
+    let total = counts.iter().map(|(_, n)| *n).sum::<usize>().saturating_add(fresh);
+    let mut left = hidden_images(total, max);
+    let mut plan = ImagePlan::default();
+    for (id, n) in counts {
+        let skip = n.min(left);
+        left = left.saturating_sub(skip);
+        if skip > 0 {
+            plan.skip.insert(id, skip);
+        }
+    }
+    plan.new = fresh.min(left);
+    plan
+}
+
 /// Rebuilt history (`compact::history`, which names earlier attachments only) with each
 /// earlier user message that had attachments made again as [`user_message`] made it, from
 /// what it was first sent with (`sent`, by entry): its images go to the model again, in
-/// order, read from the files saved in the workspace. `ids` maps messages to entries; at
-/// most `max_images` images are shown, the newest. Files not kept in `files` yet are read up
-/// to [`MAX_REBUILD_READ`] bytes, the newest messages' first.
+/// order, read from the files saved in the workspace, but for those `shown` only names
+/// (see [`plan_images`]). `ids` maps messages to entries. Files not kept in `files` yet are
+/// read up to [`MAX_REBUILD_READ`] bytes, the newest messages' first.
 #[allow(clippy::too_many_arguments)]
 pub fn resend(
     history: &mut [ChatMessage],
@@ -517,22 +659,19 @@ pub fn resend(
     workspace: &Path,
     files: &mut ModelFiles,
     quality: u8,
-    max_images: usize,
+    shown: &ImagePlan,
 ) {
-    let mut room = max_images;
     files.allowance = Some(MAX_REBUILD_READ);
     for (m, id) in history.iter_mut().zip(ids).rev() {
         if *id == 0 {
             continue;
         }
         let Some(e) = entries.iter().find(|e| e.id == *id && e.role == byob_protocol::EntryRole::User && !e.attachments.is_empty()) else { continue };
-        let pictures = e.attachments.iter().filter(|a| a.kind == MediaKind::Image).count();
-        let shown = pictures.min(room);
-        room = room.saturating_sub(shown);
         let first = sent.get(id);
         let text = first.and_then(|s| s.text.as_deref()).unwrap_or(&e.content);
         let mut previews = first.map(|s| s.previews.clone()).unwrap_or_default();
-        *m = user_message(workspace, text, &e.attachments, &mut previews, files, quality, pictures.saturating_sub(shown));
+        let skip = shown.skip.get(id).copied().unwrap_or(0);
+        *m = user_message(workspace, text, &e.attachments, &mut previews, files, quality, skip);
     }
     files.allowance = None;
 }
@@ -794,7 +933,7 @@ mod tests {
         let entry = Entry { attachments: refs.clone(), ..entry(5, "look") };
         let sent = BTreeMap::from([(5, Sent { text: None, previews: first })]);
         let mut history = vec![ChatMessage::system("sys"), ChatMessage::user("look\n\n[Attached: uploads/t.csv]")];
-        resend(&mut history, &[0, 5], &[entry], &sent, d.path(), &mut files, 0, 8);
+        resend(&mut history, &[0, 5], &[entry], &sent, d.path(), &mut files, 0, &ImagePlan::default());
         assert_eq!(history[1], m);
     }
 
@@ -870,12 +1009,104 @@ mod tests {
             ids.push(i);
         }
         let mut files = ModelFiles::default();
-        resend(&mut history, &ids, &entries, &BTreeMap::new(), d.path(), &mut files, 0, 8);
+        resend(&mut history, &ids, &entries, &BTreeMap::new(), d.path(), &mut files, 0, &ImagePlan::default());
         let texts: Vec<&str> = history[1..].iter().map(|m| m.content.as_deref().unwrap()).collect();
         assert!(texts[0].contains("read it with read_file"), "the oldest is only named: {}", &texts[0][..200.min(texts[0].len())]);
         assert!(texts[1..].iter().all(|t| t.contains("table with")), "the newest three are previewed");
         // What was read is kept: the next rebuild reads only the one left.
-        resend(&mut history, &ids, &entries, &BTreeMap::new(), d.path(), &mut files, 0, 8);
+        resend(&mut history, &ids, &entries, &BTreeMap::new(), d.path(), &mut files, 0, &ImagePlan::default());
         assert!(history[1..].iter().all(|m| m.content.as_deref().unwrap().contains("table with")));
+    }
+
+    #[test]
+    fn images_are_hidden_in_steps_of_half_the_limit() {
+        let hidden: Vec<usize> = (0..=17).map(|n| hidden_images(n, 8)).collect();
+        assert_eq!(hidden, [0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12]);
+        assert_eq!(hidden_images(3, 0), 3);
+        assert_eq!(hidden_images(3, 1), 2);
+    }
+
+    /// The requests of a chat where each message attaches one image (`uploads/<i>.png`),
+    /// turn by turn: `[system, message 1, …, message n]` as sent at turn `n`.
+    fn image_chat(ws: &Path, turns: u64, files: &mut ModelFiles) -> Vec<Vec<ChatMessage>> {
+        std::fs::create_dir_all(ws.join("uploads")).unwrap();
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut requests = Vec::new();
+        for n in 1..=turns {
+            let path = format!("uploads/{n}.png");
+            std::fs::write(ws.join(&path), png(2 + n as u32, 2)).unwrap();
+            let new = vec![MediaRef::new(path, 10)];
+            let ids: Vec<u64> = std::iter::once(0).chain(1..n).chain([0]).collect();
+            let mut history: Vec<ChatMessage> = std::iter::once(ChatMessage::system("sys")).chain((1..=n).map(|_| ChatMessage::user("see"))).collect();
+            let plan = plan_images(&ids, &entries, &new, ws, files, 0, 8);
+            *history.last_mut().unwrap() = user_message(ws, "see", &new, &mut BTreeMap::new(), files, 0, plan.new);
+            resend(&mut history, &ids, &entries, &BTreeMap::new(), ws, files, 0, &plan);
+            entries.push(Entry { attachments: new, ..entry(n, "see") });
+            requests.push(history);
+        }
+        requests
+    }
+
+    /// Regression: past the limit, every new image pushed the oldest shown one out, so each
+    /// turn's request changed at an early message (a prompt cache miss from there on, every
+    /// time). The oldest go in steps of half the limit: the earlier messages change only
+    /// every few images.
+    #[test]
+    fn past_the_limit_earlier_messages_change_only_every_few_images() {
+        let d = tempfile::tempdir().unwrap();
+        let requests = image_chat(d.path(), 20, &mut ModelFiles::default());
+        let changed: Vec<usize> = requests.windows(2).enumerate().filter(|(_, w)| w[1][..w[0].len()] != w[0][..]).map(|(i, _)| i + 2).collect();
+        assert_eq!(changed, [9, 13, 17], "turns whose request changed before the new message");
+        for r in &requests {
+            let shown: usize = r.iter().map(|m| m.images.len()).sum();
+            assert!(shown <= 8 && (r.len() <= 9 || shown >= 5), "{shown} images of {}", r.len() - 1);
+        }
+    }
+
+    /// Regression: an attached image whose file was gone still took a place among those
+    /// shown, so one fewer was shown than could be.
+    #[test]
+    fn a_gone_image_takes_no_place() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = d.path();
+        std::fs::create_dir_all(ws.join("uploads")).unwrap();
+        let mut entries = Vec::new();
+        for i in 1..=9u64 {
+            let path = format!("uploads/{i}.png");
+            std::fs::write(ws.join(&path), png(2 + i as u32, 2)).unwrap();
+            entries.push(Entry { attachments: vec![MediaRef::new(path, 10)], ..entry(i, "see") });
+        }
+        std::fs::remove_file(ws.join("uploads/9.png")).unwrap();
+        std::fs::write(ws.join("uploads/8.png"), b"not a picture").unwrap();
+        let ids: Vec<u64> = (0..=9).collect();
+        let mut files = ModelFiles::default();
+        let mut history: Vec<ChatMessage> = std::iter::once(ChatMessage::system("sys")).chain((1..=9).map(|_| ChatMessage::user("see"))).collect();
+        // The broken one is found out the first time it's read.
+        let plan = plan_images(&ids, &entries, &[], ws, &mut files, 0, 8);
+        resend(&mut history, &ids, &entries, &BTreeMap::new(), ws, &mut files, 0, &plan);
+        let plan = plan_images(&ids, &entries, &[], ws, &mut files, 0, 8);
+        assert_eq!(plan, ImagePlan::default(), "seven images can be shown: none is hidden");
+        resend(&mut history, &ids, &entries, &BTreeMap::new(), ws, &mut files, 0, &plan);
+        assert_eq!(history.iter().map(|m| m.images.len()).sum::<usize>(), 7);
+    }
+
+    /// Tool images are dropped oldest first past the limit, in steps; an earlier message's
+    /// attachments stay, even one the same as a tool's image.
+    #[test]
+    fn old_tool_images_go_and_attachments_stay() {
+        let url = |i: usize| format!("data:image/png;base64,{i}");
+        let attached = ChatMessage::user_with_images("see", (0..8).map(url).collect());
+        let mut messages = vec![ChatMessage::system("sys"), attached.clone()];
+        let mut tools = ToolImages::default();
+        // The first tool image is the same as an attachment.
+        for i in [7, 100, 101, 102, 103, 104, 105, 106, 107] {
+            tools.add(&[url(i)]);
+            messages.push(ChatMessage::user_with_images("[The image(s) from the tool results above]", vec![url(i)]));
+            tools.drop_old(&mut messages, 8);
+            assert_eq!(messages[1], attached);
+        }
+        let shown: Vec<String> = messages[2..].iter().flat_map(|m| m.images.clone()).collect();
+        assert_eq!(shown, (103..=107).map(url).collect::<Vec<_>>(), "nine tool images: the oldest four went");
+        assert!(messages[2].content.as_deref().unwrap().ends_with(&format!("\n[{NOT_SHOWN}]")));
     }
 }

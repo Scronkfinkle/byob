@@ -241,7 +241,7 @@ Each one is a `request` with `method: "hook"` and `params` `{event, …}`:
 | event | params | reply `modify` fields |
 |---|---|---|
 | `before_prompt` | `chat`, `workspace`, `sections` [{`id`, `text`}] so far | `add` (texts or {`id`, `text`}, appended), `sections` (the whole new list) |
-| `before_request` | `entry`, `round`, `child`, `messages` (OpenAI format; `null` over 512 KiB), `tools` (names), `estimated_tokens`, `context_window` | `messages` (the whole list; images in a list a hook returns are dropped; without one, earlier attachments' images stay), `tools` (names to keep) |
+| `before_request` | `entry`, `round`, `child`, `messages` (OpenAI format, each image a placeholder line in its message's text, like `[image: image/jpeg, 120 KB]`; `null` over 512 KiB), `tools` (names), `estimated_tokens`, `context_window` | `messages` (the whole list; `content` a string or a list of `text` and `image_url` parts; a message sent back as it came keeps its images, found by its place or else by being the one like it; a changed one has only the images its parts carry), `tools` (names to keep) |
 | `before_tool_call` | `chat`, `workspace`, `tool`, `args`, `access` (read/write/network/execute), `child` | `args` (an object) |
 | `after_tool_call` | `chat`, `workspace`, `tool`, `args`, `result`, `failed`, `child` | `result` (text), `card` (a view tree shown on the step) |
 | `on_turn_end` | `entry`, `chat`, `workspace`, `answer`, `error`, `stopped` | (ignored) |

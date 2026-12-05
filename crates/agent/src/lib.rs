@@ -2155,9 +2155,17 @@ impl Engine {
         // The new message as the model gets it. What of that its entry doesn't hold (the text,
         // where it isn't the one typed; tables' previews) is kept with it, so later requests
         // send it the same.
+        // Which images are shown is worked out over the whole history with the new message,
+        // so that later turns, rebuilding it, show the same.
+        let shown = match self.live.get(&chat) {
+            Some(live) => {
+                attachments::plan_images(&ids, &live.entries, &attached, &workspace, &mut self.model_files, plan.image_quality, turn::MAX_LIVE_IMAGES)
+            }
+            None => attachments::ImagePlan::default(),
+        };
         let mut previews = BTreeMap::new();
         if let Some(last) = history.last_mut().filter(|_| !attached.is_empty()) {
-            *last = attachments::user_message(&workspace, &model_text, &attached, &mut previews, &mut self.model_files, plan.image_quality, 0);
+            *last = attachments::user_message(&workspace, &model_text, &attached, &mut previews, &mut self.model_files, plan.image_quality, shown.new);
         }
         let sent = attachments::Sent { text: (model_text != text).then(|| model_text.clone()), previews };
         let added = self
@@ -2166,10 +2174,8 @@ impl Engine {
         let reply = added.map_err(|e| format!("couldn't save the message: {e}"))?;
         // Earlier messages' attachments go along again as first sent (images included, read
         // from the saved files), so the request matches the one before it.
-        let new_images = attached.iter().filter(|a| a.kind == byob_protocol::MediaKind::Image).count();
         if let Some(live) = self.live.get(&chat) {
-            let room = turn::MAX_LIVE_IMAGES.saturating_sub(new_images);
-            attachments::resend(&mut history, &ids, &live.entries, &live.sent, &workspace, &mut self.model_files, plan.image_quality, room);
+            attachments::resend(&mut history, &ids, &live.entries, &live.sent, &workspace, &mut self.model_files, plan.image_quality, &shown);
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let steer = Arc::new(AtomicBool::new(false));
@@ -2448,7 +2454,8 @@ impl Engine {
     fn sent_history(&mut self, chat: &str, prompt: &str, quality: u8) -> Option<Vec<byob_llm::ChatMessage>> {
         let live = self.live.get(chat)?;
         let (mut messages, ids) = compact::history(&live.entries, latest(live), &live.sent, None, prompt);
-        attachments::resend(&mut messages, &ids, &live.entries, &live.sent, &live.workspace, &mut self.model_files, quality, turn::MAX_LIVE_IMAGES);
+        let shown = attachments::plan_images(&ids, &live.entries, &[], &live.workspace, &mut self.model_files, quality, turn::MAX_LIVE_IMAGES);
+        attachments::resend(&mut messages, &ids, &live.entries, &live.sent, &live.workspace, &mut self.model_files, quality, &shown);
         Some(messages)
     }
 

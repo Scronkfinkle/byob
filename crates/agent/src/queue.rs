@@ -127,8 +127,15 @@ impl Engine {
         // requests send it the same (see `begin_turn_with`).
         let quality = self.chat_settings(Some(&chat), None).effective.image_quality.value;
         let mut previews = BTreeMap::new();
-        let message = match self.live.get(&chat).map(|l| Arc::clone(&l.workspace)) {
-            Some(ws) => attachments::user_message(&ws, &text, &attached, &mut previews, &mut self.model_files, quality, 0),
+        // Its images are shown as later turns, rebuilding the history, will show them: the
+        // same plan over the chat's images, this message the newest.
+        let message = match self.live.get(&chat) {
+            Some(live) => {
+                let ws = Arc::clone(&live.workspace);
+                let (_, ids) = compact::history(&live.entries, crate::latest(live), &live.sent, None, "");
+                let shown = attachments::plan_images(&ids, &live.entries, &attached, &ws, &mut self.model_files, quality, turn::MAX_LIVE_IMAGES);
+                attachments::user_message(&ws, &text, &attached, &mut previews, &mut self.model_files, quality, shown.new)
+            }
             None => byob_llm::ChatMessage::user(text.as_str()),
         };
         let sent = attachments::Sent { text: None, previews };

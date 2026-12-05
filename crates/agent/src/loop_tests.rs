@@ -336,7 +336,7 @@ fn image_parts(req: &Value) -> (Vec<String>, usize) {
         let parts = m["content"].as_array().cloned().unwrap_or_default();
         urls.extend(parts.iter().filter_map(|p| p["image_url"]["url"].as_str().map(str::to_owned)));
         let text = parts.iter().filter_map(|p| p["text"].as_str()).chain(m["content"].as_str()).collect::<String>();
-        notes += text.matches("no longer kept").count();
+        notes += text.matches("no longer shown").count();
     }
     (urls, notes)
 }
@@ -481,10 +481,11 @@ fn images_from_tools_reach_the_model_and_only_the_latest_stay() {
     assert_eq!(last["role"], "user");
     assert_eq!(second[second.len() - 2]["role"], "tool");
     assert_eq!(image_parts(&reqs[1]), (vec!["data:image/png;base64,img0".to_owned()], 0));
-    // The final request keeps the latest eight; the two oldest leave a note.
+    // Past eight, the oldest go four at a time (so earlier messages change only every few
+    // images), each leaving a note: the final request keeps the latest six.
     let (urls, notes) = image_parts(reqs.last().unwrap());
-    let want: Vec<String> = (2..9).chain([8]).map(|i| format!("data:image/png;base64,img{i}")).collect();
-    assert_eq!((urls, notes), (want, 2));
+    let want: Vec<String> = (4..9).chain([8]).map(|i| format!("data:image/png;base64,img{i}")).collect();
+    assert_eq!((urls, notes), (want, 4));
 }
 
 #[test]
