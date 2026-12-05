@@ -49,6 +49,25 @@ impl Policy {
         }
     }
 
+    /// The stricter of `self` and `other`, per access level (a run within two limits: a
+    /// companion's and its watch's).
+    #[must_use]
+    pub fn tighter(self, other: Self) -> Self {
+        let strict = |r: Rule| match r {
+            Rule::Allow => 0,
+            Rule::Ask => 1,
+            Rule::Deny => 2,
+        };
+        let pick = |a: Rule, b: Rule| if strict(b) > strict(a) { b } else { a };
+        Self {
+            read: pick(self.read, other.read),
+            write: pick(self.write, other.write),
+            network: pick(self.network, other.network),
+            execute: pick(self.execute, other.execute),
+            yolo: self.yolo && other.yolo,
+        }
+    }
+
     pub fn rule(&self, access: ToolAccess) -> Rule {
         match access {
             ToolAccess::Read => self.read,
@@ -97,6 +116,17 @@ pub fn decide_ask(policy: &Policy, granted: bool, access: ToolAccess, ask: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tighter_of_two_policies_is_the_stricter_per_level() {
+        use byob_types::config::Approvals;
+        let edits = Policy::for_approvals(Approvals::AllowEdits);
+        let read = Policy::for_approvals(Approvals::ReadOnly);
+        assert_eq!(edits.tighter(read), read);
+        assert_eq!(read.tighter(edits), read);
+        assert_eq!(Policy::YOLO.tighter(Policy::ALLOW_ALL), Policy::ALLOW_ALL);
+        assert_eq!(Policy::ALLOW_ALL.tighter(edits), edits);
+    }
 
     #[test]
     fn questions_skip_grants_and_must_confirm_calls_always_ask() {

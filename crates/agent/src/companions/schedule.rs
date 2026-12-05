@@ -2,7 +2,7 @@
 //! (nothing here schedules on its own; see [`crate::routines`]).
 //!
 //! - **Check-in.** A new companion gets one routine of its own, "Check-in" (id
-//!   `<companion>-check-in`): daily at 08:00 in its zone, Found, missed Once, its unattended
+//!   `<companion>--check-in`, which no routine's name makes): daily at 08:00 in its zone, Found, missed Once, its unattended
 //!   mode and its channels, with [`CHECK_IN`] as instructions. Its run's message adds what
 //!   the companion's watches reported since the previous check-in started
 //!   ([`since_last_digest`]). A check-in that reports is the digest: posted into the home chat
@@ -39,9 +39,10 @@ pub const WATCH_NOTE: &str = "(This is one of your watches. What you report goes
 const MINUTE_MS: i64 = 60_000;
 const DAY_MINUTES: i64 = 24 * 60;
 
-/// The id of companion `id`'s check-in routine.
+/// The id of companion `id`'s check-in routine. Ids made from names never have `--`, so a
+/// routine of the user's (say "Wren check-in") can't be taken for it.
 pub fn check_in_id(id: &str) -> String {
-    const TAIL: &str = "-check-in";
+    const TAIL: &str = "--check-in";
     let head: String = id.chars().take(MAX_ID_CHARS.saturating_sub(TAIL.len())).collect();
     format!("{head}{TAIL}")
 }
@@ -80,9 +81,15 @@ pub(crate) fn clamp(r: &mut Routine, c: &Companion) {
 /// check-in; otherwise its routines are kept within it.
 pub(crate) fn on_saved(e: &mut Engine, c: &Companion, created: bool) {
     if created {
+        let id = check_in_id(&c.id);
+        // Never in place of a routine that isn't its own.
+        if e.routines.list.get(&id).is_some_and(|r| r.companion.as_deref() != Some(c.id.as_str())) {
+            log::warn!("companion {}: the routine {id} isn't its own; no check-in made", c.id);
+            return;
+        }
         let zone = c.quiet.as_ref().and_then(|q| q.zone.clone());
         let r = Routine {
-            id: check_in_id(&c.id),
+            id,
             name: CHECK_IN_NAME.into(),
             instructions: CHECK_IN.into(),
             when: vec![Trigger::Schedule { rule: "FREQ=DAILY".into(), at: CHECK_IN_AT.into(), zone, start: None }],
@@ -198,18 +205,21 @@ pub(crate) fn quiet_until(e: &Engine, id: &str, at: i64) -> Option<i64> {
 }
 
 /// What the check-in `r` is told its watches found: the reports of its companion's other
-/// routines since the previous check-in started (all, before the first), newest first,
-/// at most [`MAX_DIGEST_BYTES`] (older ones beyond that as titles only).
+/// routines that came in since the previous check-in's message was made (or, after a
+/// restart, since that check-in started; all, before the first), newest first, at most
+/// [`MAX_DIGEST_BYTES`] (older ones beyond that as titles only). A report counts from when
+/// its run finished: a watch that ran across a check-in is in the next one.
 pub(crate) fn since_last_digest(e: &Engine, r: &Routine) -> String {
     let Some(cid) = r.companion.as_deref() else { return String::new() };
     let ran = |x: &&byob_types::routine::RunRecord| {
         !matches!(x.status, RunStatus::Skipped | RunStatus::Queued) && !(x.status == RunStatus::Failed && x.chat.is_none() && x.report.is_none())
     };
-    let since = e.routines.logs.get(&r.id).and_then(|l| l.runs.iter().rev().find(ran)).map(|x| x.started);
+    let since =
+        e.routines.digest_from.get(&r.id).copied().or_else(|| e.routines.logs.get(&r.id).and_then(|l| l.runs.iter().rev().find(ran)).map(|x| x.started));
     let mut found: Vec<(i64, String, Report)> = Vec::new();
     for w in e.routines.list.items().iter().filter(|w| w.companion.as_deref() == Some(cid) && w.id != r.id) {
         let Some(log) = e.routines.logs.get(&w.id) else { continue };
-        for run in log.runs.iter().filter(|x| since.is_none_or(|s| x.started >= s)) {
+        for run in log.runs.iter().filter(|x| since.is_none_or(|s| x.finished.unwrap_or(x.started) >= s)) {
             if let Some(rep) = &run.report {
                 found.push((run.started, w.name.clone(), rep.clone()));
             }
@@ -322,12 +332,13 @@ mod tests {
 
     #[test]
     fn check_in_ids_fit() {
-        assert_eq!(check_in_id("wren"), "wren-check-in");
+        assert_eq!(check_in_id("wren"), "wren--check-in");
+        assert_ne!(byob_types::routine::new_id("Wren check-in", |_| false), check_in_id("wren"), "no name makes it");
         let long = "a".repeat(MAX_ID_CHARS);
         let id = check_in_id(&long);
         assert_eq!(id.len(), MAX_ID_CHARS);
         assert!(byob_types::routine::id_ok(&id));
-        let r = Routine { id: "wren-check-in".into(), companion: Some("wren".into()), ..Routine::default() };
+        let r = Routine { id: "wren--check-in".into(), companion: Some("wren".into()), ..Routine::default() };
         assert!(is_check_in(&r));
         assert!(!is_check_in(&Routine { companion: None, ..r.clone() }));
         assert!(!is_check_in(&Routine { id: "mail".into(), ..r }));
@@ -349,7 +360,7 @@ mod tests {
         clamp(&mut tight, &c);
         assert_eq!(tight.allowed, Approvals::ReadOnly, "tighter stays");
         let yolo = Companion { unattended: Approvals::Yolo, channels: vec!["desktop".into(), "phone".into()], ..c };
-        let mut check = Routine { id: "wren-check-in".into(), companion: Some("wren".into()), ..Routine::default() };
+        let mut check = Routine { id: "wren--check-in".into(), companion: Some("wren".into()), ..Routine::default() };
         clamp(&mut check, &yolo);
         assert_eq!((check.allowed, check.channels.len()), (Approvals::AllowAll, 2), "never Never ask; its channels exactly");
     }

@@ -17,7 +17,7 @@ use super::routines::{Time, at, daily};
 use super::*;
 use crate::companions::schedule::WATCH_NOTE;
 
-const CHECK_IN: &str = "wren-check-in";
+const CHECK_IN: &str = "wren--check-in";
 
 /// Wren, quiet from 22:00 to 7:00 UTC (and so on UTC: its check-in is at 8:00 UTC).
 fn wren() -> Companion {
@@ -312,5 +312,132 @@ fn a_plugins_trigger_on_a_watch_wakes_its_companion() {
     assert_eq!((runs[0].cause, runs[0].status), (RunCause::Plugin, RunStatus::Quiet));
     let items = w.activity_has("wren", "woke");
     assert!(items.iter().any(|i| i.kind == "woke" && i.chat == runs[0].chat), "{items:?}");
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// A watch saved read only stays read only in its runs, even when its companion may change
+/// files on its own: the run is within both.
+#[test]
+fn a_watch_runs_within_its_own_allowed_too() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    w.save_companion(Companion { unattended: Approvals::AllowEdits, ..wren() });
+    let look = w.save(Routine { when: Vec::new(), allowed: Approvals::ReadOnly, ..watch("Look", "07:00") });
+    assert_eq!(look.allowed, Approvals::ReadOnly);
+    w.model.calls("write_file", json!({"path": "notes.md", "content": "x"}));
+    w.model.says("Couldn't.");
+    w.tell(ClientMsg::RunRoutine { id: look.id.clone() });
+    let (_, _, _, _, body, step) = w.companion_event(|e| e.2 == CompanionEventKind::Waiting);
+    assert!(body.contains("notes.md"), "the watch is read only: the write waits: {body}");
+    w.tell(ClientMsg::Approve { step: step.unwrap(), answer: ApprovalAnswer::Deny });
+    assert_eq!(w.finished(&look.id)[0].status, RunStatus::Quiet);
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// A routine of the user's whose name makes the id a check-in would have ("Wren check-in")
+/// stays theirs when a companion named Wren is made.
+#[test]
+fn a_users_routine_named_like_a_check_in_stays_theirs() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    let mine = w.save(daily("Wren check-in", "09:00"));
+    w.save_companion(wren());
+    let items = w.routines_where(|items| items.iter().any(|v| v.routine.id == CHECK_IN));
+    let kept = items.iter().find(|v| v.routine.id == mine.id).unwrap().routine.clone();
+    assert_eq!(kept, mine, "untouched");
+    assert_eq!(items.len(), 2);
+}
+
+/// A watch that reports after a check-in's message was made (the check-in waited for it to
+/// finish) is in the next day's digest: no report falls between two.
+#[test]
+fn a_watch_report_that_comes_in_while_the_check_in_waits_is_in_the_next_digest() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    w.save_companion(wren());
+    let tests = w.save(Routine { when: Vec::new(), ..watch("Tests", "07:00") });
+    w.model.calls("write_file", json!({"path": "notes.md", "content": "x"}));
+    w.model.calls("report", json!({"title": "Two test failures", "body": "test_a and test_b"}));
+    w.model.says("Reported.");
+    time.set("2026-11-24 07:59");
+    w.tell(ClientMsg::RunRoutine { id: tests.id.clone() });
+    let step = w.companion_event(|e| e.2 == CompanionEventKind::Waiting).5.unwrap();
+    // 8:00: the check-in is due while the watch waits; it waits for Wren.
+    time.set("2026-11-24 08:00");
+    w.settle();
+    w.model.answers(|r| {
+        let text = r.user_texts().join("\n");
+        assert!(text.contains("your watches reported nothing"), "made at 8:00, before the report: {text}");
+        Answer::text("Nothing to tell.")
+    });
+    time.set("2026-11-24 08:05");
+    w.tell(ClientMsg::Approve { step, answer: ApprovalAnswer::Deny });
+    assert_eq!(w.finished(&tests.id)[0].status, RunStatus::Reported);
+    w.finished(CHECK_IN);
+    w.model.answers(|r| {
+        let text = r.user_texts().join("\n");
+        assert!(text.contains("Tests: Two test failures"), "the next digest has it: {text}");
+        Answer::text("Nothing to tell.")
+    });
+    time.set("2026-11-25 08:00");
+    w.routines_where(|items| {
+        items.iter().any(|v| v.routine.id == CHECK_IN && v.last_run.as_ref().is_some_and(|r| r.started >= ms("2026-11-25 08:00") && !r.status.active()))
+    });
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// After a watch's run, a message in its chat is the companion's turn (its persona), like one
+/// in its home chat.
+#[test]
+fn a_message_in_a_watchs_run_chat_is_its_companions_turn() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    w.save_companion(wren());
+    let look = w.save(Routine { when: Vec::new(), ..watch("Look", "07:00") });
+    w.model.says("Nothing new.");
+    w.tell(ClientMsg::RunRoutine { id: look.id.clone() });
+    let chat = w.finished(&look.id)[0].chat.clone().unwrap();
+    assert_eq!(w.store().chat(&chat).unwrap().unwrap().origin.as_deref(), Some(look.id.as_str()));
+    w.open_chat(&chat);
+    w.model.answers(|r| {
+        assert!(r.system().contains("## You are Wren"), "{}", r.system());
+        Answer::text("I looked at the mail.")
+    });
+    w.tell(ClientMsg::SendMessage { text: "What did you look at?".into(), attachments: vec![] });
+    w.wait(|m| matches!(m, ServerMsg::EntryFinished { .. }).then_some(()));
+    let last = w.store().messages(&chat).unwrap().into_iter().last().unwrap();
+    assert_eq!(last.actor.as_deref(), Some("wren"));
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// Two companions' watches waiting on approvals don't hold up an ordinary routine's run: the
+/// routines' pool counts only ordinary runs.
+#[test]
+fn companions_watch_runs_leave_the_routines_pool_free() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    w.save_companion(wren());
+    w.save_companion(Companion { name: "Robin".into(), ..wren() });
+    let a = w.save(Routine { when: Vec::new(), ..watch("A", "07:00") });
+    let b = w.save(Routine { when: Vec::new(), companion: Some("robin".into()), ..watch("B", "07:00") });
+    w.model.calls("write_file", json!({"path": "a.md", "content": "a"}));
+    w.model.calls("write_file", json!({"path": "b.md", "content": "b"}));
+    w.tell(ClientMsg::RunRoutine { id: a.id.clone() });
+    let mut steps = vec![w.companion_event(|e| e.2 == CompanionEventKind::Waiting).5.unwrap()];
+    w.tell(ClientMsg::RunRoutine { id: b.id.clone() });
+    steps.push(w.companion_event(|e| e.2 == CompanionEventKind::Waiting).5.unwrap());
+    let plain = w.save(Routine { name: "Plain".into(), instructions: "Look around.".into(), ..Routine::default() });
+    w.model.says("Nothing new.");
+    w.tell(ClientMsg::RunRoutine { id: plain.id.clone() });
+    assert_eq!(w.finished(&plain.id)[0].status, RunStatus::Quiet);
+    w.model.says("Couldn't.");
+    w.model.says("Couldn't.");
+    for step in steps {
+        w.tell(ClientMsg::Approve { step, answer: ApprovalAnswer::Deny });
+    }
+    let done = |items: &[byob_protocol::routines::RoutineView], id: &str| {
+        items.iter().any(|v| v.routine.id == id && v.last_run.as_ref().is_some_and(|r| r.status == RunStatus::Quiet))
+    };
+    w.routines_where(|items| done(items, &a.id) && done(items, &b.id));
     assert_eq!(w.model.unused(), 0);
 }

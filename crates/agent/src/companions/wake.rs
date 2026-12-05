@@ -394,12 +394,18 @@ impl Engine {
             Arc::new(crate::messaging::TextMeTool { inbox: self.inbox.clone() }),
         ];
         tools.extend(wake.tools);
+        // A run of one of its routines: within the companion and within that routine (a watch
+        // saved read only stays read only, however much the companion may do).
+        let mut policy = self.companion_policy(&c, Attendance::Unattended, &eff);
+        if let Some(r) = wake.routine.as_deref().and_then(|r| self.routines.list.get(r)) {
+            policy = policy.tighter(crate::routines::run_policy(r.allowed));
+        }
         let setup = crate::RunSetup {
             routine: wake.routine.clone(),
             actor: Some(id.to_owned()),
             wake: Some(wid),
             note: persona::unattended_note(&c, &wake.cause, zone.as_deref(), now),
-            policy: self.companion_policy(&c, Attendance::Unattended, &eff),
+            policy,
             tools,
         };
         let entry = match self.begin_turn_with(&chat, wake.text.clone(), Vec::new(), Some(setup)) {

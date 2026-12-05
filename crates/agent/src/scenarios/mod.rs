@@ -496,6 +496,16 @@ pub(crate) struct World {
     pub(crate) seen: Seen,
 }
 
+/// A check in a scripted answer that failed fails the scenario at its end too, not only when
+/// it sent a message itself ([`World::send`]): routine runs and wakes ask the model without it.
+impl Drop for World {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.model.check();
+        }
+    }
+}
+
 impl World {
     pub(crate) fn new() -> Self {
         Self::with(|_| {})

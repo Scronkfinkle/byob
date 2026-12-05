@@ -193,13 +193,19 @@ impl Engine {
     }
 
     /// The companion a turn in `chat` would belong to: the one of the turn running there,
-    /// else the one whose chat it is (`companion:<id>`).
+    /// else the one whose chat it is (`companion:<id>`, or a run of one of its watches, whose
+    /// chat keeps its routine's id).
     pub(crate) fn actor_of_chat(&self, chat: &str) -> Option<String> {
         if let Some(a) = self.turns.values().find(|t| t.chat == chat).and_then(|t| t.actor.as_ref()) {
             return Some(a.companion.clone());
         }
         let row = self.store.chat(chat).ok().flatten()?;
-        let id = Origin::parse(row.origin.as_deref()?).companion()?.to_owned();
+        let origin = Origin::parse(row.origin.as_deref()?);
+        let id = match (origin.companion(), origin.routine()) {
+            (Some(c), _) => c.to_owned(),
+            (None, Some(r)) => self.routines.list.get(r)?.companion.clone()?,
+            (None, None) => return None,
+        };
         self.companion(&id).is_some().then_some(id)
     }
 

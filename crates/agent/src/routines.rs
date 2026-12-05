@@ -276,6 +276,8 @@ pub(crate) struct Waking {
     slot: Option<i64>,
     /// The wake waiting in the companions' queue (`None`: it's being started now).
     pub(crate) wake: Option<u64>,
+    /// When its message was made (a check-in's digest has what was reported until then).
+    made: i64,
 }
 
 impl Active {
@@ -310,6 +312,9 @@ pub(crate) struct Routines {
     pub(crate) owned_runs: BTreeMap<String, String>,
     /// Digests waiting to be posted into a home chat that was busy: (companion, update).
     pub(crate) held_digests: Vec<(String, crate::companions::Update)>,
+    /// By check-in: when the message of its latest run that started was made (its next
+    /// digest has what was reported from then on; see `schedule::since_last_digest`).
+    pub(crate) digest_from: BTreeMap<String, i64>,
 }
 
 impl Routines {
@@ -361,6 +366,7 @@ impl Routines {
             postponed: BTreeMap::new(),
             owned_runs: BTreeMap::new(),
             held_digests: Vec::new(),
+            digest_from: BTreeMap::new(),
         };
         r.refresh_wake();
         r
@@ -598,6 +604,7 @@ impl Engine {
         self.routines.queue.retain(|w| w.routine != id);
         self.routines.waking.remove(id);
         self.routines.postponed.remove(id);
+        self.routines.digest_from.remove(id);
         self.release_run_chats(id);
         self.routines_changed();
         Ok(format!("Deleted the routine {:?} (its run chats stay).", r.name))
@@ -951,7 +958,7 @@ impl Engine {
         let mut wake = Wake::new(wake_cause, WakeChat::NewRun);
         wake.text = run_message_with(&r, self.routines.logs.get(id), fired, Some(&extra));
         wake.routine = Some(id.to_owned());
-        self.routines.waking.insert(id.to_owned(), Waking { cause, slot, wake: None });
+        self.routines.waking.insert(id.to_owned(), Waking { cause, slot, wake: None, made: now });
         match self.wake_companion(companion, wake) {
             Ok(ticket) => {
                 // Still waiting for a slot in the companions' pool: noted so it isn't started
@@ -976,7 +983,9 @@ impl Engine {
         let Some(w) = self.routines.waking.remove(id) else { return };
         let Some(r) = self.routines.list.get(id).cloned() else { return };
         let now = self.now_ms();
-        if !crate::companions::schedule::is_check_in(&r) {
+        if crate::companions::schedule::is_check_in(&r) {
+            self.routines.digest_from.insert(id.to_owned(), w.made);
+        } else {
             match self.store.set_chat_origin(chat, Some(&r.id)) {
                 Ok(()) => self.chat_changed(chat),
                 Err(e) => log::warn!("routine {id}: couldn't mark its run chat: {e}"),

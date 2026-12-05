@@ -283,7 +283,7 @@ fn wakes_keep_to_their_time_and_day_budgets() {
     c.budget.wakes_per_day = 2;
     w.save_companion(c);
     // Its 8:00 check-in would be one of the wakes counted here.
-    w.tell(ClientMsg::SetRoutineEnabled { id: "wren-check-in".into(), enabled: false });
+    w.tell(ClientMsg::SetRoutineEnabled { id: crate::companions::schedule::check_in_id("wren"), enabled: false });
     // Waits two hours for an approval (doesn't count), then works on slowly.
     w.model.calls("write_file", json!({"path": "a.md", "content": "a"}));
     w.model.answers(|_| Answer::text("still reading the mail ".repeat(400)).slowly(Duration::from_millis(20)));

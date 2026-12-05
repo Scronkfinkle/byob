@@ -2203,8 +2203,12 @@ impl Engine {
         self.chat_prompts.insert(chat.clone(), chat_prompt.clone());
         let compaction = self.compact_options(eff);
         let policy = match (actor.as_ref().and_then(|a| self.companion(&a.companion).map(|c| (a, c))), &run) {
-            // A companion's own work always runs under its unattended rules.
-            (Some((a, c)), _) if a.unattended() => self.companion_policy(c, companions::Attendance::Unattended, eff),
+            // A companion's own work always runs under its unattended rules (and a run of its
+            // routine within that routine's too: the setup's).
+            (Some((a, c)), r) if a.unattended() => {
+                let p = self.companion_policy(c, companions::Attendance::Unattended, eff);
+                r.as_ref().map_or(p, |r| p.tighter(r.policy))
+            }
             (_, Some(r)) => r.policy,
             (Some((a, c)), None) => self.companion_policy(c, a.attendance, eff),
             (None, None) => self.policy_for(eff),
