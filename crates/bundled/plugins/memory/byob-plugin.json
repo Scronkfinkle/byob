@@ -1,14 +1,22 @@
 {
   "id": "memory",
   "name": "Memory",
-  "version": "1.0.0",
-  "description": "Notes kept across chats in plain Markdown you can edit: memory.md in your config folder (every chat) and .byob/memory.md in a workspace. Their start goes into the system prompt; the model adds and removes notes with remember and forget; the Memory pane shows and edits them.",
+  "version": "1.1.0",
+  "description": "Notes kept across chats in plain Markdown you can edit: memory.md in your config folder (every chat), .byob/memory.md in a workspace, and companions/<id>/memory.md for what each companion learned. Their start goes into the system prompt (a companion's newest notes, in its own turns); the model adds and removes notes with remember and forget; the Memory pane shows and edits them.",
   "icon": "brain",
   "backend": { "native": "memory" },
   "hooks": [
     {
       "event": "before_prompt",
       "priority": 350
+    },
+    {
+      "event": "before_prompt",
+      "priority": 660
+    },
+    {
+      "event": "before_tool_call",
+      "tools": ["remember", "forget"]
     }
   ],
   "views": [{ "site": "pane", "id": "memory", "title": "Memory", "icon": "brain" }],
@@ -23,7 +31,11 @@
         "type": "object",
         "properties": {
           "text": { "type": "string" },
-          "scope": { "type": "string", "enum": ["global", "workspace"], "description": "global (default): every chat; workspace: this project only." }
+          "scope": {
+            "type": "string",
+            "enum": ["global", "workspace", "companion"],
+            "description": "global (the default): every chat; workspace: this project only; companion: your own notes, only in a companion's turn (the default there)."
+          }
         },
         "required": ["text"]
       }
@@ -38,7 +50,7 @@
         "type": "object",
         "properties": {
           "text": { "type": "string" },
-          "scope": { "type": "string", "enum": ["global", "workspace"] }
+          "scope": { "type": "string", "enum": ["global", "workspace", "companion"] }
         },
         "required": ["text"]
       }

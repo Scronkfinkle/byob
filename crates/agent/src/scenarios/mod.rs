@@ -30,6 +30,7 @@ mod channels;
 mod chats;
 mod companion_heartbeat;
 mod companion_phone;
+mod companion_learning;
 mod companions;
 mod folders;
 mod images;

@@ -429,7 +429,7 @@ impl Engine {
     pub(crate) fn emit(&mut self, chat: &str, event: &str, data: Value) {
         // What happens in a companion's chats may count as feedback (see `companions::learn`).
         if !self.companions.list.companions.is_empty() && self.actor_of_chat(chat).is_some() {
-            crate::companions::learn::observe(self, event, &data);
+            crate::companions::learn::observe(self, chat, event, &data);
         }
         if self.ext.as_ref().is_none_or(|e| e.backends.is_empty()) {
             return;

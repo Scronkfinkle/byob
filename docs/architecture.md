@@ -719,6 +719,23 @@ plugin. Switched off, the feature is hidden and nothing gets looser.
   chat; held while a reply runs there), `CompanionEvent::Reported` and the routine's
   `phone_report`. `create_routine` in a companion's turn makes its watch; `list_routines` there
   lists its watches first.
+- **Learning** (`companions/learn.rs`). Feedback (`ClientMsg::Feedback` on an entry of a
+  companion's chat or with its actor: signal `[a-z_]` up to 16, text up to 1000) is a line
+  `{n, at, chat, entry, signal, text, excerpt}` of `<data>/companions/<id>/feedback.jsonl`
+  (`JsonlLog`, the last 500), an activity item and the backend event `feedback`. `emit` hands
+  every event in a companion's chat to `learn::observe`, which records `message_rewound`
+  (`rewound`), `undone` and `approval_answered` with `deny` and no `reason` (`denied`; a
+  timeout or a stopped turn isn't the user's verdict). `learn::tick`: an awake companion with
+  5 lines it hasn't reflected on, or 1 that's a day old, outside its quiet hours and with wakes
+  left today (checked first, so a waiting reflection isn't noted as skipped), wakes
+  (`WakeCause::Reflect`, a new work chat) with `learn::REFLECT` and the newest 40 lines in a
+  fence longer than any backticks in them. Its notes go into its own memory through the
+  memory plugin (scope `companion`), whose `before_tool_call` hook allows that scope in its
+  turns, so the reflection runs under Read only without waiting. When it ends
+  (`learn::on_turn_finished`, from `companion_turn_finished`) the cursor in
+  `<data>/companions/<id>/learn.json` moves past the lines, notes it added get "(from
+  feedback, Dec 5)" if they lack it, and `CompanionEvent::Learned` ("Wren learned 2 things")
+  lists what it added and removed. A reflection that failed tries again an hour later.
 - **Seams** for the next parts, called by the core: `companions/schedule.rs` (above:
   `on_saved`, `on_deleted`, `tick`, `next_wake`, `on_wake_finished`, `notifies`),
   `companions/learn.rs` (`feedback`, `observe`, `tick`) and `companions/rooms.rs`
@@ -1332,6 +1349,16 @@ All three ship on and switch like any plugin; each tool schema is a few dozen to
   The `Memory` pane lists both files' notes with Forget buttons and an Add field, for the
   workspace of the chat the client last opened (`chat_opened` and view requests carry
   `workspace`).
+  A companion has its own file, `<config>/companions/<id>/memory.md` (`Scope::Companion`,
+  outside its project). In a request that carries `actor` (its turns) the default scope is
+  `companion`; elsewhere that scope is refused. A second `before_prompt` binding (priority
+  660, after the artifact list, so what it learns doesn't change the prompt ahead of the
+  instructions) adds `companion_memory` under "What you've learned:" in its turns only: the
+  newest 4 KB of its notes (the tail, unlike the shared files' start). A `before_tool_call`
+  binding on `remember`/`forget` answers allow for its own scope in its turns (a reflection
+  under Read only doesn't wait); global and workspace notes still go through the gate. In its
+  chats the pane shows a "What Wren has learned" card first (name from `companions.json`).
+  Notes never change what a companion may do.
 - **`plan`**: `update_plan(steps: [{text, status: pending|doing|done}])` (native tool,
   `byob_tools::plan`) replaces the chat's plan, kept in `<workspace>/.byob/plans/<chat>.json`,
   and shows it as a `byob.tree` card on its step. The native `before_request` hook `plan`

@@ -132,6 +132,8 @@ pub(crate) struct Companions {
     pub(crate) reports: BTreeMap<String, Report>,
     /// When each last worked (ms).
     pub(crate) last_active: BTreeMap<String, i64>,
+    /// Their feedback and reflections ([`learn`]).
+    pub(crate) learning: learn::Learning,
 }
 
 impl Companions {
@@ -139,7 +141,16 @@ impl Companions {
         let list = byob_store::Companions::load(paths.map(|p| p.config_dir.as_path()));
         let data = paths.map(|p| p.data_dir.join("companions"));
         let scratch = std::env::temp_dir().join(format!("byob-companions-{}", std::process::id()));
-        let mut c = Self { list, data, scratch, logs: BTreeMap::new(), wakes: wake::Wakes::default(), reports: BTreeMap::new(), last_active: BTreeMap::new() };
+        let mut c = Self {
+            list,
+            data,
+            scratch,
+            logs: BTreeMap::new(),
+            wakes: wake::Wakes::default(),
+            reports: BTreeMap::new(),
+            last_active: BTreeMap::new(),
+            learning: learn::Learning::default(),
+        };
         // Wakes in the last day count toward the budget after a restart too.
         let ids: Vec<String> = c.list.companions.iter().map(|x| x.id.clone()).collect();
         for id in ids {
@@ -885,6 +896,7 @@ impl Engine {
         }
         schedule::on_wake_finished(self, &outcome);
         rooms::on_turn_finished(self, &outcome);
+        learn::on_turn_finished(self, &outcome);
         self.start_queued_wakes();
         self.broadcast_companions();
     }

@@ -189,6 +189,16 @@ text. Only something a watch marks urgent reaches you at once. A wake that finds
 quiet. In its quiet hours (22:00 to 7:00 unless you change them) a check-in or watch that falls
 due waits for them to end and then runs once; a paused companion skips them.
 
+A companion learns from you. Give its messages a thumbs up or down, with a why if you like
+("skip the book sales"); going back and rewriting your message, undoing its changes and denying
+a step count too. Once it has five of these (or one that's a day old), outside its quiet hours,
+it looks back at them on its own and keeps short notes in its own memory, like "Don't include
+book sales in digests (from feedback, Dec 5)"; you hear "Wren learned 2 things". Its later
+replies follow them. The notes are plain Markdown in your config folder
+(`companions/<id>/memory.md`, never in its project): the Memory pane in its chat shows them
+under "What Wren has learned", where you can forget one or add your own. Notes never change what
+a companion may do. Looking back uses one of its wakes for the day.
+
 **In the background** (Settings → System): closing the window hides it to the tray and byob
 goes on, so routines and companions keep running (Keep running in the background: Always; or
 only When routines are on, which counts a companion that's awake, or Never). Its tray icon opens it again (a click) or quits it (its menu). Without a tray, open byob again: a second launch brings
