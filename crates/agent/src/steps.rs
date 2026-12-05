@@ -186,6 +186,7 @@ impl Engine {
                     log::error!("saving that a reply was undone: {e}");
                 }
                 self.artifacts_undone(&chat, &workspace);
+                crate::plugin_events::undone(self, &chat, entry);
                 let n = report.done.len();
                 let text = format!("Undid {n} change{}: {}.", if n == 1 { "" } else { "s" }, report.done.join("; "));
                 self.send_viewers(&chat, ServerMsg::Notice { level: NoticeLevel::Info, text });

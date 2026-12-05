@@ -64,6 +64,7 @@ mod native_backend_tests;
 pub mod natives;
 pub mod permissions;
 mod plan_hook;
+mod plugin_events;
 mod plugins;
 #[cfg(test)]
 mod profile_tests;
@@ -1871,6 +1872,9 @@ impl Engine {
             }
             self.routine_answered(entry);
         }
+        if let Some(c) = &chat {
+            plugin_events::approval_answered(self, c, entry, step_id, &step.tool, plugin_events::answer_word(answer), None);
+        }
         let scope = match answer {
             _ if self.run_of(entry).is_some() || companion.is_some() => None,
             // Questions and must-confirm calls are never granted for good.
@@ -1928,6 +1932,9 @@ impl Engine {
         let ids: Vec<u64> = self.pending.iter().filter(|(_, p)| which(p, self.turns.get(&p.entry))).map(|(id, _)| *id).collect();
         for id in ids {
             let Some(Pending { entry, mut step, reply, child, .. }) = self.pending.remove(&id) else { continue };
+            if let Some(c) = self.turns.get(&entry).map(|t| t.chat.clone()) {
+                plugin_events::approval_answered(self, &c, entry, id, &step.tool, "deny", Some(plugin_events::deny_reason(reason)));
+            }
             let _ = reply.send(turn::Verdict::Deny(reason.to_owned()));
             step.status = StepStatus::Denied;
             reason.clone_into(&mut step.detail);
@@ -1976,6 +1983,9 @@ impl Engine {
                 self.pending.insert(step.id, Pending { entry, step, reply, child, asked_at });
                 self.routine_waiting(entry, &title);
                 self.companion_waiting(entry, &shown);
+                if let Some(c) = self.turns.get(&entry).map(|t| t.chat.clone()) {
+                    plugin_events::approval_waiting(self, &c, entry, shown.id, &shown.tool, &title);
+                }
                 self.phone_waiting(entry, &shown);
             }
         }

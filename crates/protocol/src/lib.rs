@@ -37,7 +37,7 @@ pub use media::{MediaContent, MediaKind, MediaRef};
 pub use phone::{CAP_PHONE, PhoneState};
 pub use plugins::{
     BackendInfo, Extensions, PluginAction, PluginCard, PluginInfo, PluginLoadError, PluginOrigin, PluginScope, PluginSetting, PluginTest, RendererDecl,
-    ServerInfo, ServerState, SlashItem, SlashKind, StarterDecl,
+    ServerInfo, ServerState, SlashItem, SlashKind, StarterDecl, TriggerDecl,
 };
 pub use profiles::{CAP_PROFILES, Profile, ProfileList, ProfileTest, ProfileView};
 pub use queue::{ChatQueue, QueuePause, QueuedMessage};

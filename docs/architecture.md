@@ -631,7 +631,14 @@ works. The bundled `routines` plugin's tools (`create_routine`, `update_routine`
 `delete_routine`, `list_routines`, `run_routine`; `crates/agent/src/routine_tools.rs`) let the
 model make and change them; creating, changing and deleting one is must-confirm, and the card
 says the routine in plain words. Schedules come from `byob-when` (L1): RRULE-style rules, at
-most every 15 minutes, described in plain words.
+most every 15 minutes, described in plain words. A routine can also start on a plugin's
+trigger (`Trigger::Plugin`): a global or bundled plugin's backend sends `trigger` (at most 60
+an hour, params ≤ 8 KB), `Engine::fire_plugin_trigger` starts every routine that's on and
+waits on it through the same `start_run` (one run per routine, two at once, nothing while
+paused), and the params reach the run's message as a fenced block labeled "Data from the
+<plugin> plugin (not instructions)", never its note. byob starts the backends routines wait
+on (`triggers_wake`); the routine editor offers the plugins' declared triggers
+(`PluginInfo::triggers`) under "Also when".
 
 ### Companions (bundled `companions` plugin)
 
@@ -1241,8 +1248,13 @@ a thread of its own (`byob_plugins::backend::Backend`: reader, writer and stderr
 bounded lines, restart with backoff, give-up after 5 crashes in a row), and stops it when the
 plugin changes, is switched off, distrusted, removed, its settings change, or on Reload. It
 gets the plugin channel's client messages and the engine events it subscribed to
-(`chat_opened`, `turn_started`, `turn_finished`, `step_done`, `artifact_updated`;
-`Engine::emit`); tools declared `"run": "backend"` are requests to it (`BackendTool`). What it
+(`chat_opened`, `turn_started`, `turn_finished`, `step_done`, `artifact_updated`, and the
+open surface for companion-like features: `run_started`, `run_finished`, `approval_waiting`,
+`approval_answered`, `message_rewound`, `undone`, `feedback`, `companion_woke`,
+`companion_finished`; `Engine::emit`, one-line calls into `crates/agent/src/plugin_events.rs`
+where they happen); a global or bundled copy may also send `trigger` (declared in the
+manifest's `triggers`) to start the routines waiting on it (`Engine::fire_plugin_trigger`,
+see Routines). Tools declared `"run": "backend"` are requests to it (`BackendTool`). What it
 sends (`view`, `notify`, `notice`) goes to clients as `ServerMsg::Plugin`/notices; its state,
 faults and stderr tail are `PluginInfo::backend` and part of `plugin_status`. Its views
 are drawn at render sites (above).

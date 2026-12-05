@@ -73,6 +73,26 @@ pub struct Manifest {
     /// Ways byob reaches the user outside the app that its backend provides (`channels`),
     /// see [`ManifestChannel`].
     pub channels: Vec<ManifestChannel>,
+    /// Events its backend reports with a `trigger` message (`triggers`), so routines can start
+    /// on them; see [`TriggerDecl`].
+    pub triggers: Vec<TriggerDecl>,
+}
+
+/// Most triggers one plugin declares.
+pub const MAX_TRIGGER_DECLS: usize = 16;
+
+/// Something its backend reports that can start a routine (`triggers[]`): `{"id":
+/// "new_mail", "title": "New mail arrives", "description": "When a message lands in the
+/// inbox"}`. The declaration is what a UI offers in a routine's "when"; the backend fires it
+/// with `{"type": "trigger", "trigger": "new_mail", "params": {...}}` (see
+/// `docs/plugins-backend.md`). Read leniently: entries that don't fit are dropped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TriggerDecl {
+    /// `[a-z0-9_-]{1,48}`, unique in the plugin.
+    pub id: String,
+    /// What people read in the picker ("New mail arrives"); the id when left out.
+    pub title: String,
+    pub description: String,
 }
 
 /// Most channels one plugin declares.
@@ -231,7 +251,22 @@ pub struct ManifestView {
 /// Most `python.requirements` entries.
 pub const MAX_REQUIREMENTS: usize = 64;
 /// Engine events a backend may subscribe to (`backend.events`, or `subscribe` at run time).
-pub const BACKEND_EVENTS: [&str; 5] = ["chat_opened", "turn_started", "turn_finished", "step_done", "artifact_updated"];
+pub const BACKEND_EVENTS: [&str; 14] = [
+    "chat_opened",
+    "turn_started",
+    "turn_finished",
+    "step_done",
+    "artifact_updated",
+    "run_started",
+    "run_finished",
+    "approval_waiting",
+    "approval_answered",
+    "message_rewound",
+    "undone",
+    "feedback",
+    "companion_woke",
+    "companion_finished",
+];
 
 /// How to start a plugin's backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -642,7 +677,33 @@ fn parse(raw: &Value, builtin: bool) -> R<Manifest> {
         hooks,
         environments: parse_environments(r.get("environments"))?,
         channels: parse_channels(r.get("channels"), backend_some)?,
+        triggers: parse_triggers(r.get("triggers")),
     })
+}
+
+/// `[a-z0-9_-]{1,48}`
+pub fn trigger_id_ok(id: &str) -> bool {
+    (1..=48).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+/// `"triggers": [{"id", "title"?, "description"?}]`, leniently: what isn't a list is
+/// nothing, entries without a good id (or with one used before) are dropped, and only the
+/// first [`MAX_TRIGGER_DECLS`] good ones count.
+fn parse_triggers(v: Option<&Value>) -> Vec<TriggerDecl> {
+    let mut out: Vec<TriggerDecl> = Vec::new();
+    for o in v.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object) {
+        if out.len() >= MAX_TRIGGER_DECLS {
+            break;
+        }
+        let Some(id) = o.get("id").and_then(Value::as_str).map(str::trim).filter(|id| trigger_id_ok(id)) else { continue };
+        if out.iter().any(|t| t.id == id) {
+            continue;
+        }
+        let text = |k: &str, max: usize| o.get(k).and_then(Value::as_str).map(|s| truncate_chars(s.trim(), max)).unwrap_or_default();
+        let title = Some(text("title", 80)).filter(|t| !t.is_empty()).unwrap_or_else(|| id.to_owned());
+        out.push(TriggerDecl { id: id.to_owned(), title, description: text("description", 300) });
+    }
+    out
 }
 
 /// `"channels": [{"id", "title"?, "two_way"?, "buttons"?, "max_len"?, "pair"?}]`.
@@ -1331,7 +1392,7 @@ mod tests {
             ),
             (
                 json!({"id": "a", "name": "x", "backend": {"run": "b.py", "events": ["tick"]}}),
-                "byob-plugin.json: backend.events: \"tick\" isn't an engine event; use chat_opened, turn_started, turn_finished, step_done, artifact_updated",
+                "byob-plugin.json: backend.events: \"tick\" isn't an engine event; use chat_opened, turn_started, turn_finished, step_done, artifact_updated, run_started, run_finished, approval_waiting, approval_answered, message_rewound, undone, feedback, companion_woke, companion_finished",
             ),
             (
                 json!({"id": "a", "name": "x", "python": {"requirements": ["--index-url=http://x"]}}),
@@ -1386,6 +1447,37 @@ mod tests {
             let e = parse_user(raw).unwrap_err();
             assert!(e.contains(why), "{e}");
         }
+    }
+
+    #[test]
+    fn triggers_are_read_leniently_and_capped() {
+        let m = parse_user(json!({"id": "mailwatch", "name": "Mail watch", "backend": "b.py", "triggers": [
+            {"id": "new_mail", "title": "New mail arrives", "description": "When a message lands in the inbox"},
+            {"id": "digest"},
+            {"id": "Bad Id"},
+            {"id": "x/y"},
+            {"id": ""},
+            {"title": "no id"},
+            "not an object",
+            {"id": "new_mail", "title": "the same id again"},
+            {"id": "a".repeat(49)},
+        ]}))
+        .unwrap();
+        assert_eq!(
+            m.triggers,
+            [
+                TriggerDecl { id: "new_mail".into(), title: "New mail arrives".into(), description: "When a message lands in the inbox".into() },
+                TriggerDecl { id: "digest".into(), title: "digest".into(), description: String::new() },
+            ]
+        );
+        let many: Vec<Value> = (0..40).map(|i| json!({"id": format!("t{i}")})).collect();
+        let m = parse_user(json!({"id": "a", "name": "x", "backend": "b.py", "triggers": many})).unwrap();
+        assert_eq!(m.triggers.len(), MAX_TRIGGER_DECLS);
+        assert_eq!(m.triggers.last().map(|t| t.id.as_str()), Some("t15"));
+        // Not a list: none, and the manifest still loads.
+        assert!(parse_user(json!({"id": "a", "name": "x", "triggers": "new_mail"})).unwrap().triggers.is_empty());
+        assert!(parse_user(json!({"id": "a", "name": "x"})).unwrap().triggers.is_empty());
+        assert!(trigger_id_ok("new-mail_2") && !trigger_id_ok("New") && !trigger_id_ok(""));
     }
 
     #[test]

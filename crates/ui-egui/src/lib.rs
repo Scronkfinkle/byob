@@ -487,7 +487,8 @@ impl ByobApp {
         let main = list.and_then(|l| l.roles.get(byob_protocol::profiles::ROLE_MAIN).and_then(|id| l.get(id))).map(|p| p.profile.label().to_owned());
         let default_model = main.or_else(|| self.state.as_ref().map(|s| s.inference_model.clone())).unwrap_or_default();
         let phone = self.plugins.phone.state.as_ref().and_then(|s| s.phone.as_ref()).map(|p| p.title.clone());
-        routines::page::PageCtx { projects, models, default_model, phone }
+        let triggers = self.plugins.extensions().map(|e| routines::page::Offered::of(&e.plugins)).unwrap_or_default();
+        routines::page::PageCtx { projects, models, default_model, phone, triggers }
     }
 
     /// Above a run's chat: whose run it is and when, and the way to its routine.

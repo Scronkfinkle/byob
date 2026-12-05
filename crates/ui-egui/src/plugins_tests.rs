@@ -39,6 +39,7 @@ pub(crate) fn info(id: &str, scope: PluginScope, origin: PluginOrigin) -> Plugin
         superseded_by: None,
         fluid: None,
         logo: false,
+        triggers: vec![],
     }
 }
 

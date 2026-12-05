@@ -284,6 +284,7 @@ impl Engine {
                     {
                         log::warn!("plugin {plugin}: channel messages from a chat's or project's copy are ignored");
                     }
+                    "trigger" => self.backend_trigger(dir, plugin, chat.as_deref(), &msg),
                     "inbound" => self.channel_inbound(plugin, &msg),
                     "pair_claim" => self.channel_pair_claim(plugin, &msg),
                     "channel_status" => self.channel_status(plugin, &msg),
@@ -351,6 +352,61 @@ impl Engine {
                 }
             }
             Err(e) => fault(self, e),
+        }
+    }
+
+    /// A backend's `trigger` message: `{"trigger": id, "params": {...}}` starts every routine
+    /// that's on and waits on it (`Trigger::Plugin`). Only a global or bundled copy may
+    /// (a chat's or project's copy came with what the model or a repo wrote), params are at
+    /// most 8 KB, and at most [`crate::routines::MAX_TRIGGERS_PER_HOUR`] an hour; anything
+    /// else is a fault.
+    fn backend_trigger(&mut self, dir: &Path, plugin: &str, own_chat: Option<&str>, msg: &Value) {
+        let fault = |me: &Self, text: String| {
+            if let Some(e) = me.ext.as_ref().and_then(|e| e.backends.get(dir)) {
+                e.backend.report_fault(&format!("trigger: {text}"));
+            }
+            log::warn!("plugin {plugin}: trigger: {text}");
+        };
+        let in_project = self.ext.as_ref().and_then(|e| e.backends.get(dir)).is_some_and(|e| e.workspace.is_some());
+        if own_chat.is_some() || in_project {
+            return fault(self, "only a plugin installed for everyone (or built into byob) can start routines; a chat's or project's copy can't".into());
+        }
+        let Some(trigger) = msg.get("trigger").and_then(Value::as_str).filter(|t| byob_plugins::manifest::trigger_id_ok(t)) else {
+            return fault(self, "a message without a \"trigger\" id (lowercase letters, digits, _ and -)".into());
+        };
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        if serde_json::to_string(&params).map_or(usize::MAX, |s| s.len()) > byob_types::routine::MAX_TRIGGER_PARAMS_BYTES {
+            return fault(self, format!("params are limited to {} KB; {trigger} was dropped", byob_types::routine::MAX_TRIGGER_PARAMS_BYTES / 1024));
+        }
+        let now = self.now_ms();
+        if !self.routines.take_trigger(plugin, now) {
+            return fault(self, format!("more than {} triggers in an hour; {trigger} was dropped", crate::routines::MAX_TRIGGERS_PER_HOUR));
+        }
+        let n = self.fire_plugin_trigger(plugin, trigger, params);
+        log::info!("plugin {plugin}: trigger {trigger} started {n} routine run(s)");
+    }
+
+    /// Start the backends of global and bundled plugins some routine that's on waits on a
+    /// trigger of (they watch things on their own). On the first tick, and whenever plugins
+    /// or routines change.
+    pub(crate) fn triggers_wake(&mut self) {
+        let wanted = self.routines.trigger_plugins();
+        if wanted.is_empty() || self.ext.is_none() {
+            return;
+        }
+        let Some(c) = self.compose_for(None, None, false) else { return };
+        let dirs: Vec<PathBuf> = c
+            .infos
+            .iter()
+            .filter(|i| i.in_use() && i.enabled && i.trusted && matches!(i.scope, PluginScope::Global | PluginScope::Bundled) && wanted.contains(&i.id))
+            .map(|i| PathBuf::from(&i.dir))
+            .collect();
+        for dir in dirs {
+            if let Some(b) = self.ext.as_ref().and_then(|e| e.backends.get(&dir)).map(|e| Arc::clone(&e.backend))
+                && b.status().phase == Phase::Idle
+            {
+                b.start();
+            }
         }
     }
 

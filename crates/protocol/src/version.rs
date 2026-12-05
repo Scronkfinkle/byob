@@ -68,7 +68,8 @@ pub const PROTOCOL_MINOR: u32 = 25;
 // 25 — companions: `ClientMsg::{SaveCompanion, DeleteCompanion, SetCompanionAwake, WakeCompanion,
 // ListCompanionActivity}`, `ServerMsg::{Companions, CompanionActivity, CompanionEvent}` (cap
 // `companions`), `ClientMsg::Feedback` (cap `companion_feedback`), `ClientMsg::{SaveRoom,
-// DeleteRoom}` (cap `rooms`); `Entry::actor`, `WorkspaceSummary::companion`.
+// DeleteRoom}` (cap `rooms`); `Entry::actor`, `WorkspaceSummary::companion`;
+// plugin triggers: `PluginInfo::triggers` (manifest `triggers`, offered in a routine's "when").
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";

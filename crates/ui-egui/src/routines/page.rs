@@ -67,6 +67,54 @@ pub struct PageCtx {
     pub default_model: String,
     /// My phone is set up: the channel's name ("Telegram"); routines can offer Text me.
     pub phone: Option<String>,
+    /// What plugins can start a routine on (their declared triggers).
+    pub triggers: Vec<Offered>,
+}
+
+/// A trigger a switched-on plugin declares, as the "when" picker offers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offered {
+    pub plugin: String,
+    /// The plugin's name ("Mail watch").
+    pub plugin_name: String,
+    pub id: String,
+    /// "New mail arrives".
+    pub title: String,
+    pub description: String,
+}
+
+impl Offered {
+    /// Every trigger the plugins in use (switched on, global or built in) declare.
+    pub fn of(plugins: &[byob_protocol::PluginInfo]) -> Vec<Self> {
+        use byob_protocol::PluginScope;
+        let usable = |p: &&byob_protocol::PluginInfo| p.in_use() && p.enabled && p.trusted && matches!(p.scope, PluginScope::Global | PluginScope::Bundled);
+        plugins
+            .iter()
+            .filter(usable)
+            .flat_map(|p| {
+                p.triggers.iter().map(|t| Self {
+                    plugin: p.id.clone(),
+                    plugin_name: p.name.clone(),
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                    description: t.description.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// A plugin trigger in words: its title and plugin, as offered, or its ids.
+fn trigger_words(plugin: &str, trigger: &str, offered: &[Offered]) -> String {
+    match offered.iter().find(|o| o.plugin == plugin && o.id == trigger) {
+        Some(o) => format!("{} ({})", o.title, o.plugin_name),
+        None => format!("When {} ({plugin})", trigger.replace(['_', '-'], " ")),
+    }
+}
+
+/// The plugin triggers among `when`.
+fn plugin_triggers(when: &[Trigger]) -> Vec<Trigger> {
+    when.iter().filter(|t| matches!(t, Trigger::Plugin { .. })).cloned().collect()
 }
 
 /// The routine page's form.
@@ -79,6 +127,8 @@ pub struct Editor {
     pub name: String,
     pub instructions: String,
     pub when: When,
+    /// Plugin triggers it also starts on (`Trigger::Plugin`).
+    pub plugin_when: Vec<Trigger>,
     pub allowed: Approvals,
     pub tell: Tell,
     /// Tell me with a desktop notification.
@@ -103,6 +153,7 @@ impl Editor {
             name: r.name.clone(),
             instructions: r.instructions.clone(),
             when: When::of(&r.when),
+            plugin_when: plugin_triggers(&r.when),
             allowed: r.allowed,
             tell: r.tell,
             notify: r.channels.iter().any(|c| c == CHANNEL_DESKTOP),
@@ -136,15 +187,23 @@ impl Editor {
         self.id.is_empty()
     }
 
-    /// Its triggers: the saved ones while When is as it was (so a rule is kept word for
-    /// word), else the controls' schedule first and the other triggers after it.
+    /// Its triggers: the saved ones while When and the plugin triggers are as they were (so a
+    /// rule is kept word for word), else the schedules (the controls' first), the plugin
+    /// triggers, then those a newer byob wrote.
     fn triggers(&self) -> Result<Vec<Trigger>, String> {
-        if !self.is_new() && self.when == When::of(&self.saved.when) {
+        let same_schedule = !self.is_new() && self.when == When::of(&self.saved.when);
+        if same_schedule && self.plugin_when == plugin_triggers(&self.saved.when) {
             return Ok(self.saved.when.clone());
         }
-        let mut first = true;
-        let others = self.saved.when.iter().filter(|t| !matches!(t, Trigger::Schedule { .. }) || !std::mem::replace(&mut first, false)).cloned();
-        Ok(self.when.trigger()?.into_iter().chain(others).collect())
+        let schedules: Vec<Trigger> = if same_schedule {
+            self.saved.when.iter().filter(|t| matches!(t, Trigger::Schedule { .. })).cloned().collect()
+        } else {
+            let mut first = true;
+            let others = self.saved.when.iter().filter(|t| matches!(t, Trigger::Schedule { .. }) && !std::mem::replace(&mut first, false)).cloned();
+            self.when.trigger()?.into_iter().chain(others).collect()
+        };
+        let unknown = self.saved.when.iter().filter(|t| matches!(t, Trigger::Unknown)).cloned();
+        Ok(schedules.into_iter().chain(self.plugin_when.iter().cloned()).chain(unknown).collect())
     }
 
     /// The routine the form says, or what's missing.
@@ -372,6 +431,7 @@ impl Routines {
         });
         ui.add_space(18.0);
         when_field(ui, t, ed, view);
+        plugin_when_field(ui, t, ed, more);
         ui.add_space(20.0);
         label(ui, t, "It may, on its own");
         let mut choices = vec![Approvals::ReadOnly, Approvals::AllowEdits, Approvals::AllowAll];
@@ -624,6 +684,54 @@ fn when_field(ui: &mut Ui, t: &Tokens, ed: &mut Editor, view: Option<&RoutineVie
     if !text.is_empty() {
         ui.add_space(6.0);
         ui.add(egui::Label::new(RichText::new(text).small().color(t.text_faint)).wrap());
+    }
+}
+
+/// "Also when": the plugin triggers it starts on (each can go), and Add a plugin trigger for
+/// what the plugins in use declare. Nothing while there's neither.
+fn plugin_when_field(ui: &mut Ui, t: &Tokens, ed: &mut Editor, more: &PageCtx) {
+    let unused: Vec<&Offered> = more
+        .triggers
+        .iter()
+        .filter(|o| !ed.plugin_when.iter().any(|w| matches!(w, Trigger::Plugin { plugin, trigger, .. } if *plugin == o.plugin && *trigger == o.id)))
+        .collect();
+    if ed.plugin_when.is_empty() && unused.is_empty() {
+        return;
+    }
+    ui.add_space(12.0);
+    ui.label(RichText::new("Also when").small().color(t.text_dim));
+    ui.add_space(4.0);
+    let mut gone = None;
+    for (i, w) in ed.plugin_when.iter().enumerate() {
+        let Trigger::Plugin { plugin, trigger, .. } = w else { continue };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (dot, _) = ui.allocate_exact_size(vec2(7.0, ui.text_style_height(&egui::TextStyle::Body)), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 3.0, t.accent);
+            ui.label(RichText::new(trigger_words(plugin, trigger, &more.triggers)).color(t.text));
+            let x = ui.add(egui::Label::new(RichText::new("Remove").small().color(t.text_dim).underline()).sense(Sense::click()));
+            if x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("It no longer starts on this").clicked() {
+                gone = Some(i);
+            }
+        });
+    }
+    if let Some(i) = gone {
+        ed.plugin_when.remove(i);
+    }
+    // One trigger is the schedule's.
+    let room = ed.plugin_when.len().saturating_add(1) < byob_types::routine::MAX_TRIGGERS;
+    if !unused.is_empty() && room {
+        ui.add_space(4.0);
+        let names: Vec<String> = unused.iter().map(|o| format!("{} ({})", o.title, o.plugin_name)).collect();
+        if let Some(o) = pick(ui, t, "Add a plugin trigger", &names, None, 200.0).and_then(|i| unused.get(i)) {
+            ed.plugin_when.push(Trigger::Plugin { plugin: o.plugin.clone(), trigger: o.id.clone(), params: serde_json::Value::Null });
+        }
+        if ed.plugin_when.is_empty()
+            && let Some(h) = unused.iter().find(|o| !o.description.is_empty()).map(|o| o.description.clone())
+        {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(format!("For example: {h}.")).small().color(t.text_faint)).wrap());
+        }
     }
 }
 

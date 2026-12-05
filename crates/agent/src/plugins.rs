@@ -213,6 +213,7 @@ impl Engine {
         }
         self.sweep_views();
         self.channels_wake();
+        self.triggers_wake();
         self.broadcast_phone();
     }
 

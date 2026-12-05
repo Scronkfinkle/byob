@@ -14,9 +14,10 @@ impl Engine {
             fail(self, "a reply is still running in this chat; stop it first".into());
             return;
         }
-        let attached = match self.live(&chat) {
+        // What went (for the plugins that follow it): the message as it was, the replies after it.
+        let (attached, old_text, removed) = match self.live(&chat) {
             Ok(live) => match live.entries.iter().find(|e| e.id == entry && e.role == EntryRole::User) {
-                Some(e) => e.attachments.clone(),
+                Some(e) => (e.attachments.clone(), e.content.clone(), crate::plugin_events::answer_after(&live.entries, entry)),
                 None => {
                     fail(self, "that message isn't in this chat any more".into());
                     return;
@@ -32,6 +33,7 @@ impl Engine {
             fail(self, "there's nothing to send".into());
             return;
         }
+        crate::plugin_events::message_rewound(self, &chat, entry, &old_text, &text, &removed);
         if let Err(e) = self.store.delete_messages_from(&chat, chats::message_id(entry)) {
             fail(self, format!("couldn't go back: {e}"));
             return;

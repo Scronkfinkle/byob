@@ -212,6 +212,22 @@ pub struct PluginInfo {
     /// [`crate::ClientMsg::GetPluginLogo`] (17+, cap [`crate::version::CAP_PLUGIN_LOGOS`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub logo: bool,
+    /// What its backend reports that can start a routine (13.25+, manifest `triggers`): a
+    /// routine's "when" offers these as `Trigger::Plugin { plugin: id, trigger }`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<TriggerDecl>,
+}
+
+/// A trigger a plugin declares (manifest `triggers[]`): its backend fires it with a
+/// `trigger` message and every routine waiting on it starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerDecl {
+    /// `[a-z0-9_-]`, unique in its plugin.
+    pub id: String,
+    /// What the picker says ("New mail arrives").
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 impl PluginInfo {
@@ -455,7 +471,18 @@ mod tests {
             superseded_by: None,
             fluid: None,
             logo: false,
+            triggers: vec![TriggerDecl { id: "new_mail".into(), title: "New mail arrives".into(), description: String::new() }],
         }
+    }
+
+    /// An engine before 13.25 sends no `triggers`; one that has them round-trips.
+    #[test]
+    fn plugin_triggers_are_additive() {
+        let mut v = serde_json::to_value(info()).unwrap();
+        assert_eq!(v["triggers"], serde_json::json!([{"id": "new_mail", "title": "New mail arrives"}]));
+        v.as_object_mut().unwrap().remove("triggers");
+        let old: PluginInfo = serde_json::from_value(v).unwrap();
+        assert!(old.triggers.is_empty());
     }
 
     #[test]

@@ -37,6 +37,7 @@ mod sheets;
 mod steering;
 mod stopping;
 mod streams;
+mod triggers;
 mod undo;
 
 use std::collections::VecDeque;

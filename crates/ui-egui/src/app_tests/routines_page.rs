@@ -402,3 +402,44 @@ fn the_routine_card_reads_plainly() {
     click_text(&ctx, &mut app, 1100.0, "Create routine");
     assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::Approve { step: 7, answer: byob_protocol::ApprovalAnswer::Allow })));
 }
+
+/// The triggers plugins in use declare are offered under When: one picked is saved with the
+/// schedule (which stays word for word), shows by its title, and Remove takes it away again.
+/// A project's plugin isn't offered.
+#[test]
+fn the_editor_offers_the_triggers_plugins_declare() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_routines(four(sidebar::now_ms()));
+    let mut mail = plugins::tests::info("mailwatch", byob_protocol::PluginScope::Bundled, byob_protocol::PluginOrigin::Bundled);
+    "Mail watch".clone_into(&mut mail.name);
+    mail.triggers =
+        vec![byob_protocol::TriggerDecl { id: "new_mail".into(), title: "New mail arrives".into(), description: "When a message lands in the inbox".into() }];
+    let mut repo = plugins::tests::info("repowatch", byob_protocol::PluginScope::Workspace, byob_protocol::PluginOrigin::Repo);
+    repo.triggers = vec![byob_protocol::TriggerDecl { id: "pushed".into(), title: "Someone pushed".into(), description: String::new() }];
+    fake.inbox.lock().unwrap().push(ServerMsg::Extensions(Box::new(byob_protocol::Extensions { plugins: vec![mail, repo], ..Default::default() })));
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(app.open_panel("routine:loom"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(plugins::tests::has(&page, "Also when") && plugins::tests::has(&page, "For example: When a message lands in the inbox."));
+    let menu = click_text(&ctx, &mut app, 1100.0, "Add a plugin trigger");
+    assert!(!menu.iter().any(|t| t.0.contains("Someone pushed")), "a project's plugin can't start routines");
+    let page = click_text(&ctx, &mut app, 1100.0, "New mail arrives (Mail watch)");
+    assert!(plugins::tests::has(&page, "Remove"));
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Save");
+    let saved = crate::routines::page::sent_saves(&sent(&fake));
+    let mut want = sched("FREQ=DAILY");
+    want.push(Trigger::Plugin { plugin: "mailwatch".into(), trigger: "new_mail".into(), params: serde_json::Value::Null });
+    assert_eq!(saved.first().map(|r| r.when.clone()), Some(want));
+    // The engine has it: it shows by its title; Remove, Save.
+    let mut items = four(sidebar::now_ms());
+    items[0].routine = saved[0].clone();
+    fake.inbox.lock().unwrap().push(ServerMsg::Routines { items });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(plugins::tests::has(&page, "New mail arrives (Mail watch)") && !plugins::tests::has(&page, "Save"));
+    click_text(&ctx, &mut app, 1100.0, "Remove");
+    click_text(&ctx, &mut app, 1100.0, "Save");
+    let saved = crate::routines::page::sent_saves(&sent(&fake));
+    assert_eq!(saved.first().map(|r| r.when.clone()), Some(sched("FREQ=DAILY")));
+}

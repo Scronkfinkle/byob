@@ -321,6 +321,13 @@ def subscribe(*events):
     _send({"type": "subscribe", "events": list(events)})
 
 
+def trigger(id, params=None):
+    """Fire one of the manifest's triggers: every routine waiting on it starts, with params
+    (JSON, at most 8 KB) as data in its message. Global and built-in plugins only; at most
+    60 an hour."""
+    _send({"type": "trigger", "trigger": str(id), "params": params if params is not None else {}})
+
+
 def on_web(view_id=None):
     """A web view's messages: fn(msg, event). `msg` is what the page sent with
     byob.send(msg) or byob.call(msg); `event` has "view", "key", "client", "chat". For

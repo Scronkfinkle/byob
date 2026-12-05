@@ -638,6 +638,7 @@ fn new_info(id: &str, dir: &Path) -> PluginInfo {
         superseded_by: None,
         fluid: None,
         logo: false,
+        triggers: Vec::new(),
     }
 }
 

@@ -1200,6 +1200,11 @@ fn info(plugin: &Plugin, scope: PluginScope, input: &ComposeIn<'_>, tools: &[Str
             superseded_by: None,
             fluid: m.fluid.clone(),
             logo: logo_file(&plugin.dir).is_some(),
+            triggers: m
+                .triggers
+                .iter()
+                .map(|d| byob_protocol::TriggerDecl { id: d.id.clone(), title: d.title.clone(), description: d.description.clone() })
+                .collect(),
         }
     }
 }

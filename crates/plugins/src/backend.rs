@@ -1238,6 +1238,39 @@ mod tests {
         assert_eq!(*posted.lock().unwrap(), ["not json 0", "not json 99 (98 more)"]);
     }
 
+    /// Every engine event can be subscribed to at run time (the ones companions and
+    /// routines added too); a name byob doesn't have is still a fault, and the good names
+    /// in the same message still count.
+    #[test]
+    fn subscribing_to_each_engine_event_works_and_unknown_names_are_faults() {
+        let b = Backend::new("x", json!({"type": "init"}), &[], Box::new(|_: &dyn Fn() -> bool| Err("-".into())), Arc::new(|_| {}));
+        for e in crate::manifest::BACKEND_EVENTS {
+            handle_msg(&b.shared, json!({"type": "subscribe", "events": [e]}));
+            assert!(b.wants(e), "{e}");
+            assert!(b.status().faults.is_empty(), "{e}: {:?}", b.status().faults);
+        }
+        for e in [
+            "run_started",
+            "run_finished",
+            "approval_waiting",
+            "approval_answered",
+            "message_rewound",
+            "undone",
+            "feedback",
+            "companion_woke",
+            "companion_finished",
+        ] {
+            assert!(crate::manifest::BACKEND_EVENTS.contains(&e), "{e}");
+        }
+        handle_msg(&b.shared, json!({"type": "unsubscribe", "events": ["undone"]}));
+        assert!(!b.wants("undone"));
+        handle_msg(&b.shared, json!({"type": "subscribe", "events": ["undone", "approval_granted"]}));
+        assert!(b.wants("undone"), "the good name counts");
+        assert!(!b.wants("approval_granted"));
+        let faults = b.status().faults;
+        assert!(faults.len() == 1 && faults[0].contains("no such engine events: [\"approval_granted\"]"), "{faults:?}");
+    }
+
     /// A backend that stays starting until stopped; `true` in the flag once its
     /// preparation saw that.
     fn never_starts() -> (Backend, Arc<std::sync::atomic::AtomicBool>) {
