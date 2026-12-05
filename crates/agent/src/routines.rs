@@ -957,11 +957,11 @@ impl Engine {
         // The next waiting run, if any.
         while self.routines.active.len() < MAX_RUNNING {
             let Some(w) = self.routines.queue.pop_front() else { break };
-            // A scheduled run whose routine was turned off, or routines paused, while it
-            // waited: its slot passes (the tick notes it while paused; turning it back on
-            // starts from then).
+            // A scheduled or triggered run whose routine was turned off, or routines paused,
+            // while it waited: its slot (or trigger) passes (the tick notes it while paused;
+            // turning it back on starts from then). Only Run now still goes.
             let off = !self.routines.list.get(&w.routine).is_some_and(|r| r.enabled);
-            if w.cause == RunCause::Schedule && (off || self.routines.paused) {
+            if matches!(w.cause, RunCause::Schedule | RunCause::Plugin) && (off || self.routines.paused) {
                 continue;
             }
             self.start_run_with(&w.routine, w.cause, w.slot, w.fired);

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use byob_plugins::Embedded;
 use byob_plugins::native::{NativeBackend, NativeFactory, Outbox};
-use byob_protocol::routines::{Routine, RunStatus, Trigger};
+use byob_protocol::routines::{Routine, RoutineView, RunStatus, Trigger};
 use byob_protocol::{ApprovalAnswer, Extensions, PluginInfo};
 use byob_types::routine::RunCause;
 
@@ -255,6 +255,36 @@ fn a_trigger_for_a_routine_thats_off_or_paused_starts_nothing() {
     watcher.fire("probe", Value::Null);
     w.finished(&probe.id);
     assert!(w.runs(&sort.id).is_empty(), "off");
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// A triggered run waiting for a free slot (two runs go at once) doesn't start once its
+/// routine is turned off or routines are paused, like a scheduled one.
+#[test]
+fn a_triggered_run_waiting_its_turn_doesnt_start_once_off_or_paused() {
+    let time = Time::new("2026-11-24 07:00");
+    let (mut w, watcher) = world(&time);
+    let sort = w.save(on_trigger("Sort mail", "mailwatch", "new_mail"));
+    let probe = w.save(on_trigger("Probe", "mailwatch", "probe"));
+    for name in ["One", "Two"] {
+        w.save(daily(name, "08:00"));
+    }
+    for _ in 0..2 {
+        w.model.answers(|_| Answer::text("still looking around ".repeat(20)).slowly(Duration::from_millis(40)));
+    }
+    time.set("2026-11-24 08:00");
+    let busy = |v: &RoutineView| v.last_run.as_ref().is_some_and(|r| matches!(r.status, RunStatus::Running | RunStatus::Waiting));
+    w.routines_where(|items| items.iter().filter(|v| busy(v)).count() == 2);
+    watcher.fire("new_mail", json!({"subject": "waits"}));
+    watcher.fire("probe", json!({}));
+    let queued = |v: &RoutineView| v.last_run.as_ref().is_some_and(|r| r.status == RunStatus::Queued);
+    w.routines_where(|items| items.iter().filter(|v| queued(v)).count() == 2);
+    w.tell(ClientMsg::SetRoutineEnabled { id: sort.id.clone(), enabled: false });
+    w.tell(ClientMsg::PauseRoutines { paused: true });
+    w.routines_where(|items| items.iter().filter(|v| v.last_run.as_ref().is_some_and(|r| r.status == RunStatus::Quiet)).count() == 2);
+    w.settle();
+    assert!(w.runs(&sort.id).is_empty(), "turned off");
+    assert!(w.runs(&probe.id).is_empty(), "paused");
     assert_eq!(w.model.unused(), 0);
 }
 
