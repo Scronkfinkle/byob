@@ -2193,6 +2193,7 @@ impl Engine {
         let bench_on = composed.as_ref().is_some_and(|c| c.turn_tools_on.contains(bench::TOOL));
         // `update_goal` is offered while a plugin that names it (bundled `companions`) is on.
         let goal_tool_off = composed.as_ref().is_some_and(|c| c.turn_tools_off.contains(companions::tools::UPDATE_GOAL));
+        let hand_off_off = composed.as_ref().is_some_and(|c| c.turn_tools_off.contains(companions::rooms::HAND_OFF));
         let delegation = workspace_dir
             .as_deref()
             .filter(|_| eff.subagents.value && delegate_on)
@@ -2242,7 +2243,7 @@ impl Engine {
         });
         if let Some(a) = &actor {
             let goal_tool = !goal_tool_off;
-            extra.extend(self.actor_turn_tools(a, &chat, goal_tool));
+            extra.extend(self.actor_turn_tools(a, &chat, goal_tool, !hand_off_off));
         }
         // `/bench`: the call runs without the model.
         let scripted = bench::command(&text).filter(|_| bench_on).map(|args| byob_llm::ToolCall {

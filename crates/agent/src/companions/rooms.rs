@@ -83,10 +83,15 @@ impl Rooms {
     /// Whether `chat` may hand off another task at `now` (at most [`MAX_HANDOFFS_PER_HOUR`]
     /// in any hour).
     fn may_send(&mut self, chat: &str, now: i64) -> Result<(), String> {
+        // Chats that handed nothing off in the last hour are forgotten (each wake's work chat
+        // is a new one).
+        self.sent.retain(|_, times| {
+            while times.front().is_some_and(|t| now.saturating_sub(*t) >= HOUR_MS) {
+                times.pop_front();
+            }
+            !times.is_empty()
+        });
         let times = self.sent.entry(chat.to_owned()).or_default();
-        while times.front().is_some_and(|t| now.saturating_sub(*t) >= HOUR_MS) {
-            times.pop_front();
-        }
         if times.len() >= MAX_HANDOFFS_PER_HOUR {
             return Err(format!("this chat already handed off {MAX_HANDOFFS_PER_HOUR} tasks in the last hour; do it yourself or wait"));
         }
@@ -330,10 +335,15 @@ pub(crate) fn shape_history(e: &Engine, chat: &str, actor: &str, msgs: &mut Vec<
         *m = byob_llm::ChatMessage::user(format!("[{}]: {}", name_of(e, other), text.trim()));
         changed = true;
     }
-    if !changed {
-        return;
+    if changed {
+        join_neighbors(msgs, ids);
     }
-    // Stand-ins that kept roles alternating are in the way now; same roles join instead.
+}
+
+/// Stand-ins that kept roles alternating (`ids[i]` 0) are in the way once other companions'
+/// replies are user messages: they go, and neighbors of the same role join instead (`ids`
+/// kept aligned, a joined message counting as its later entry).
+fn join_neighbors(msgs: &mut Vec<byob_llm::ChatMessage>, ids: &mut Vec<u64>) {
     let stand_in =
         |m: &byob_llm::ChatMessage| matches!(m.content.as_deref(), Some(crate::compact::NO_REPLY | crate::compact::NO_MESSAGE)) && m.tool_calls.is_empty();
     let mut i = 1;
@@ -347,7 +357,12 @@ pub(crate) fn shape_history(e: &Engine, chat: &str, actor: &str, msgs: &mut Vec<
         let join = i >= 2 && msgs[i - 1].role == msgs[i].role && joinable(&msgs[i - 1]) && joinable(&msgs[i]);
         if join {
             let next = msgs.remove(i);
-            ids.remove(i);
+            // The joined message holds both entries: the later one is where it ends (what a
+            // compaction covering it goes through).
+            let next_id = ids.remove(i);
+            if let Some(prev_id) = ids.get_mut(i - 1) {
+                *prev_id = (*prev_id).max(next_id);
+            }
             let prev = &mut msgs[i - 1];
             let a = prev.content.take().unwrap_or_default();
             let b = next.content.unwrap_or_default();
@@ -422,18 +437,58 @@ pub(crate) fn on_turn_finished(e: &mut Engine, outcome: &WakeOutcome) {
     }
 }
 
-/// The engine's tick: results held for a chat that was busy go out once it's free.
+/// The engine's tick: hand-offs whose wake will never run are answered, and results held for
+/// a chat that was busy go out once it's free.
 pub(crate) fn tick(e: &mut Engine) {
+    if !e.companions.rooms.handoffs.is_empty() {
+        lost_handoffs(e);
+    }
     if !e.companions.rooms.held.is_empty() {
         post_held(e);
     }
 }
 
+/// Hand-offs whose wake neither waits nor runs (dropped from the queue: its companion was
+/// paused, deleted or over its budget; or it couldn't start) say so where they came from,
+/// which was told the result would come.
+fn lost_handoffs(e: &mut Engine) {
+    let lost: Vec<u64> = e
+        .companions
+        .rooms
+        .handoffs
+        .keys()
+        .copied()
+        .filter(|w| !e.companions.wakes.is_queued(*w) && !e.turns.values().any(|t| t.actor.as_ref().is_some_and(|a| a.wake == Some(*w))))
+        .collect();
+    for w in lost {
+        let Some(h) = e.companions.rooms.handoffs.remove(&w) else { continue };
+        let why = match e.companion(&h.to) {
+            None => format!("the {} was deleted", words::ONE),
+            Some(c) if !c.awake => format!("{} is paused", c.name),
+            Some(c) => format!("{} couldn't start on it (its wakes for the day may be used up); see its activity", c.name),
+        };
+        let cause = WakeCause::HandOff { from: name_of(e, &h.from), origin_chat: h.origin_chat.clone(), depth: h.depth };
+        let outcome = WakeOutcome {
+            companion: h.to.clone(),
+            chat: String::new(),
+            entry: 0,
+            wake: Some(w),
+            cause,
+            status: WakeStatus::Skipped(why),
+            answer: String::new(),
+            report: None,
+        };
+        handed_back(e, &h, &outcome);
+    }
+}
+
 /// Hand-off `h` ended with `outcome`: its result goes back to where it came from.
 fn handed_back(e: &mut Engine, h: &HandOff, outcome: &WakeOutcome) {
-    if !h.report_back || e.companion(&h.to).is_none() {
+    if !h.report_back {
         return;
     }
+    // A target deleted meanwhile: the result is posted as nobody's.
+    let target = e.companion(&h.to).is_some();
     let name = name_of(e, &h.to);
     let task = h.task.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
     let task = cut(task, 80);
@@ -453,14 +508,17 @@ fn handed_back(e: &mut Engine, h: &HandOff, outcome: &WakeOutcome) {
             (format!("{name} finished: {task}"), cut(&body, MAX_RESULT_CHARS))
         }
     };
-    let update = Update { actor: Some(h.to.clone()), kind: "handoff".into(), title: title.clone(), body: body.clone(), link: Some(outcome.chat.clone()) };
+    let link = Some(outcome.chat.clone()).filter(|c| !c.is_empty());
+    let update = Update { actor: target.then(|| h.to.clone()), kind: "handoff".into(), title: title.clone(), body: body.clone(), link };
     post_or_hold(e, &h.origin_chat, update);
     if e.companion(&h.from).is_some() {
         let at = e.now_ms();
         let item = ActivityItem { at, kind: "handed_back".into(), title: title.clone(), chat: Some(h.origin_chat.clone()), ..ActivityItem::default() };
         e.activity(&h.from, item);
     }
-    e.companion_event(&h.to, CompanionEventKind::HandedOff, Some(&h.origin_chat), title, body, None);
+    if target {
+        e.companion_event(&h.to, CompanionEventKind::HandedOff, Some(&h.origin_chat), title, body, None);
+    }
 }
 
 /// Post `update` to `chat` now, or once it's free.
@@ -642,6 +700,31 @@ mod tests {
         assert!(refused.contains("10 tasks in the last hour"), "{refused}");
         assert!(r.may_send("other", 10).is_ok(), "per chat");
         assert!(r.may_send("c", HOUR_MS).is_ok(), "an hour after the first, one more");
+        assert!(r.may_send("other", 3 * HOUR_MS).is_ok());
+        assert!(!r.sent.contains_key("c"), "chats quiet for an hour are forgotten");
+    }
+
+    /// Regression: a joined message kept the id of its first entry, so a compaction whose
+    /// split fell after it recorded it covered only up to that one, and the later entry it
+    /// had summarized came again after the summary.
+    #[test]
+    fn a_joined_message_counts_as_its_later_entry() {
+        use byob_llm::ChatMessage;
+        let mut msgs = vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user("@wren and @ada what now?"),
+            ChatMessage::user("[Wren]: The club meets Saturday."),
+            ChatMessage::assistant(crate::compact::NO_REPLY),
+            ChatMessage::user("[Ada]: Weed on Friday."),
+            ChatMessage::assistant("Fine."),
+            ChatMessage::user("next"),
+        ];
+        let mut ids = vec![0, 5, 6, 0, 7, 8, 0];
+        join_neighbors(&mut msgs, &mut ids);
+        let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "user"]);
+        assert_eq!(ids, [0, 7, 8, 0], "the joined user message ends at entry 7");
+        assert_eq!(msgs[1].content.as_deref(), Some("@wren and @ada what now?\n\n[Wren]: The club meets Saturday.\n\n[Ada]: Weed on Friday."));
     }
 
     #[test]

@@ -754,14 +754,17 @@ plugin. Switched off, the feature is hidden and nothing gets looser.
   built: other companions' replies become user messages `[Ada]: …` (their tool steps listed in
   words), stand-ins drop and same-role neighbors join, so roles alternate and `ids` stays
   aligned. `persona_extra` adds who else is in the room. Every companion turn gets `hand_off
-  {to, task ≤4000, report_back = true}` (read access) while another companion exists: it wakes
+  {to, task ≤4000, report_back = true}` (read access; a native turn tool the bundled
+  `companions` plugin names, so it goes with the plugin) while another companion exists: it wakes
   the target (`WakeCause::HandOff`, a new work chat, the task fenced after "Task from Ada:"),
   refusing itself, unknown names, depth > `MAX_HANDOFF_DEPTH` (3; a hand-off's depth is kept by
   the wake that took it) and more than `MAX_HANDOFFS_PER_HOUR` (10) from one chat, and answers
   at once. When that wake ends, `on_turn_finished` posts its answer (≤3000) back to the origin
   chat with `post_update` (actor the target, kind `handoff`, a link to its work chat; held
   while that chat is busy, posted on the next companion turn's end or tick) and sends
-  `CompanionEvent::HandedOff`.
+  `CompanionEvent::HandedOff`. A hand-off whose wake will never run (dropped from the queue
+  because its companion was paused, deleted or over budget, or it couldn't start) is answered
+  on the tick: "Wren didn't get to it", with why.
 - **Protocol 13.25** (`byob_protocol::companions`): caps `companions`, `companion_feedback`,
   `rooms`; `ServerMsg::Companions` after the Welcome and on change, `CompanionActivity`,
   `CompanionEvent` (`step` set for Waiting, answered with `ClientMsg::Approve`); a watch's runs

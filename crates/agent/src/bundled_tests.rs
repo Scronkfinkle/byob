@@ -173,7 +173,7 @@ fn bundled_plugins_load_with_no_files_on_disk() {
     );
     assert_eq!(
         c.infos.iter().find(|p| p.id == "companions").unwrap().tools,
-        ["create_companion", "update_companion", "delete_companion", "list_companions", "update_goal"]
+        ["create_companion", "update_companion", "delete_companion", "list_companions", "update_goal", "hand_off"]
     );
     let base: Vec<String> = byob_tools::builtin().specs().into_iter().map(|s| s.name).collect();
     assert_eq!(have, base);

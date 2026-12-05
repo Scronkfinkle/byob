@@ -794,12 +794,15 @@ impl Engine {
     }
 
     /// The tools a companion's turn gets on top of the chat's.
-    pub(crate) fn actor_turn_tools(&mut self, actor: &ActorTurn, chat: &str, goal_tool: bool) -> Vec<Arc<dyn byob_tools::Tool>> {
+    /// `goal_tool`, `hand_off`: whether a switched-on plugin (bundled `companions`) offers them.
+    pub(crate) fn actor_turn_tools(&mut self, actor: &ActorTurn, chat: &str, goal_tool: bool, hand_off: bool) -> Vec<Arc<dyn byob_tools::Tool>> {
         let mut out: Vec<Arc<dyn byob_tools::Tool>> = Vec::new();
         if goal_tool {
             out.push(Arc::new(tools::UpdateGoal { inbox: self.inbox.clone() }));
         }
-        out.extend(rooms::actor_tools(self, &actor.companion, chat));
+        if hand_off {
+            out.extend(rooms::actor_tools(self, &actor.companion, chat));
+        }
         out
     }
 

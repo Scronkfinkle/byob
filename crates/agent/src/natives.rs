@@ -82,6 +82,7 @@ impl Natives {
         n.turn_tools.insert(crate::delegate::TOOL.to_owned());
         n.turn_tools.insert(crate::bench::TOOL.to_owned());
         n.turn_tools.insert(crate::companions::tools::UPDATE_GOAL.to_owned());
+        n.turn_tools.insert(crate::companions::rooms::HAND_OFF.to_owned());
         n.environments.extend(["nix", "pixi", "mise", "container"].map(str::to_owned));
         n
     }

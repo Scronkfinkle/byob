@@ -120,6 +120,28 @@ fn a_room_answers_by_mention_or_lead_and_each_reads_the_others() {
     assert_eq!((row.origin, w.store().messages(&chat).unwrap().len()), (None, 5));
 }
 
+/// Regression: with the companions plugin off, `hand_off` was still offered in a companion's
+/// turn (the face goes with the plugin, like `update_goal`).
+#[test]
+fn with_the_plugin_off_there_is_no_hand_off() {
+    let (mut w, chat) = garden();
+    w.tell(ClientMsg::SetPluginEnabled { scope: byob_protocol::ConfigScope::Global, plugin: "companions".into(), enabled: Some(false) });
+    w.wait(|m| match m {
+        ServerMsg::Extensions(e) => e.plugins.iter().any(|p| p.id == "companions" && !p.enabled).then_some(()),
+        _ => None,
+    });
+    w.open_chat(&chat);
+    w.model.answers(|r| {
+        for t in ["hand_off", "update_goal"] {
+            assert!(!r.tools().contains(&t.to_owned()), "{t}: {:?}", r.tools());
+        }
+        Answer::text("Hi.")
+    });
+    let turn = w.send("hello");
+    assert_eq!(turn.reply.actor.as_deref(), Some("ada"), "still the room's");
+    w.model.check();
+}
+
 /// Who's asking in a hand-off story, by the persona in the request.
 fn who(r: &Request) -> &'static str {
     ["Ada", "Wren", "Robin", "Finch"].into_iter().find(|n| r.system().contains(&format!("## You are {n}\n"))).unwrap_or("?")
@@ -184,6 +206,49 @@ fn a_hand_off_wakes_the_other_and_its_result_comes_back_into_the_room() {
     assert!(row.workspace.join("shed.md").exists(), "Wren wrote it on its own computer");
     let saved = w.store().messages(&chat).unwrap();
     assert_eq!(saved.last().unwrap().actor.as_deref(), Some("wren"), "the result is Wren's in the room");
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// Regression: a hand-off whose wake waited for Wren (busy with a check-in) and was dropped
+/// when Wren was paused never answered: Ada had said the result would be posted, and nothing
+/// came. Now the room hears Wren didn't get to it.
+#[test]
+fn a_hand_off_that_never_runs_says_so_in_the_room() {
+    let (mut w, chat) = garden();
+    // Wren's check-in waits for the user with a write.
+    w.model.answers(|r| {
+        assert_eq!(who(r), "Wren");
+        Answer::call("write_file", json!({"path": "x.md", "content": "x"}))
+    });
+    w.tell(ClientMsg::WakeCompanion { id: "wren".into(), text: String::new() });
+    let step = w.wait(|m| match m {
+        ServerMsg::CompanionEvent { companion, kind: CompanionEventKind::Waiting, step, .. } if companion == "wren" => *step,
+        _ => None,
+    });
+    w.open_chat(&chat);
+    w.model.answers(|r| {
+        assert_eq!(who(r), "Ada");
+        Answer::call("hand_off", json!({"to": "Wren", "task": "Count the seed packets."}))
+    });
+    w.model.answers(|r| Answer::text(format!("Ada: {}", r.last_result())));
+    let ada = w.send("Have Wren count the seeds.");
+    assert!(ada.reply.content.contains("Handed to Wren (it starts as soon as it's free)"), "{}", ada.reply.content);
+    w.model.check();
+
+    w.tell(ClientMsg::SetCompanionAwake { id: "wren".into(), awake: false });
+    let posted = w.wait(|m| match m {
+        ServerMsg::EntryAdded(e) if e.content.contains("didn't get to it") => Some(e.clone()),
+        _ => None,
+    });
+    assert!(posted.content.starts_with("**Wren didn't get to it: Count the seed packets.**"), "{}", posted.content);
+    assert!(posted.content.contains("Wren is paused"), "{}", posted.content);
+    assert_eq!(posted.actor.as_deref(), Some("wren"));
+    assert_eq!(w.store().messages(&chat).unwrap().last().unwrap().actor.as_deref(), Some("wren"), "posted in the room");
+
+    // Wren's check-in ends as usual.
+    w.model.says("Couldn't.");
+    w.tell(ClientMsg::Approve { step, answer: ApprovalAnswer::Deny });
+    w.settle();
     assert_eq!(w.model.unused(), 0);
 }
 
