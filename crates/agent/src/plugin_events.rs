@@ -6,7 +6,8 @@
 //! - `approval_waiting {entry, step, tool, title}`: an approval card waits for a person.
 //! - `approval_answered {entry, step, tool, answer, reason?}`: it was answered (`allow`,
 //!   `always`, `always_everywhere`, `deny`), or denied without one (`answer: "deny"` with
-//!   `reason` `timeout`, nobody answered an unattended run's card in time, or `stopped`).
+//!   `reason` `timeout`, nobody answered an unattended run's or companion wake's card in
+//!   time, or `stopped`).
 //! - `message_rewound {entry, old_text, new_text, removed_answer}`: the user went back to
 //!   one of their messages and sent `new_text` instead; `removed_answer` is what the replies
 //!   after it said (at most [`MAX_REMOVED_ANSWER_CHARS`] characters, the start kept).
@@ -53,10 +54,10 @@ pub(crate) fn approval_answered(e: &mut Engine, chat: &str, entry: u64, step: u6
     e.emit(chat, "approval_answered", data);
 }
 
-/// Why `deny_pending` denied a card, in the event's words: nobody answered (the routines'
-/// timeout), else the turn stopped.
+/// Why `deny_pending` denied a card, in the event's words: nobody answered (a routine run's
+/// or a companion wake's timeout), else the turn stopped.
 pub(crate) fn deny_reason(reason: &str) -> &'static str {
-    if reason == crate::routines::NOBODY_ANSWERED { REASON_TIMEOUT } else { REASON_STOPPED }
+    if reason == crate::routines::NOBODY_ANSWERED || reason == crate::companions::wake::NOBODY_ANSWERED { REASON_TIMEOUT } else { REASON_STOPPED }
 }
 
 /// The user went back to their message `entry` in `chat` (`old_text`) and sends `new_text`
@@ -106,6 +107,7 @@ mod tests {
             undoable: false,
             undone: false,
             attachments: vec![],
+            actor: None,
         }
     }
 
@@ -127,6 +129,7 @@ mod tests {
         let long = [entry(1, EntryRole::User, "q"), entry(2, EntryRole::Assistant, &"é".repeat(5000)), entry(3, EntryRole::Assistant, "more")];
         assert_eq!(answer_after(&long, 1).chars().count(), MAX_REMOVED_ANSWER_CHARS);
         assert_eq!(deny_reason(crate::routines::NOBODY_ANSWERED), REASON_TIMEOUT);
+        assert_eq!(deny_reason(crate::companions::wake::NOBODY_ANSWERED), REASON_TIMEOUT);
         assert_eq!(deny_reason("stopped"), REASON_STOPPED);
         assert_eq!(answer_word(ApprovalAnswer::AlwaysEverywhere), "always_everywhere");
     }
