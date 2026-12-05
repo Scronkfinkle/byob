@@ -338,7 +338,9 @@ fn reflection_keeps_to_quiet_hours_and_the_days_wakes() {
     time.set("2026-12-06 18:00");
     w.settle();
     assert_eq!(w.model.requests().len(), asked, "the day's wakes are used");
-    assert!(!w.learning_activity("wren").iter().any(|i| i.kind == "skipped"), "a reflection that can't wake yet isn't noted as skipped");
+    // Its 8:00 check-in passed with the day's wakes used: that one is noted as skipped.
+    let skipped: Vec<String> = w.learning_activity("wren").into_iter().filter(|i| i.kind == "skipped").map(|i| i.title).collect();
+    assert!(skipped.iter().all(|t| t == "Skipped Check-in"), "a reflection that can't wake yet isn't noted as skipped: {skipped:?}");
     w.model.says("Still nothing.");
     time.set("2026-12-07 07:40");
     let deadline = Instant::now() + PATIENCE;

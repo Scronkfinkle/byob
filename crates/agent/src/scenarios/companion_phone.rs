@@ -412,7 +412,8 @@ fn quiet_hours_hold_texts_but_not_approvals() {
 }
 
 /// A watch (a routine Wren owns) whose Tell me includes Text me reports once on the phone, not
-/// once for the routine and again for Wren: the watch's own Tell me texts its report.
+/// once for the routine and again for Wren: the watch's own Tell me texts its report (an
+/// urgent one; the others wait for Wren's check-in digest).
 #[test]
 fn a_watchs_report_is_texted_once() {
     let time = Time::new("2026-11-24 07:00");
@@ -420,15 +421,16 @@ fn a_watchs_report_is_texted_once() {
     w.pair(&phone);
     let mut seen = phone.count();
     let v = w.add_companion(wren());
+    // Before its 8:00 check-in.
     let r = w.save(Routine {
         channels: vec![CHANNEL_DESKTOP.into(), CHANNEL_PHONE.into()],
         companion: Some(v.companion.id.clone()),
-        ..daily("Club mail", "08:00")
+        ..daily("Club mail", "07:30")
     });
     assert_eq!(r.companion.as_deref(), Some("wren"), "a watch of Wren's");
-    w.model.calls("report", json!({"title": "Work day Sat", "body": "At the shed."}));
+    w.model.calls("report", json!({"title": "Work day Sat", "body": "At the shed.", "urgent": true}));
     w.model.says("Reported.");
-    time.set("2026-11-24 08:00");
+    time.set("2026-11-24 07:30");
     let text = phone.next(&mut seen);
     assert!(text["text"].as_str().unwrap().contains("Work day Sat"), "{text}");
     w.finished(&r.id);

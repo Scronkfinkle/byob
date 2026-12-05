@@ -1152,12 +1152,17 @@ impl Engine {
         if let Some(r) = self.routines.list.get(routine).cloned() {
             // A companion's watch tells nobody of a report that isn't urgent: it waits for the
             // check-in's digest.
-            let held = owned && !crate::companions::schedule::is_check_in(&r) && report.as_ref().is_some_and(|rep| !rep.urgent);
+            let check_in = owned && crate::companions::schedule::is_check_in(&r);
+            let held = owned && !check_in && report.as_ref().is_some_and(|rep| !rep.urgent);
             match (status, &report) {
                 (RunStatus::Reported, Some(_)) if held => {}
                 (RunStatus::Reported, Some(rep)) if r.tell != Tell::Never => {
                     self.routine_event(&r, Some(chat), RoutineEventKind::Reported, rep.title.clone(), rep.body.clone());
-                    self.phone_report(&r.id, chat, &rep.title, &rep.body);
+                    // A check-in's report is its companion's digest: texted under its name,
+                    // with 👍 / 👎 (`companion_phone_event`), not a second time here.
+                    if !check_in {
+                        self.phone_report(&r.id, chat, &rep.title, &rep.body);
+                    }
                 }
                 (RunStatus::Quiet, _) if r.tell == Tell::Always => {
                     self.routine_event(&r, Some(chat), RoutineEventKind::Reported, format!("{}: nothing new", r.name), String::new());

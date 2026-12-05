@@ -716,8 +716,9 @@ plugin. Switched off, the feature is hidden and nothing gets looser.
   watch's non-urgent report notifies nobody (no `RoutineEvent`, no `CompanionEvent`, no text;
   activity `report`); an urgent one does. A check-in (or Check in now without a question) that
   reports is the digest: `post_update` into the home chat (`kind: digest`, linking the work
-  chat; held while a reply runs there), `CompanionEvent::Reported` and the routine's
-  `phone_report`. `create_routine` in a companion's turn makes its watch; `list_routines` there
+  chat; held while a reply runs there), `CompanionEvent::Reported` and a text under the
+  companion's name with 👍 / 👎 (`companion_phone_event`; the check-in's own `phone_report`
+  doesn't send it again). `create_routine` in a companion's turn makes its watch; `list_routines` there
   lists its watches first.
 - **Learning** (`companions/learn.rs`). Feedback (`ClientMsg::Feedback` on an entry of a
   companion's chat or with its actor: signal `[a-z_]` up to 16, text up to 1000) is a line

@@ -146,6 +146,14 @@ fn watch_reports_wait_for_the_check_in_whose_digest_reaches_home_desktop_and_pho
     let mut seen = texts;
     let text = phone.next(&mut seen);
     assert!(text["body"].as_str().unwrap().starts_with("Club work day Sat 9:00"), "{text}");
+    // The digest is Wren's text (its name, 👍 / 👎), and only that: the check-in routine's own
+    // Text me doesn't send it again.
+    assert_eq!(text["sender"]["name"], "Wren", "{text}");
+    let labels: Vec<&str> = text["buttons"].as_array().map(|b| b.iter().filter_map(|x| x["label"].as_str()).collect()).unwrap_or_default();
+    assert_eq!(labels, ["👍", "👎"], "{text}");
+    w.settle();
+    let after: Vec<serde_json::Value> = phone.sent.lock().unwrap().iter().skip(seen).cloned().collect();
+    assert!(after.is_empty(), "the digest is texted once: {after:?}");
     assert_eq!(w.model.unused(), 0);
 }
 
