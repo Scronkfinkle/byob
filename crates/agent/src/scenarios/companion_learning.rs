@@ -203,6 +203,37 @@ fn a_rewind_and_a_denial_in_its_chats_count_as_feedback() {
     assert!(spy.0.lock().unwrap().iter().all(|v| v["event"] != "feedback"));
     let items = w.learning_activity("wren");
     assert!(items.iter().any(|i| i.title == "Rewrote a message") && items.iter().any(|i| i.title == "Denied a step"), "{items:?}");
+
+    // Undoing a reply's changes in its chat (`undone`, with what the reply said).
+    let deadline = Instant::now() + PATIENCE;
+    while w.model.unused() > 0 {
+        assert!(Instant::now() < deadline, "the wake didn't finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    w.settle();
+    w.open_chat(&home);
+    w.model.calls("write_file", json!({"path": "beans.md", "content": "beans"}));
+    w.model.says("Wrote beans.md.");
+    let wrote = w.send("note the beans");
+    w.undo(wrote.reply.id).unwrap();
+    let lines = w.learning_lines("wren", 3);
+    assert_eq!((lines[2]["signal"].as_str(), lines[2]["entry"].as_u64()), (Some("undone"), Some(wrote.reply.id)));
+    assert_eq!(lines[2]["excerpt"], "Wrote beans.md.");
+
+    // A step nobody answered in 12 hours is denied too, but that isn't the user's verdict.
+    w.model.calls("write_file", json!({"path": "club.md", "content": "y"}));
+    w.model.says("Left it again.");
+    w.tell(ClientMsg::WakeCompanion { id: "wren".into(), text: String::new() });
+    w.learning_event(CompanionEventKind::Waiting);
+    time.set("2026-12-06 01:00");
+    let deadline = Instant::now() + PATIENCE;
+    while w.model.unused() > 0 {
+        assert!(Instant::now() < deadline, "the wake didn't go on after its card timed out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    w.settle();
+    let lines = w.learning_lines("wren", 3);
+    assert_eq!(lines.len(), 3, "a timeout isn't feedback: {lines:?}");
 }
 
 /// Five lines of feedback wake Wren to reflect, on its own under Read only: its remember calls
@@ -316,4 +347,33 @@ fn reflection_keeps_to_quiet_hours_and_the_days_wakes() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(w.model.unused(), 0);
+}
+
+/// A companion made after a deleted one of the same name gets an id of its own, so it starts
+/// with nothing the old one learned (its notes, feedback and activity stay where they were).
+#[test]
+fn a_new_companion_never_inherits_a_deleted_ones_notes() {
+    let time = Time::new("2026-12-05 12:00");
+    let spy = Spy::default();
+    let mut w = world(&time, &spy);
+    assert_eq!(w.learning_save(wren()).companion.id, "wren");
+    let path = w.home.path().join("companions/wren/memory.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "# Memory\n\n- Read the old Wren's mail first\n").unwrap();
+    w.tell(ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: false });
+    w.wait(|m| match m {
+        ServerMsg::Companions { items, .. } if items.is_empty() => Some(()),
+        _ => None,
+    });
+    let again = w.learning_save(wren());
+    assert_ne!(again.companion.id, "wren");
+    w.open_chat(&again.companion.home.unwrap());
+    w.model.answers(|r| {
+        let s = r.system();
+        assert!(s.contains("What you've learned:") && !s.contains("old Wren's mail"), "{s}");
+        Answer::text("Hello.")
+    });
+    assert_eq!(w.send("hi").error, None);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("old Wren's mail"), "the old notes stay");
+    w.model.check();
 }

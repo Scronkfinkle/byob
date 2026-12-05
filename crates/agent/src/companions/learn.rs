@@ -8,7 +8,8 @@
 //!   of `<data>/companions/<id>/feedback.jsonl` (the last [`FEEDBACK_LINES`]), an item of its
 //!   activity, and (for thumbs and notes) the backend event `feedback`.
 //! - **Reflection** ([`tick`]): when a companion has [`REFLECT_AFTER`] lines it hasn't
-//!   reflected on, or one a day old, and it's awake, not in its quiet hours and has wakes left
+//!   reflected on, or one and a day since its last reflection (or since that line, before its
+//!   first), and it's awake, not in its quiet hours and has wakes left
 //!   today, it wakes in a work chat with [`REFLECT`] and those lines. It keeps what it learns
 //!   with the memory plugin's `remember`/`forget` in its own scope
 //!   (`<config>/companions/<id>/memory.md`), which run without asking even under Read only;
@@ -40,7 +41,8 @@ pub const MAX_TEXT_CHARS: usize = 1000;
 pub const MAX_EXCERPT_CHARS: usize = 500;
 /// Unreflected lines that start a reflection right away.
 pub const REFLECT_AFTER: usize = 5;
-/// How long a single unreflected line waits for a reflection.
+/// How long after the last reflection (or, before the first, the oldest line) fewer than
+/// [`REFLECT_AFTER`] lines start one.
 pub const REFLECT_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Most lines one reflection gets (the newest; older ones count as reflected with them).
 pub const MAX_REFLECT_LINES: usize = 40;
@@ -340,7 +342,7 @@ fn reflect(e: &mut Engine, id: &str, now: i64) {
 }
 
 /// The engine's tick: reflect when it's time (per awake companion: [`REFLECT_AFTER`] lines,
-/// or one a day old; not in its quiet hours; within its wakes for the day).
+/// or one and a day since the last reflection; not in its quiet hours; within its wakes for the day).
 pub(crate) fn tick(e: &mut Engine, now_ms: i64) {
     if e.companions.list.companions.is_empty() {
         return;

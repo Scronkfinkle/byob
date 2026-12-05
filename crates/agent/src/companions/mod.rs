@@ -388,7 +388,14 @@ impl Engine {
                 if self.companions.list.companions.len() >= MAX_COMPANIONS {
                     return Err(format!("byob keeps at most {MAX_COMPANIONS} {}", words::MANY));
                 }
-                let taken = |id: &str| self.companions.get(id).is_some();
+                // A deleted one's folders stay (its files, activity, feedback and what it
+                // learned): a new one never takes its id, so it starts with nothing of that.
+                let config = self.paths.as_ref().map(|p| p.config_dir.join("companions"));
+                let taken = |id: &str| {
+                    self.companions.get(id).is_some()
+                        || self.companions.data.as_ref().unwrap_or(&self.companions.scratch).join(id).exists()
+                        || config.as_ref().is_some_and(|c| c.join(id).exists())
+                };
                 if c.id.is_empty() || taken(&c.id) {
                     c.id = companion::new_id(&c.name, words::ONE, taken);
                 }

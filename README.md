@@ -170,7 +170,8 @@ its own (Check in now, its check-ins), it works in a new chat filed under it, an
 writes files, sends something or spends money waits for you; "Always" there is for that
 companion only, never your other chats. Each wake has a time budget (20 minutes by default;
 waiting for you doesn't count) and each day a number of wakes (12). Deleting one keeps its files
-and its home chat. What it needs from you reaches you: a notification (on Linux with Allow and
+and its home chat; a new one with the same name starts fresh beside them. What it needs
+from you reaches you: a notification (on Linux with Allow and
 Deny buttons; a click opens its chat), the tray (Companions: Talk, Check in now, Pause; and "N
 waiting for you"), and, if its Reach me includes My phone, a text with Allow, Deny and "Always
 for Wren". Its digests arrive the same way, a text with 👍 / 👎 (reply to the thanks to say
@@ -191,9 +192,10 @@ due waits for them to end and then runs once; a paused companion skips them.
 
 A companion learns from you. Give its messages a thumbs up or down, with a why if you like
 ("skip the book sales"); going back and rewriting your message, undoing its changes and denying
-a step count too. Once it has five of these (or one that's a day old), outside its quiet hours,
-it looks back at them on its own and keeps short notes in its own memory, like "Don't include
-book sales in digests (from feedback, Dec 5)"; you hear "Wren learned 2 things". Its later
+a step count too. Once it has five of these (or fewer, a day after it last looked back, or a
+day after the first if it never has), outside its quiet hours, it looks back at them on its own
+and keeps short notes in its own memory, like "Don't include book sales in digests (from
+feedback, Dec 5)"; you hear "Wren learned 2 things". Its later
 replies follow them. The notes are plain Markdown in your config folder
 (`companions/<id>/memory.md`, never in its project): the Memory pane in its chat shows them
 under "What Wren has learned", where you can forget one or add your own. Notes never change what

@@ -726,7 +726,8 @@ plugin. Switched off, the feature is hidden and nothing gets looser.
   every event in a companion's chat to `learn::observe`, which records `message_rewound`
   (`rewound`), `undone` and `approval_answered` with `deny` and no `reason` (`denied`; a
   timeout or a stopped turn isn't the user's verdict). `learn::tick`: an awake companion with
-  5 lines it hasn't reflected on, or 1 that's a day old, outside its quiet hours and with wakes
+  5 lines it hasn't reflected on, or 1 and a day since its last reflection (or since the oldest
+  line, before the first), outside its quiet hours and with wakes
   left today (checked first, so a waiting reflection isn't noted as skipped), wakes
   (`WakeCause::Reflect`, a new work chat) with `learn::REFLECT` and the newest 40 lines in a
   fence longer than any backticks in them. Its notes go into its own memory through the
