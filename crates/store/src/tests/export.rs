@@ -14,6 +14,9 @@ fn populate(s: &dyn ChatStore) {
     s.create_chat("c-main", "Fix the build — ünïcode ✓", Path::new("/home/me/proj")).unwrap();
     s.create_chat("c-other", "Second", Path::new("/tmp")).unwrap();
     s.append_message("c-other", &NewMessage::user("lonely")).unwrap();
+    // A companion's reply carries it (and an ordinary one doesn't).
+    s.append_message("c-other", &NewMessage { role: Role::Assistant, content: "I'm here.".into(), actor: Some("wren".into()), ..NewMessage::user("") })
+        .unwrap();
 
     s.append_message("c-main", &NewMessage::user("Why does `cargo build` fail?\n\nSee log.")).unwrap();
     let a = s.append_message("c-main", &NewMessage::assistant_streaming(Some("task-1".into()))).unwrap();
@@ -108,10 +111,12 @@ fn sqlite_to_folder_and_back_is_lossless() {
     let covers: Vec<usize> = original.0[0].compactions.iter().map(|c| c.covers).collect();
     assert_eq!(covers, [2, 4], "compactions are exported by position");
     assert_eq!(original.0[0].messages[1].stats.map(|s| s.model_calls), Some(3));
+    let actors: Vec<Option<&str>> = original.0[1].messages.iter().map(|m| m.actor.as_deref()).collect();
+    assert_eq!(actors, [None, Some("wren")], "a companion's reply is exported with it");
 
     let mut dst = folder();
     let report = export(&*src, &mut *dst.store).unwrap();
-    assert_eq!((report.chats, report.messages, report.global_grants, report.compactions), (2, 5, 1, 2));
+    assert_eq!((report.chats, report.messages, report.global_grants, report.compactions), (2, 6, 1, 2));
     assert!(report.skipped.is_empty());
     assert_eq!(everything(&*dst), original, "sqlite → folder");
 

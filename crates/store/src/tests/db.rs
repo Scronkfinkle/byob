@@ -167,6 +167,41 @@ fn migrates_v8_messages_to_having_no_model_content() {
 }
 
 #[test]
+fn migrates_v9_messages_to_having_no_actor() {
+    let dir = TempDir::new();
+    let path = dir.path().join("byob.db");
+    {
+        let c = Connection::open(&path).unwrap();
+        schema::migrate_to(&c, 9).unwrap();
+        c.execute_batch(
+            "INSERT INTO chats (id, title, workspace, created_at, updated_at) VALUES ('old', 'Old chat', '/w', 1, 2);
+             INSERT INTO messages (chat_id, role, content, created_at) VALUES ('old', 'user', 'hi', 1);
+             INSERT INTO messages (chat_id, role, content, created_at) VALUES ('old', 'assistant', 'hello', 2);",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.schema_version().unwrap(), 10);
+    assert!(s.messages("old").unwrap().iter().all(|m| m.actor.is_none()), "older rows are nobody's");
+    let id = s.append_message("old", &NewMessage { actor: Some("wren".into()), ..NewMessage::assistant_streaming(None) }).unwrap();
+    assert_eq!(s.message(id).unwrap().unwrap().actor.as_deref(), Some("wren"));
+}
+
+/// A database a newer build made (v11, one past this build's) is refused, not opened.
+#[test]
+fn a_v11_database_is_refused() {
+    let dir = TempDir::new();
+    let path = dir.path().join("byob.db");
+    {
+        let c = Connection::open(&path).unwrap();
+        schema::migrate_to(&c, 10).unwrap();
+        c.pragma_update(None, "user_version", 11).unwrap();
+    }
+    let err = Store::open(&path).unwrap_err();
+    assert!(matches!(err, StoreError::TooNew { found: 11, supported: 10 }), "{err:?}");
+}
+
+#[test]
 fn damaged_attachments_read_as_none_and_lists_are_bounded() {
     let s = mem();
     chat(&s, "c");
