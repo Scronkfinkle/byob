@@ -856,6 +856,7 @@ name = "byob-help"
 version = "0.3.12"
 dependencies = [
  "byob-plugins",
+ "byob-types",
  "serde_json",
 ]
 

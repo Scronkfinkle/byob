@@ -27,6 +27,7 @@ pub struct Doc {
 /// stay out; so do the README's Develop section and demos/ (they need a source checkout).
 pub const DOCS: &[Doc] = &[
     Doc { file: "byob.md", source: "README.md", pick: Pick::Keep(&["What it does", "Install", "Use", "Plugins"]) },
+    Doc { file: "companions.md", source: "docs/companions.md", pick: Pick::Drop(&[]) },
     Doc { file: "mail.md", source: "docs/mail.md", pick: Pick::Drop(&["Crates", "Tests"]) },
     Doc { file: "calendar.md", source: "docs/calendar.md", pick: Pick::Drop(&["Testing"]) },
     Doc { file: "environments.md", source: "docs/environments.md", pick: Pick::Drop(&["Done", "Plan for the rest", "Decisions for the user"]) },

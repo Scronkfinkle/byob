@@ -660,8 +660,20 @@ Named helpers that keep working toward goals the user gives them while byob runs
 plugin; the core keeps only what safety and state ownership need": the entity, actor-bound
 turns, wakes, posted updates, the activity log and the protocol are the engine's; the face
 (tools, the persona prompt part's binding, guidance, the icon) is the bundled `companions`
-plugin. Switched off, the feature is hidden and nothing gets looser.
+plugin. Switched off, the feature is hidden and nothing gets looser. The user's guide is
+`docs/companions.md` (the help topic `companions`); every user-visible noun comes from
+`byob_types::companion::words` (`ONE`, `MANY`, `TITLE_ONE`, `TITLE_MANY`, `ROOM`, `TITLE_ROOM`).
 
+- **Entity** (`byob_types::companion`). `Companion { id, name, look, about, goals, project,
+  home, model, attended, unattended, grants, channels, quiet, budget, awake, created_at, extra }`
+  and `Room { id, name, members, lead, chat, created_at, extra }`, both with a flattened
+  `extra` that round-trips unknown fields; `Companion::validated` and `Room::validated` are the
+  gates for untrusted input (a client's `SaveCompanion`, the model's `create_companion`).
+  Limits: `MAX_COMPANIONS` 16, `MAX_GOALS` 12, `MAX_ABOUT_BYTES` 4096, `MAX_ROOMS` 32,
+  `MAX_ROOM_MEMBERS` 6, `MAX_GRANTS` 64, names 1 to 40 characters and unique ignoring case.
+  Defaults: `unattended` Read only (`Yolo` is refused and becomes `AllowAll`), `channels`
+  `["desktop"]`, quiet 22:00 to 07:00 local, budget 12 wakes a day (at most 96) and 20 minutes
+  a wake (5 to 60), awake. `Routine.companion` (additive) makes a routine one of its watches.
 - **Store.** `<config>/companions.json` (`byob_store::Companions`: `{companions, rooms}`, read
   leniently, saved atomically); `<data>/companions/<id>/activity.jsonl` (`byob_store::JsonlLog`,
   the last 500); `<data>/companions/<id>/files` its computer; `<config>/companions/<id>/` its
@@ -684,6 +696,11 @@ plugin. Switched off, the feature is hidden and nothing gets looser.
   native prompt part `companion_persona` (priority 450, between the user's instructions and
   the subagents); its reply entries carry `Entry::actor`; backend events, tool, view and hook
   requests carry `"actor"`.
+- **Attendance.** `Running.actor` is `ActorTurn { companion, attendance, wake }`. A message
+  typed in a client or sent from the phone is Attended; a wake, a watch's run, a plugin's
+  trigger, a hand-off and a reflection are Unattended; steering into a running turn keeps that
+  turn's attendance. Only an unattended turn answers "Always" with `grant_companion`; an
+  attended one stores the chat's or global grant as in any chat.
 - **Wakes** (`companions/wake.rs`): `Engine::wake_companion` starts an unattended turn in a
   new work chat (`Wren · Check-in · Fri 8:00 AM`), its home chat or a given one, with
   `report`, `text_me` and `update_goal`. One per companion, at most two over all (apart from
@@ -769,7 +786,17 @@ plugin. Switched off, the feature is hidden and nothing gets looser.
 - **Protocol 13.25** (`byob_protocol::companions`): caps `companions`, `companion_feedback`,
   `rooms`; `ServerMsg::Companions` after the Welcome and on change, `CompanionActivity`,
   `CompanionEvent` (`step` set for Waiting, answered with `ClientMsg::Approve`); a watch's runs
-  still send `RoutineEvent`.
+  still send `RoutineEvent`. Additive fields: `Entry.actor`, `WorkspaceSummary.companion`,
+  `PluginInfo.triggers`.
+- **For plugins** (the open surface, so a third party can build a companions-like feature;
+  details in `docs/plugins-backend.md`, Engine events and Triggers). Subscribable engine
+  events `run_started`, `run_finished`, `approval_waiting`, `approval_answered`,
+  `message_rewound`, `undone`, `feedback`, `companion_woke` and `companion_finished`
+  (`crates/agent/src/plugin_events.rs`); an `actor` field on every backend event, tool, view
+  and hook request whose chat or turn has one; the backend message `trigger {trigger, params}`
+  (global or bundled plugins only, params at most 8 KB and fenced as data in the run's
+  message, at most 60 an hour per plugin) that starts the routines and watches waiting on
+  `Trigger::Plugin`; and manifest `triggers` (at most 16), offered in the routine editor.
 - **The client** (`crates/ui-egui/src/companions/`, wasm-safe; every noun from
   `byob_types::companion::words`). `Companions` keeps the engine's list, the activity asked for,
   the steps waiting (from `CompanionEvent` Waiting, and `CompanionState.waiting` for steps no
@@ -845,7 +872,8 @@ native backend `help` (`crates/help`, `byob-help`, L4): no arguments lists topic
 reads a doc (`section`, `start` and an 8000-character cap per call), `query` returns the
 best keyword-scored sections. Its docs are copies in `crates/help/docs` (so the published
 crate carries them) of README.md's user sections and the user docs under `docs/`, minus their
-developer sections. The repo files are the source: `cargo xtask help-docs` rewrites the
+developer sections (topics: byob, companions, mail, calendar, environments, views,
+plugin-backends; `xtask/src/help_docs.rs` lists their sources). The repo files are the source: `cargo xtask help-docs` rewrites the
 copies, and `cargo xtask ci` fails while one is stale.
 
 ### Web surfaces: the bridge, MCP Apps, plugin web views

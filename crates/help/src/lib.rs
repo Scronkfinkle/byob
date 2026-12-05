@@ -47,9 +47,15 @@ pub struct Topic {
 pub static TOPICS: &[Topic] = &[
     Topic {
         name: "byob",
-        summary: "Installing byob, connecting a model (Connect a model, presets, API keys), the command line, the browser UI and Tailscale, workspaces, routines, running in the background, My phone (Telegram, ntfy), plugins.",
+        summary: "Installing byob, connecting a model (Connect a model, presets, API keys), the command line, the browser UI and Tailscale, workspaces, routines, companions (in short), running in the background, My phone (Telegram, ntfy), plugins.",
         aliases: &["readme", "install", "setup", "use", "usage", "start", "getting-started"],
         text: include_str!("../docs/byob.md"),
+    },
+    Topic {
+        name: "companions",
+        summary: "Companions: named helpers with goals, a home chat and a computer of their own; check-ins, watches and digests, quiet hours and budgets, what they may do alone and how approvals reach you, texting them, feedback and what they learn, rooms and hand-offs, byob --check-in.",
+        aliases: &["companion", "helpers", "check-in", "check-ins", "digest", "digests", "rooms", "room", "hand-off", "hand-offs"],
+        text: include_str!("../docs/companions.md"),
     },
     Topic {
         name: "mail",
@@ -427,7 +433,14 @@ mod tests {
         assert!(end <= MAX_CHARS && end > MAX_CHARS / 2, "{end}");
         let next = call(json!({"topic": "plugin-backends", "start": end})).unwrap();
         assert!(!next.starts_with('['), "no contents after the first window");
-        assert!(body(&TOPICS[5]).chars().skip(end).take(200).collect::<String>().starts_with(&next.chars().take(200).collect::<String>()));
+        assert!(
+            body(TOPICS.iter().find(|t| t.name == "plugin-backends").unwrap())
+                .chars()
+                .skip(end)
+                .take(200)
+                .collect::<String>()
+                .starts_with(&next.chars().take(200).collect::<String>())
+        );
         assert!(call(json!({"topic": "mail", "start": 1_000_000})).unwrap_err().contains("past the end"));
     }
 
@@ -454,6 +467,63 @@ mod tests {
         assert!(err.starts_with("There is no help topic \"telepathy\"."), "{err}");
         for t in TOPICS {
             assert!(err.contains(&format!("- {}:", t.name)), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_companions_topic_reads_and_answers_queries() {
+        let doc = call(json!({"topic": "companions"})).unwrap();
+        assert!(doc.starts_with("[\"companions\" is long") || doc.starts_with("# Companions\n"), "{}", &doc[..200]);
+        assert_eq!(call(json!({"topic": "companion"})).unwrap(), doc, "aliases pick it");
+        assert_eq!(call(json!({"topic": "docs/companions.md"})).unwrap(), doc);
+        let asks = call(json!({"topic": "companions", "section": "How approvals reach you"})).unwrap();
+        assert!(asks.starts_with("### How approvals reach you") && asks.contains("Always for") && asks.contains("12 hours"), "{asks}");
+        let out = call(json!({"query": "how does my companion check in every morning"})).unwrap();
+        assert!(out.split("\n--- ").nth(1).unwrap().starts_with("topic \"companions\""), "{out}");
+        let out = call(json!({"query": "text my companion from telegram with @name"})).unwrap();
+        assert!(out.contains("section \"Texting it from My phone\""), "{out}");
+    }
+
+    /// Every limit and default the companions doc names is the code's.
+    #[test]
+    fn the_companions_doc_names_the_codes_limits() {
+        use byob_types::channel::DAILY_CAP;
+        use byob_types::companion::{self as c, Budget, Quiet, words};
+        // line breaks and list indents read as one space
+        let doc = TOPICS.iter().find(|t| t.name == "companions").unwrap().text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let has = |s: String| assert!(doc.contains(&s), "the companions doc should say {s:?}");
+        has(format!("# {} A {} is", words::TITLE_MANY, words::ONE));
+        has(format!("You can have up to {} {}", c::MAX_COMPANIONS, words::MANY));
+        has(format!(
+            "At most {} {}, {} goals each, {} {}s of up to {}",
+            c::MAX_COMPANIONS,
+            words::MANY,
+            c::MAX_GOALS,
+            c::MAX_ROOMS,
+            words::ROOM,
+            c::MAX_ROOM_MEMBERS
+        ));
+        has(format!("and up to {} goals", c::MAX_GOALS));
+        has(format!("up to {} characters", c::MAX_NAME_CHARS));
+        has(format!("up to {} KB", c::MAX_ABOUT_BYTES / 1024));
+        has(format!("up to {} characters)", c::MAX_GLYPH_GRAPHEMES));
+        let b = Budget::default();
+        assert_eq!((b.wakes_per_day, b.run_minutes), (c::DEFAULT_WAKES_PER_DAY, c::DEFAULT_RUN_MINUTES));
+        has(format!("**{} minutes** by default ({} to {};", c::DEFAULT_RUN_MINUTES, c::MIN_RUN_MINUTES, c::MAX_RUN_MINUTES));
+        has(format!("at most **{} times a day** by default (up to {})", c::DEFAULT_WAKES_PER_DAY, c::MAX_WAKES_PER_DAY));
+        let q = Quiet::default();
+        has(format!("({} to {} by default;", q.from, q.to));
+        has(format!("several {} (up to {})", words::MANY, c::MAX_ROOM_MEMBERS));
+        has(format!("at most {DAILY_CAP} a day"));
+        has("at **8:00**".to_owned());
+        has("denied after 12 hours".to_owned());
+        has("at most 3 times".to_owned());
+        has("at most 10 tasks an hour".to_owned());
+        has("last 30 work chats".to_owned());
+        has("At most two companions work on their own at once".to_owned());
+        has("byob --check-in NAME".to_owned());
+        for word in ["Dots", "Dottie", "OpenAI"] {
+            assert!(!doc.contains(word), "{word}");
         }
     }
 

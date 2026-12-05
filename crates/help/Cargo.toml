@@ -12,5 +12,9 @@ homepage.workspace = true
 byob-plugins.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# the companions doc is checked against the limits and defaults it names
+byob-types.workspace = true
+
 [lints]
 workspace = true

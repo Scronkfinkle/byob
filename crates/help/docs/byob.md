@@ -133,70 +133,19 @@ its own a run does only what the routine may (Read only unless you choose more);
 waits for you on a card, up to 12 hours. Runs missed while byob was closed happen once when
 it's back (or are skipped, under More). The tray's menu runs one now or pauses them all.
 
-**Companions** (ask: "make me a companion that watches the garden club mail"): a named helper
-that keeps working toward goals you give it while byob runs. You confirm it on a card that says
-who it is, what it's for and what it may do on its own (Read only unless you allow more). Each
-has a home chat (one long conversation; its messages show its name), a computer of its own (a
-project, in a container when Docker or Podman is installed) and its own model. When it works on
-its own (Check in now, its check-ins), it works in a new chat filed under it, and anything that
-writes files, sends something or spends money waits for you; "Always" there is for that
-companion only, never your other chats. Each wake has a time budget (20 minutes by default;
-waiting for you doesn't count) and each day a number of wakes (12). Deleting one keeps its files
-and its home chat; a new one with the same name starts fresh beside them. What it needs
-from you reaches you: a notification (on Linux with Allow and
-Deny buttons; a click opens its chat), the tray (Companions: Talk, Check in now, Pause; and "N
-waiting for you"), and, if its Reach me includes My phone, a text with Allow, Deny and "Always
-for Wren". Its digests arrive the same way, a text with 👍 / 👎 (reply to the thanks to say
-why). During its quiet hours (22:00 to 07:00 unless you change them) its notifications and
-texts wait and come together when they end; what it asks still reaches you. `byob --check-in
-Wren` has the running byob wake it now.
-
-Every companion checks in each morning (its **Check-in**, 8:00 by default: change the time or
-turn it off like any routine). Its **watches** are routines of its own ("look at the overnight
-test results at 7:00", or one a plugin's trigger starts); ask it for one in its chat and it
-makes one, no freer than the companion itself. A watch that finds something doesn't interrupt
-you: its report waits for the next check-in, which reads everything its watches found since the
-last one and writes one short **digest**. The digest is posted in its home chat (with a link to
-the chat it worked in), arrives as a notification and, if it reaches you on My phone, as a
-text. Only something a watch marks urgent reaches you at once. A wake that finds nothing stays
-quiet. In its quiet hours (22:00 to 7:00 unless you change them) a check-in or watch that falls
-due waits for them to end and then runs once; a paused companion skips them.
-
-A companion learns from you. Give its messages a thumbs up or down, with a why if you like
-("skip the book sales"); going back and rewriting your message, undoing its changes and denying
-a step count too. Once it has five of these (or fewer, a day after it last looked back, or a
-day after the first if it never has), outside its quiet hours, it looks back at them on its own
-and keeps short notes in its own memory, like "Don't include book sales in digests (from
-feedback, Dec 5)"; you hear "Wren learned 2 things". Its later
-replies follow them. The notes are plain Markdown in your config folder
-(`companions/<id>/memory.md`, never in its project): the Memory pane in its chat shows them
-under "What Wren has learned", where you can forget one or add your own. Notes never change what
-a companion may do. Looking back uses one of its wakes for the day.
-
-**Rooms**: put several companions in one chat with you (a room has its own chat, named after
-it). Write `@Wren` to ask Wren; name a few (`@wren and @ada …`) and they answer one after the
-other (up to three); otherwise the room's lead answers. Each sees what the others said as
-theirs. A companion can hand a task to another (`hand_off`, in a room or in its own chat): the
-other works on it on its own in a chat of its own, so what it may not do alone waits for you as
-usual, and its result comes back where the task came from as a message from it. A task is
-handed on at most three times, and one chat hands off at most ten tasks an hour. Deleting a room
-keeps its chat as an ordinary chat.
-
-The **Companions** page (Companions in the sidebar; the sidebar also lists them, a click opens
-one's home chat) has "Waiting for you" on top (each step that waits for your answer, with
-Open), a card for each companion (what it's doing or when it checks in next, Talk, Check in
-now) and your rooms. **New companion** walks you through its look (a name, an icon, a color, a
-shape, initials or an emoji), what it's for (about it and up to 12 goals), and what it may do
-alone and how it reaches you (desktop notifications, My phone) and when it checks in; then
-Create. A companion's page has Talk, Check in now and Pause, and tabs: **Activity** (what it
-did; a line opens its chat), **Goals** (change them; its progress is in its own words),
-**Watches** (what it looks at on a schedule; Add watch), **What it has learned** (its notes, in
-its memory beside its home chat) and **Settings** (its model, its computer, what it may do
-alone and its "Always" tools, how it reaches you, quiet hours, its budget, Delete). In its
-chats its messages carry its avatar and name, a digest is a card with Open work, and thumbs up
-or down (and "Tell it why") under its messages teach it. A **room** puts several companions in
-one chat with you: type @ and the start of a name to pick who answers (Tab completes it);
-Edit members in the chat's header changes who's in it.
+**Companions** (Companions in the sidebar, or ask: "make me a companion that watches the garden
+club mail"): a named helper that keeps working toward goals you give it while byob runs. Each
+has a look (an icon, a color, a shape, initials or an emoji), a home chat (one long
+conversation), a computer of its own (a project, in a container when Docker or Podman is
+installed), its own model and its own memory. It checks in each morning (8:00 by default), runs
+the watches you or it set up, and sends one short **digest**: posted in its home chat, a
+notification and, if you like, a text. On its own it only reads unless you allow more; anything
+that writes, sends or spends waits for you on its card, a notification (Allow and Deny on
+Linux), the tray or your phone ("Always for Wren" is for that companion only), and is denied
+after 12 hours. Text it from My phone (`@wren ...`, `/to wren ...`), teach it with thumbs up or
+down (it keeps notes under "What Wren has learned", which never change what it may do), and put
+several in a **room** to @mention them and hand tasks to each other. `byob --check-in NAME` has
+the running byob wake one now. All of it: [docs/companions.md](docs/companions.md).
 
 **In the background** (Settings → System): closing the window hides it to the tray and byob
 goes on, so routines and companions keep running (Keep running in the background: Always; or
@@ -272,6 +221,7 @@ authoring tools, and a broken plugin's errors come back to the model so it can f
 - [docs/views.md](docs/views.md): view trees, the UI plugins draw (panes, chips, cards, grids).
 - [docs/plugins-backend.md](docs/plugins-backend.md): long-lived backends (Python or Rust) and hooks.
 - [docs/environments.md](docs/environments.md): where commands run, and adding your own.
+- [docs/companions.md](docs/companions.md): the bundled `companions` plugin: named helpers with goals, check-ins and their own computer (`create_companion`, `update_goal`, `hand_off`, the persona; switched off, the feature is hidden and its safety rules stay).
 - [demos/](demos/README.md): hands-on tours, each in a throwaway profile (`demos/run.sh todo`).
 - [examples/plugins/todo-demo](examples/plugins/todo-demo): a small plugin with a backend, a pane and cards to copy from.
 
