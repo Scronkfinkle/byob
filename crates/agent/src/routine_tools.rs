@@ -2,7 +2,8 @@
 //! `update_routine` and `delete_routine` (must confirm: a routine acts later without you, so
 //! the card says in plain words when it runs, what it may do and when it tells you),
 //! `list_routines` (read) and `run_routine` (write). They ask the engine over its inbox
-//! ([`crate::Input::Routine`]). And `report`, the tool only routine runs get.
+//! ([`crate::Input::Routine`]). And `report`, the tool only routine runs (and companions'
+//! own work) get; in a companion's watch it takes `urgent` (see [`crate::companions::schedule`]).
 //!
 //! Arguments are model output: every field is checked here or by
 //! [`byob_types::routine::Routine::validated`] and the engine's schedule check.
@@ -506,12 +507,13 @@ impl Tool for ReportTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: crate::routines::REPORT_TOOL.into(),
-            description: "Tell the user what this routine run found: they get a notification with the title, and the body is shown with the run. Only for something worth interrupting them for (new, relevant); with nothing new, don't call it. Call it once, at the end; a later call replaces the earlier one. Keep it short: the full details belong in your reply in the run's chat.".into(),
+            description: "Tell the user what this routine run found: they get a notification with the title, and the body is shown with the run. Only for something worth interrupting them for (new, relevant); with nothing new, don't call it. Call it once, at the end; a later call replaces the earlier one. Keep it short: the full details belong in your reply in the run's chat. In a companion's watch it waits for the next check-in's digest instead of notifying, unless urgent; a check-in's report is its digest.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "A notification headline: one short line, at most 80 characters, the news itself (\"Schacht Wolf Pup 8S, 20% off at The Woolery\"). Not a list of everything found."},
-                    "body": {"type": "string", "description": "A few lines of Markdown with the key facts and links (price, where, until when; at most 2,000 characters). Longer details go in your reply, not here."}
+                    "body": {"type": "string", "description": "A few lines of Markdown with the key facts and links (price, where, until when; at most 2,000 characters). Longer details go in your reply, not here."},
+                    "urgent": {"type": "boolean", "description": "Only in a companion's watch: true when the user must hear it now, not at your next check-in (a deadline today, something broken). Default false: the report waits for the check-in's digest and nobody is interrupted."}
                 },
                 "required": ["title"]
             }),
@@ -538,14 +540,15 @@ impl Tool for ReportTool {
     fn run(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutput {
         let Some(title) = text(args, "title") else { return ToolOutput::err("a report needs a title") };
         let Some(chat) = ctx.chat() else { return ToolOutput::err("report only works in a routine's run") };
-        let report = Report::clean(title, text(args, "body").unwrap_or_default());
+        let urgent = args.get("urgent").and_then(Value::as_bool).unwrap_or(false);
+        let report = Report { urgent, ..Report::clean(title, text(args, "body").unwrap_or_default()) };
         let note = if report.title == title.split_whitespace().collect::<Vec<_>>().join(" ") {
             String::new()
         } else {
             format!(" The title was too long; it was shortened to {:?}.", report.title)
         };
         match self.inbox.send(Input::Reported { chat: chat.to_owned(), report }) {
-            Ok(()) => ToolOutput::ok(format!("Reported: the user gets a notification with the title.{note} End the run now with a one-line summary.")),
+            Ok(()) => ToolOutput::ok(format!("Reported.{note} End the run now with a one-line summary.")),
             Err(_) => ToolOutput::err("byob is shutting down"),
         }
     }

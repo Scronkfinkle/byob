@@ -20,7 +20,7 @@ const EVENTS: [&str; 6] = ["run_finished", "approval_waiting", "approval_answere
 
 /// What a fake watcher plugin's backend saw, and its way to send byob messages.
 #[derive(Clone, Default)]
-struct Watcher {
+pub(super) struct Watcher {
     events: Arc<Mutex<Vec<Value>>>,
     out: Arc<Mutex<Option<Outbox>>>,
 }
@@ -71,7 +71,7 @@ impl Watcher {
         }
     }
 
-    fn fire(&self, trigger: &str, params: Value) {
+    pub(super) fn fire(&self, trigger: &str, params: Value) {
         self.says(json!({"type": "trigger", "trigger": trigger, "params": params}));
     }
 
@@ -89,7 +89,7 @@ impl Watcher {
 }
 
 /// byob on a clock the scenario moves, with the fake watcher bundled as `mailwatch`.
-fn world(time: &Time) -> (World, Watcher) {
+pub(super) fn world(time: &Time) -> (World, Watcher) {
     let watcher = Watcher::default();
     let (t, wt) = (time.clone(), watcher.clone());
     let w = World::with(move |c| {
@@ -102,7 +102,7 @@ fn world(time: &Time) -> (World, Watcher) {
     (w, watcher)
 }
 
-fn on_trigger(name: &str, plugin: &str, trigger: &str) -> Routine {
+pub(super) fn on_trigger(name: &str, plugin: &str, trigger: &str) -> Routine {
     Routine {
         name: name.into(),
         instructions: format!("{name}: sort the new mail."),

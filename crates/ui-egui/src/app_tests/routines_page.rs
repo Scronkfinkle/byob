@@ -42,7 +42,7 @@ fn four(at: i64) -> Vec<RoutineView> {
         started: at,
         finished: Some(at + 1000),
         status,
-        report: report.map(|r| Report { title: r.into(), body: "At The Woolery until Sunday.".into() }),
+        report: report.map(|r| Report { title: r.into(), body: "At The Woolery until Sunday.".into(), ..Report::default() }),
         ..RunRecord::default()
     };
     let view = |r: Routine, last: Option<RunRecord>| RoutineView {

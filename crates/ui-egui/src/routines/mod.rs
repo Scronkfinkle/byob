@@ -1025,7 +1025,7 @@ mod tests {
             started: at,
             finished: Some(at + 5),
             status: RunStatus::Reported,
-            report: Some(Report { title: "Found it".into(), body: String::new() }),
+            report: Some(Report { title: "Found it".into(), ..Report::default() }),
             ..RunRecord::default()
         }
     }

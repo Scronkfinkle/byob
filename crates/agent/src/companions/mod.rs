@@ -836,6 +836,8 @@ impl Engine {
         if actor.unattended() && self.companion(&actor.companion).is_some() {
             let name = self.companion(&actor.companion).map(|c| c.name.clone()).unwrap_or_default();
             match &outcome.status {
+                // A watch's report that isn't urgent waits for the check-in's digest.
+                WakeStatus::Reported if !schedule::notifies(self, &outcome) => {}
                 WakeStatus::Reported => {
                     if let Some(r) = &outcome.report {
                         self.companion_event(&actor.companion, CompanionEventKind::Reported, Some(&run.chat), r.title.clone(), r.body.clone(), None);

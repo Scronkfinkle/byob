@@ -172,6 +172,17 @@ companion only, never your other chats. Each wake has a time budget (20 minutes 
 waiting for you doesn't count) and each day a number of wakes (12). Deleting one keeps its files
 and its home chat.
 
+Every companion checks in each morning (its **Check-in**, 8:00 by default: change the time or
+turn it off like any routine). Its **watches** are routines of its own ("look at the overnight
+test results at 7:00", or one a plugin's trigger starts); ask it for one in its chat and it
+makes one, no freer than the companion itself. A watch that finds something doesn't interrupt
+you: its report waits for the next check-in, which reads everything its watches found since the
+last one and writes one short **digest**. The digest is posted in its home chat (with a link to
+the chat it worked in), arrives as a notification and, if it reaches you on My phone, as a
+text. Only something a watch marks urgent reaches you at once. A wake that finds nothing stays
+quiet. In its quiet hours (22:00 to 7:00 unless you change them) a check-in or watch that falls
+due waits for them to end and then runs once; a paused companion skips them.
+
 **In the background** (Settings → System): closing the window hides it to the tray and byob
 goes on, so routines keep running (Keep running in the background: Always; or only When
 routines are on, or Never). Its tray icon opens it again (a click) or quits it (its menu). Without a tray, open byob again: a second launch brings

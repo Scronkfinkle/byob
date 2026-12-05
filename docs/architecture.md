@@ -681,8 +681,30 @@ plugin. Switched off, the feature is hidden and nothing gets looser.
 - **Posted updates** (`Engine::post_update`): an assistant entry with an actor and a link
   (`byob_protocol::companions::update_text`, `byob:chat/<id>`) appended without a turn: how
   digests and hand-off results reach a chat. Later turns see it as context.
-- **Seams** for the next parts, called by the core: `companions/schedule.rs` (check-ins and
-  watches: `on_saved`, `on_deleted`, `tick`, `next_wake`, `on_wake_finished`),
+- **Heartbeat** (`companions/schedule.rs`, on the routines scheduler; there is no second
+  one). A routine with `companion` set is the companion's: its check-in (id
+  `<companion>-check-in`, made with the companion: daily 08:00 in its zone, `routines::CHECK_IN`,
+  Found, missed Once, exactly its unattended mode and channels) or a watch (any other; no
+  looser than the companion, only its channels: `schedule::clamp`, kept on every save of
+  either). `start_run_with` launches such a run with `Engine::wake_companion` (`Wake.routine`
+  set; `WakeCause::Schedule` or `Trigger`), so it has the persona, the unattended policy and
+  grants, the companions' pool (not `routines::MAX_RUNNING`), `run_minutes` and
+  `wakes_per_day`; when the wake starts (`routine_wake_started`, also for a queued one) the
+  routine's run record, report, approvals, `tell`, `keep` and prune go on as for any run. A
+  watch's chat keeps its routine's id as `origin`; a check-in's is a work chat
+  (`companion:<id>`). The scheduler passes slots while the companion is asleep and postpones a
+  slot in its quiet hours to their end (`Routines::postponed`, one run, even with missed
+  Skip); `schedule::next_wake` is `CompanionState::next_wake`. A check-in's message adds
+  "Since your last digest": its watches' reports since the previous check-in started, newest
+  first, at most 8 KB (older ones as titles). `report` takes `urgent` (`Report::urgent`): a
+  watch's non-urgent report notifies nobody (no `RoutineEvent`, no `CompanionEvent`, no text;
+  activity `report`); an urgent one does. A check-in (or Check in now without a question) that
+  reports is the digest: `post_update` into the home chat (`kind: digest`, linking the work
+  chat; held while a reply runs there), `CompanionEvent::Reported` and the routine's
+  `phone_report`. `create_routine` in a companion's turn makes its watch; `list_routines` there
+  lists its watches first.
+- **Seams** for the next parts, called by the core: `companions/schedule.rs` (above:
+  `on_saved`, `on_deleted`, `tick`, `next_wake`, `on_wake_finished`, `notifies`),
   `companions/learn.rs` (`feedback`, `observe`, `tick`) and `companions/rooms.rs`
   (`save_room`, `delete_room`, `route`, `shape_history`, `persona_extra`, `actor_tools`,
   `on_turn_finished`).

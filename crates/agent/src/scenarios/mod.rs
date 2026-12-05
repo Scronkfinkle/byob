@@ -28,6 +28,7 @@
 
 mod channels;
 mod chats;
+mod companion_heartbeat;
 mod companions;
 mod folders;
 mod images;

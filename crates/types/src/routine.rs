@@ -376,6 +376,11 @@ pub struct Report {
     pub title: String,
     #[serde(default)]
     pub body: String,
+    /// A companion's watch said it can't wait for the next check-in's digest: the user hears
+    /// at once. Otherwise a watch's report only feeds that digest. (Ordinary routines' reports
+    /// always notify; this changes nothing for them.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgent: bool,
 }
 
 impl Report {
@@ -398,7 +403,7 @@ impl Report {
         } else {
             format!("{}…", body.chars().take(MAX_REPORT_BODY_CHARS - 1).collect::<String>().trim_end())
         };
-        Self { title, body }
+        Self { title, body, urgent: false }
     }
 }
 

@@ -53,11 +53,11 @@ fn named(name: &str) -> Companion {
 }
 
 /// An event: (companion, chat, kind, title, body, step).
-type Event = (String, Option<String>, CompanionEventKind, String, String, Option<u64>);
+pub(super) type Event = (String, Option<String>, CompanionEventKind, String, String, Option<u64>);
 
 impl World {
     /// The next companion list byob sends that `f` accepts.
-    fn companions_where(&mut self, mut f: impl FnMut(&[CompanionView]) -> bool) -> Vec<CompanionView> {
+    pub(super) fn companions_where(&mut self, mut f: impl FnMut(&[CompanionView]) -> bool) -> Vec<CompanionView> {
         self.wait(|m| match m {
             ServerMsg::Companions { items, .. } if f(items) => Some(items.clone()),
             _ => None,
@@ -65,7 +65,7 @@ impl World {
     }
 
     /// The companions as byob sees them now.
-    fn companions_now(&self) -> Vec<CompanionView> {
+    pub(super) fn companions_now(&self) -> Vec<CompanionView> {
         match self.engine.probe(|e| e.companions_msg()) {
             ServerMsg::Companions { items, .. } => items,
             _ => Vec::new(),
@@ -73,7 +73,7 @@ impl World {
     }
 
     /// Save a companion as a client would; its saved view.
-    fn save_companion(&mut self, c: Companion) -> CompanionView {
+    pub(super) fn save_companion(&mut self, c: Companion) -> CompanionView {
         let name = c.name.clone();
         self.tell(ClientMsg::SaveCompanion { companion: c });
         let items = self.companions_where(|items| items.iter().any(|v| v.companion.name == name && v.companion.home.is_some()));
@@ -81,7 +81,7 @@ impl World {
     }
 
     /// The next companion event `f` accepts.
-    fn companion_event(&mut self, mut f: impl FnMut(&Event) -> bool) -> Event {
+    pub(super) fn companion_event(&mut self, mut f: impl FnMut(&Event) -> bool) -> Event {
         self.wait(|m| match m {
             ServerMsg::CompanionEvent { companion, chat, kind, title, body, step, .. } => {
                 let e = (companion.clone(), chat.clone(), *kind, title.clone(), body.clone(), *step);
@@ -92,7 +92,7 @@ impl World {
     }
 
     /// Companion `id`'s activity, newest first.
-    fn activity(&mut self, id: &str) -> Vec<ActivityItem> {
+    pub(super) fn activity(&mut self, id: &str) -> Vec<ActivityItem> {
         self.tell(ClientMsg::ListCompanionActivity { id: id.into(), before: None });
         self.wait(|m| match m {
             ServerMsg::CompanionActivity { companion, items } if companion == id => Some(items.clone()),
@@ -101,7 +101,7 @@ impl World {
     }
 
     /// Wait until companion `id`'s activity has an item of `kind`.
-    fn activity_has(&mut self, id: &str, kind: &str) -> Vec<ActivityItem> {
+    pub(super) fn activity_has(&mut self, id: &str, kind: &str) -> Vec<ActivityItem> {
         let deadline = Instant::now() + PATIENCE;
         loop {
             let items = self.activity(id);
@@ -282,6 +282,8 @@ fn wakes_keep_to_their_time_and_day_budgets() {
     c.budget.run_minutes = 5;
     c.budget.wakes_per_day = 2;
     w.save_companion(c);
+    // Its 8:00 check-in would be one of the wakes counted here.
+    w.tell(ClientMsg::SetRoutineEnabled { id: "wren-check-in".into(), enabled: false });
     // Waits two hours for an approval (doesn't count), then works on slowly.
     w.model.calls("write_file", json!({"path": "a.md", "content": "a"}));
     w.model.answers(|_| Answer::text("still reading the mail ".repeat(400)).slowly(Duration::from_millis(20)));

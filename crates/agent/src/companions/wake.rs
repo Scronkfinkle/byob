@@ -267,6 +267,11 @@ impl Wakes {
         self.queue.iter().filter(|q| q.companion == id).count()
     }
 
+    /// Wake `wid` waits for a slot still.
+    pub(crate) fn is_queued(&self, wid: u64) -> bool {
+        self.queue.iter().any(|q| q.id == wid)
+    }
+
     /// Drop companion `id`'s waiting wakes.
     pub(crate) fn forget(&mut self, id: &str) {
         self.queue.retain(|q| q.companion != id);
@@ -416,6 +421,8 @@ impl Engine {
         );
         self.companions.wakes.started(id, now);
         self.companions.last_active.insert(id.to_owned(), now);
+        // A run of one of its routines (its check-in, a watch): the routine's run from here.
+        self.routine_wake_started(wake.routine.as_deref(), &chat);
         self.activity(
             id,
             ActivityItem {
