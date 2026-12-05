@@ -141,9 +141,29 @@ fn migrates_v7_messages_to_having_no_attachments() {
     let msgs = s.messages("old").unwrap();
     assert_eq!((msgs[0].content.as_str(), msgs[0].attachments.len()), ("look at this", 0));
     // New messages on the migrated database keep theirs.
-    let a = vec![Attachment { path: "uploads/shot.png".into(), size: 42 }];
+    let a = vec![Attachment { path: "uploads/shot.png".into(), size: 42, preview: None }];
     let id = s.append_message("old", &NewMessage { attachments: a.clone(), ..NewMessage::user("and this") }).unwrap();
     assert_eq!(s.message(id).unwrap().unwrap().attachments, a);
+}
+
+#[test]
+fn migrates_v8_messages_to_having_no_model_content() {
+    let dir = TempDir::new();
+    let path = dir.path().join("byob.db");
+    {
+        let c = Connection::open(&path).unwrap();
+        schema::migrate_to(&c, 8).unwrap();
+        c.execute_batch(
+            "INSERT INTO chats (id, title, workspace, created_at, updated_at) VALUES ('old', 'Old chat', '/w', 1, 2);
+             INSERT INTO messages (chat_id, role, content, created_at) VALUES ('old', 'user', '/haiku', 1);",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(s.messages("old").unwrap()[0].model_content, None);
+    let id = s.append_message("old", &NewMessage { model_content: Some("Write a haiku.".into()), ..NewMessage::user("/haiku") }).unwrap();
+    assert_eq!(s.message(id).unwrap().unwrap().model_content.as_deref(), Some("Write a haiku."));
 }
 
 #[test]
@@ -155,10 +175,10 @@ fn damaged_attachments_read_as_none_and_lists_are_bounded() {
         s.conn.execute("UPDATE messages SET attachments = ?2 WHERE id = ?1", rusqlite::params![id.0, bad]).unwrap();
         assert!(s.message(id).unwrap().unwrap().attachments.is_empty(), "{bad}");
     }
-    let many: Vec<Attachment> = (0..100).map(|i| Attachment { path: format!("uploads/{i}.png"), size: 1 }).collect();
+    let many: Vec<Attachment> = (0..100).map(|i| Attachment { path: format!("uploads/{i}.png"), size: 1, preview: None }).collect();
     let mut with_junk = many.clone();
-    with_junk.insert(0, Attachment { path: String::new(), size: 0 });
-    with_junk.insert(1, Attachment { path: "x".repeat(10_000), size: 0 });
+    with_junk.insert(0, Attachment { path: String::new(), size: 0, preview: None });
+    with_junk.insert(1, Attachment { path: "x".repeat(10_000), size: 0, preview: None });
     s.conn.execute("UPDATE messages SET attachments = ?2 WHERE id = ?1", rusqlite::params![id.0, serde_json::to_string(&with_junk).unwrap()]).unwrap();
     assert_eq!(s.message(id).unwrap().unwrap().attachments, many[..MAX_STORED_ATTACHMENTS].to_vec());
 }

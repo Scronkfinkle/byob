@@ -52,9 +52,9 @@ for_each_backend!(
 fn attachments_survive_a_reopen(f: super::Fixture) {
     chat(&*f, "c");
     let files = vec![
-        Attachment { path: "uploads/second.png".into(), size: 20 },
-        Attachment { path: "uploads/first.png".into(), size: 10 },
-        Attachment { path: "uploads/data (2).csv".into(), size: 3 },
+        Attachment { path: "uploads/second.png".into(), size: 20, preview: None },
+        Attachment { path: "uploads/first.png".into(), size: 10, preview: None },
+        Attachment { path: "uploads/data (2).csv".into(), size: 3, preview: Some(" — table with 2 data rows".into()) },
     ];
     let sent = f.append_message("c", &NewMessage { attachments: files.clone(), ..NewMessage::user("what do these show?") }).unwrap();
     f.append_message("c", &NewMessage::assistant_streaming(None)).unwrap();
@@ -81,6 +81,34 @@ fn attachments_survive_a_reopen_on_sqlite() {
 #[test]
 fn attachments_survive_a_reopen_on_folder() {
     attachments_survive_a_reopen(super::folder());
+}
+
+/// What the model was sent for a message, where it isn't what the user typed, comes back
+/// after a reopen and through an export; messages without it have none.
+fn model_content_survives_a_reopen(f: super::Fixture) {
+    chat(&*f, "c");
+    let expanded = "Write a haiku about the sea, then explain its imagery.".to_owned();
+    let sent = f.append_message("c", &NewMessage { model_content: Some(expanded.clone()), ..NewMessage::user("/haiku the sea") }).unwrap();
+    f.append_message("c", &NewMessage::user("thanks")).unwrap();
+    let f = f.reopen();
+    let msgs = f.messages("c").unwrap();
+    assert_eq!((msgs[0].id, msgs[0].content.as_str(), msgs[0].model_content.as_deref()), (sent, "/haiku the sea", Some(expanded.as_str())));
+    assert_eq!(msgs[1].model_content, None);
+    let exp = f.export_chat("c").unwrap().unwrap();
+    for other in [super::sqlite(), super::folder()] {
+        other.import_chat(&exp).unwrap();
+        assert_eq!(other.reopen().messages("c").unwrap()[0].model_content.as_deref(), Some(expanded.as_str()));
+    }
+}
+
+#[test]
+fn model_content_survives_a_reopen_on_sqlite() {
+    model_content_survives_a_reopen(super::sqlite());
+}
+
+#[test]
+fn model_content_survives_a_reopen_on_folder() {
+    model_content_survives_a_reopen(super::folder());
 }
 
 fn folder_stats_count_every_chat(s: &dyn ChatStore) {
@@ -261,6 +289,7 @@ fn import_keeps_everything(s: &dyn ChatStore) {
         undone: false,
         created_at,
         attachments: Vec::new(),
+        model_content: None,
         steps: Vec::new(),
     };
     let mut reply = msg("Done.", Role::Assistant, 1_700_000_002_000);
@@ -273,7 +302,8 @@ fn import_keeps_everything(s: &dyn ChatStore) {
     let mut streaming = msg("half", Role::Assistant, 1_700_000_003_000);
     streaming.done = false;
     let mut question = msg("Q?", Role::User, 1_700_000_001_000);
-    question.attachments = vec![Attachment { path: "uploads/b.png".into(), size: 2 }, Attachment { path: "uploads/a.csv".into(), size: 1 }];
+    question.attachments =
+        vec![Attachment { path: "uploads/b.png".into(), size: 2, preview: None }, Attachment { path: "uploads/a.csv".into(), size: 1, preview: None }];
     let exp = ChatExport {
         chat: Chat {
             id: "imp".into(),

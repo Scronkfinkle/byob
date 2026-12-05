@@ -557,6 +557,52 @@ fn a_run_still_going_after_an_hour_of_work_is_stopped() {
     let runs = w.finished("slow");
     assert_eq!(runs[0].status, RunStatus::Failed);
     assert_eq!(runs[0].error.as_deref(), Some(RAN_TOO_LONG));
+    // Regression: the reply ended with the user's stop marker, so the model was later told
+    // the user had stopped it. It ends with the time limit's own error and note.
+    let chat = runs[0].chat.clone().unwrap();
+    w.open_chat(&chat);
+    assert_eq!(w.seen.entries.last().unwrap().error.as_deref(), Some(RAN_TOO_LONG));
+    w.model.answers(|r| {
+        let said = r.assistant_texts();
+        assert!(said[0].starts_with("still looking around") && said[0].ends_with(crate::compact::TIMED_OUT_NOTE), "{said:?}");
+        assert!(!said[0].contains(crate::compact::STOPPED_NOTE), "{said:?}");
+        Answer::text("It took too long; I'll be quicker.")
+    });
+    assert_eq!(w.send("what happened?").error, None);
+    w.model.check();
+}
+
+/// Regression: a routine run's message reached the model with the run's note in front of
+/// it, but later requests in its chat (a follow-up, after a restart too) rebuilt it from the
+/// instructions alone, so they differed from the run's request at that message.
+#[test]
+fn a_routine_runs_message_goes_again_as_the_run_sent_it() {
+    let time = Time::new("2026-11-24 07:00");
+    let mut w = time.world();
+    let r = w.save(daily("Notes", "08:00"));
+    w.model.says("Nothing new.");
+    w.tell(ClientMsg::RunRoutine { id: r.id.clone() });
+    let runs = w.finished(&r.id);
+    let chat = runs[0].chat.clone().unwrap();
+    let first = w.model.last().user_texts()[0].clone();
+    assert!(first.contains("Notes: look for news."), "{first}");
+    w.open_chat(&chat);
+    let typed = w.seen.entries.first().unwrap().content.clone();
+    assert_ne!(typed, first, "the run's note went only to the model");
+    let expect = first.clone();
+    w.model.answers(move |r| {
+        assert_eq!(r.user_texts()[0], expect);
+        Answer::text("Sure.")
+    });
+    assert_eq!(w.send("anything else?").error, None);
+    w.restart();
+    w.open_chat(&chat);
+    w.model.answers(move |r| {
+        assert_eq!(r.user_texts()[0], first, "after a restart");
+        Answer::text("Sure.")
+    });
+    assert_eq!(w.send("and now?").error, None);
+    w.model.check();
 }
 
 #[test]

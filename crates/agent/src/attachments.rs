@@ -310,41 +310,146 @@ pub fn with_names(text: &str, attachments: &[MediaRef]) -> String {
     format!("{text}\n\n[Attached: {}]", names.join(", ")).trim_start().to_owned()
 }
 
-/// Images made ready for the model (fitted, then compressed at the chat's quality), kept by
-/// file: a chat's earlier images go along again on every turn, and decoding them each time
-/// would be slow. An image changed on disk is read again.
-#[derive(Default)]
-pub struct ModelImages {
-    ready: HashMap<(PathBuf, u64, Option<SystemTime>, u8), String>,
+/// What the model was first sent for a user message beyond what its entry holds: the text,
+/// where it isn't the one typed (a `/command`'s expansion, a routine's or a phone's note),
+/// and its tables' previews by path, as first made (a table edited since would read
+/// differently). Kept so a rebuilt history sends the message as it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sent {
+    pub text: Option<String>,
+    pub previews: BTreeMap<String, String>,
 }
 
-/// Images [`ModelImages`] keeps; it starts over when full.
-const MAX_READY_IMAGES: usize = 32;
+impl Sent {
+    /// From a stored message.
+    pub fn from_store(m: &byob_store::StoredMessage) -> Self {
+        let previews = m.attachments.iter().filter_map(|a| Some((a.path.clone(), a.preview.clone()?))).collect();
+        Self { text: m.model_content.clone(), previews }
+    }
 
-impl ModelImages {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_none() && self.previews.is_empty()
+    }
+}
+
+/// Attachments made ready for the model, kept by file: images fitted and compressed at the
+/// chat's quality (`data:` URLs), and tables' previews. A chat's earlier attachments go along
+/// again on every turn, and reading and decoding them each time would be slow; a file changed
+/// on disk is read again. Bounded by bytes ([`MAX_READY_BYTES`]), least recently used out
+/// first. While a history is rebuilt ([`resend`]), files not kept yet are read only up to
+/// [`MAX_REBUILD_READ`] bytes in all; past that they are only named.
+#[derive(Default)]
+pub struct ModelFiles {
+    ready: HashMap<ReadyKey, Ready>,
+    /// Keys by when they were last used, oldest first.
+    order: BTreeMap<u64, ReadyKey>,
+    /// Bytes of everything in `ready`.
+    bytes: usize,
+    tick: u64,
+    /// Bytes that may still be read from disk while rebuilding a history (`None`: no limit).
+    allowance: Option<u64>,
+}
+
+/// A file as it is on disk (path, size, modified time), and the form it is made ready in.
+type ReadyKey = (PathBuf, u64, Option<SystemTime>, Form);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Form {
+    /// An image, at this JPEG quality.
+    Image(u8),
+    /// A table's preview.
+    Table,
+}
+
+struct Ready {
+    value: String,
+    used: u64,
+}
+
+/// Most bytes [`ModelFiles`] keeps (an image is up to ~2.5 MB as a `data:` URL).
+pub const MAX_READY_BYTES: usize = 32 * 1024 * 1024;
+/// Most bytes read from disk for files not kept yet while one history is rebuilt: a long
+/// chat, or a tampered one naming many big files, can't stall the engine on every turn.
+pub const MAX_REBUILD_READ: u64 = 32 * 1024 * 1024;
+
+/// Why a file wasn't made ready.
+enum Unready {
+    /// Past [`MAX_REBUILD_READ`] for this rebuild.
+    OverBudget,
+    Failed(String),
+}
+
+impl ModelFiles {
     /// The image at `file` as a `data:` URL for the model.
-    fn get(&mut self, file: &Path, quality: u8) -> Result<String, String> {
-        let meta = std::fs::metadata(file).map_err(|e| format!("{}: {e}", file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()))?;
-        let key = (file.to_path_buf(), meta.len(), meta.modified().ok(), quality);
-        if let Some(url) = self.ready.get(&key) {
-            return Ok(url.clone());
+    fn image(&mut self, file: &Path, quality: u8) -> Result<String, Unready> {
+        self.get(file, Form::Image(quality), |file| {
+            let (mime, data) = read_capped(file, MAX_IMAGE_FILE).and_then(|b| fit_image(b, MODEL_IMAGE_SIDE, MAX_IMAGE_BYTES))?;
+            Ok(byob_tools::images::compress_data_url(&format!("data:{mime};base64,{}", media::encode(&data)), quality))
+        })
+    }
+
+    /// The preview of the table at `file` (see [`csv_preview`]).
+    fn table(&mut self, file: &Path) -> Result<String, Unready> {
+        self.get(file, Form::Table, |file| Ok(csv_preview(file)))
+    }
+
+    fn get(&mut self, file: &Path, form: Form, make: impl FnOnce(&Path) -> Result<String, String>) -> Result<String, Unready> {
+        let name = || file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let meta = std::fs::metadata(file).map_err(|e| Unready::Failed(format!("{}: {e}", name())))?;
+        let key = (file.to_path_buf(), meta.len(), meta.modified().ok(), form);
+        self.tick = self.tick.saturating_add(1);
+        if let Some(r) = self.ready.get_mut(&key) {
+            self.order.remove(&r.used);
+            r.used = self.tick;
+            let value = r.value.clone();
+            self.order.insert(self.tick, key);
+            return Ok(value);
         }
-        let (mime, data) = read_capped(file, MAX_IMAGE_FILE).and_then(|b| fit_image(b, MODEL_IMAGE_SIDE, MAX_IMAGE_BYTES))?;
-        let url = byob_tools::images::compress_data_url(&format!("data:{mime};base64,{}", media::encode(&data)), quality);
-        if self.ready.len() >= MAX_READY_IMAGES {
-            self.ready.clear();
+        if let Some(left) = self.allowance {
+            if meta.len() > left {
+                return Err(Unready::OverBudget);
+            }
+            self.allowance = Some(left.saturating_sub(meta.len()));
         }
-        self.ready.insert(key, url.clone());
-        Ok(url)
+        let value = make(file).map_err(Unready::Failed)?;
+        self.keep(key, value.clone());
+        Ok(value)
+    }
+
+    fn keep(&mut self, key: ReadyKey, value: String) {
+        if value.len() > MAX_READY_BYTES {
+            return;
+        }
+        while self.bytes.saturating_add(value.len()) > MAX_READY_BYTES {
+            let Some((_, oldest)) = self.order.pop_first() else { break };
+            if let Some(r) = self.ready.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(r.value.len());
+            }
+        }
+        self.bytes = self.bytes.saturating_add(value.len());
+        self.order.insert(self.tick, key.clone());
+        if let Some(old) = self.ready.insert(key, Ready { value, used: self.tick }) {
+            self.order.remove(&old.used);
+            self.bytes = self.bytes.saturating_sub(old.value.len());
+        }
     }
 }
 
 /// A user message as the model sees it: text, a note per attached file (CSV: header and
 /// first rows), and images as `image_url` parts, in the order attached, at JPEG `quality`.
-/// The first `skip` images are only named (older ones past the live-image limit). Used for
+/// The first `skip` images are only named (older ones past the live-image limit). A table's
+/// preview is taken from `previews` (by path) if there, else made and added to it. Used for
 /// the new message and again, the same way, for earlier ones when a chat's history is
 /// rebuilt, so the request stays what it was. A file that's gone is noted, not an error.
-pub fn user_message(workspace: &Path, text: &str, attachments: &[MediaRef], images: &mut ModelImages, quality: u8, skip: usize) -> ChatMessage {
+pub fn user_message(
+    workspace: &Path,
+    text: &str,
+    attachments: &[MediaRef],
+    previews: &mut BTreeMap<String, String>,
+    files: &mut ModelFiles,
+    quality: u8,
+    skip: usize,
+) -> ChatMessage {
     if attachments.is_empty() {
         return ChatMessage::user(text);
     }
@@ -354,6 +459,12 @@ pub fn user_message(workspace: &Path, text: &str, attachments: &[MediaRef], imag
     out.push_str("\n\n[The user attached these files; they are saved in the workspace]");
     for a in attachments {
         out.push_str(&format!("\n- {} ({})", a.path, media::size_label(a.size)));
+        if a.kind != MediaKind::Image
+            && let Some(p) = previews.get(&a.path)
+        {
+            out.push_str(p);
+            continue;
+        }
         let file = match sandbox::resolve_follow(workspace, &a.path) {
             Ok(f) => f,
             Err(e) => {
@@ -370,14 +481,21 @@ pub fn user_message(workspace: &Path, text: &str, attachments: &[MediaRef], imag
                 skip = skip.saturating_sub(1);
                 out.push_str(" — image, no longer shown; look at it again if you need it");
             }
-            MediaKind::Image => match images.get(&file.abs, quality) {
+            MediaKind::Image => match files.image(&file.abs, quality) {
                 Ok(url) => {
                     out.push_str(" — image, shown below");
                     urls.push(url);
                 }
-                Err(e) => out.push_str(&format!(" — can't show it: {e}")),
+                Err(Unready::OverBudget) => out.push_str(" — image, not shown this time; look at it again if you need it"),
+                Err(Unready::Failed(e)) => out.push_str(&format!(" — can't show it: {e}")),
             },
-            _ if is_table(&a.path) => out.push_str(&csv_preview(&file.abs)),
+            _ if is_table(&a.path) => match files.table(&file.abs) {
+                Ok(preview) => {
+                    out.push_str(&preview);
+                    previews.insert(a.path.clone(), preview);
+                }
+                Err(_) => out.push_str(" — table; read it with read_file if you need its contents"),
+            },
             _ => out.push_str(" — read it with read_file if you need its contents"),
         }
     }
@@ -385,11 +503,24 @@ pub fn user_message(workspace: &Path, text: &str, attachments: &[MediaRef], imag
 }
 
 /// Rebuilt history (`compact::history`, which names earlier attachments only) with each
-/// earlier user message that had attachments made again as [`user_message`] made it: its
-/// images go to the model again, in order, read from the files saved in the workspace.
-/// `ids` maps messages to entries; at most `max_images` images are shown, the newest.
-pub fn resend(history: &mut [ChatMessage], ids: &[u64], entries: &[Entry], workspace: &Path, images: &mut ModelImages, quality: u8, max_images: usize) {
+/// earlier user message that had attachments made again as [`user_message`] made it, from
+/// what it was first sent with (`sent`, by entry): its images go to the model again, in
+/// order, read from the files saved in the workspace. `ids` maps messages to entries; at
+/// most `max_images` images are shown, the newest. Files not kept in `files` yet are read up
+/// to [`MAX_REBUILD_READ`] bytes, the newest messages' first.
+#[allow(clippy::too_many_arguments)]
+pub fn resend(
+    history: &mut [ChatMessage],
+    ids: &[u64],
+    entries: &[Entry],
+    sent: &BTreeMap<u64, Sent>,
+    workspace: &Path,
+    files: &mut ModelFiles,
+    quality: u8,
+    max_images: usize,
+) {
     let mut room = max_images;
+    files.allowance = Some(MAX_REBUILD_READ);
     for (m, id) in history.iter_mut().zip(ids).rev() {
         if *id == 0 {
             continue;
@@ -398,8 +529,12 @@ pub fn resend(history: &mut [ChatMessage], ids: &[u64], entries: &[Entry], works
         let pictures = e.attachments.iter().filter(|a| a.kind == MediaKind::Image).count();
         let shown = pictures.min(room);
         room = room.saturating_sub(shown);
-        *m = user_message(workspace, &e.content, &e.attachments, images, quality, pictures.saturating_sub(shown));
+        let first = sent.get(id);
+        let text = first.and_then(|s| s.text.as_deref()).unwrap_or(&e.content);
+        let mut previews = first.map(|s| s.previews.clone()).unwrap_or_default();
+        *m = user_message(workspace, text, &e.attachments, &mut previews, files, quality, pictures.saturating_sub(shown));
     }
+    files.allowance = None;
 }
 
 fn is_table(path: &str) -> bool {
@@ -618,8 +753,9 @@ mod tests {
         std::fs::write(d.path().join("uploads/sales.csv"), &csv).unwrap();
         std::fs::write(d.path().join("uploads/p.png"), png(20, 20)).unwrap();
         let refs = vec![MediaRef::new("uploads/sales.csv", csv.len() as u64), MediaRef::new("uploads/p.png", 10)];
-        let mut images = ModelImages::default();
-        let m = user_message(d.path(), "chart it", &refs, &mut images, 0, 0);
+        let mut files = ModelFiles::default();
+        let mut previews = BTreeMap::new();
+        let m = user_message(d.path(), "chart it", &refs, &mut previews, &mut files, 0, 0);
         let text = m.content.as_deref().unwrap();
         assert!(text.starts_with("chart it\n\n[The user attached"));
         assert!(text.contains("uploads/sales.csv"));
@@ -628,16 +764,118 @@ mod tests {
         assert!(!text.contains("m20,20"));
         assert_eq!(m.images.len(), 1);
         assert!(m.images[0].starts_with("data:image/png;base64,"));
-        assert_eq!(user_message(d.path(), "hi", &[], &mut images, 0, 0), ChatMessage::user("hi"));
+        assert_eq!(previews.keys().collect::<Vec<_>>(), ["uploads/sales.csv"], "the table's preview is handed back to keep");
+        assert_eq!(user_message(d.path(), "hi", &[], &mut BTreeMap::new(), &mut files, 0, 0), ChatMessage::user("hi"));
         // Made again later (a rebuilt history), it's the same message; skipped images are only
         // named, and a file that's gone is noted.
-        assert_eq!(user_message(d.path(), "chart it", &refs, &mut images, 0, 0), m);
-        let skipped = user_message(d.path(), "chart it", &refs, &mut images, 0, 1);
+        assert_eq!(user_message(d.path(), "chart it", &refs, &mut previews.clone(), &mut files, 0, 0), m);
+        let skipped = user_message(d.path(), "chart it", &refs, &mut previews.clone(), &mut files, 0, 1);
         assert!(skipped.images.is_empty() && skipped.content.as_deref().unwrap().contains("uploads/p.png (10 B) — image, no longer shown"));
         std::fs::remove_file(d.path().join("uploads/p.png")).unwrap();
-        let gone = user_message(d.path(), "chart it", &refs, &mut images, 0, 0);
+        let gone = user_message(d.path(), "chart it", &refs, &mut previews.clone(), &mut files, 0, 0);
         assert!(gone.images.is_empty() && gone.content.as_deref().unwrap().contains("uploads/p.png (10 B) — no longer in the workspace"), "{gone:?}");
         assert_eq!(with_names("see", &refs[..1]), "see\n\n[Attached: uploads/sales.csv]");
         assert_eq!(with_names("", &refs[..1]), "[Attached: uploads/sales.csv]");
+    }
+
+    /// Regression: a table the model edited after it was attached read differently when the
+    /// history was rebuilt (its preview was made again from the file), so the request
+    /// changed at that message. The preview kept from the first send goes again.
+    #[test]
+    fn a_table_goes_again_as_first_previewed_after_it_changed() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("uploads")).unwrap();
+        std::fs::write(d.path().join("uploads/t.csv"), "a,b\n1,2\n").unwrap();
+        let refs = vec![MediaRef::new("uploads/t.csv", 8)];
+        let mut files = ModelFiles::default();
+        let mut first = BTreeMap::new();
+        let m = user_message(d.path(), "look", &refs, &mut first, &mut files, 0, 0);
+        std::fs::write(d.path().join("uploads/t.csv"), "x,y,z\n9,9,9\n7,7,7\n").unwrap();
+        let entry = Entry { attachments: refs.clone(), ..entry(5, "look") };
+        let sent = BTreeMap::from([(5, Sent { text: None, previews: first })]);
+        let mut history = vec![ChatMessage::system("sys"), ChatMessage::user("look\n\n[Attached: uploads/t.csv]")];
+        resend(&mut history, &[0, 5], &[entry], &sent, d.path(), &mut files, 0, 8);
+        assert_eq!(history[1], m);
+    }
+
+    fn entry(id: u64, content: &str) -> Entry {
+        Entry {
+            id,
+            role: byob_protocol::EntryRole::User,
+            content: content.into(),
+            reasoning: String::new(),
+            done: true,
+            error: None,
+            stats: None,
+            steps: vec![],
+            undoable: false,
+            undone: false,
+            attachments: vec![],
+        }
+    }
+
+    /// Regression: the cache held up to 32 images of up to ~2.5 MB each (~100 MB) and was
+    /// cleared all at once when full. It's bounded by bytes now and lets the least recently
+    /// used go first.
+    #[test]
+    fn the_cache_is_bounded_by_bytes_and_drops_the_least_recently_used() {
+        let d = tempfile::tempdir().unwrap();
+        let names = ["a", "b", "c"];
+        for n in names {
+            std::fs::write(d.path().join(n), n).unwrap();
+        }
+        let big = MAX_READY_BYTES / 3 + 1;
+        let made = std::cell::Cell::new(0);
+        let mut files = ModelFiles::default();
+        let get = |files: &mut ModelFiles, n: &str| {
+            files
+                .get(&d.path().join(n), Form::Table, |_| {
+                    made.set(made.get() + 1);
+                    Ok(n.repeat(big))
+                })
+                .ok()
+                .unwrap()
+        };
+        get(&mut files, "a");
+        get(&mut files, "b");
+        get(&mut files, "a");
+        assert_eq!(made.get(), 2);
+        get(&mut files, "c");
+        assert!(files.bytes <= MAX_READY_BYTES, "{} bytes kept", files.bytes);
+        assert_eq!(made.get(), 3);
+        get(&mut files, "a");
+        assert_eq!(made.get(), 3, "a was used last before c, so it stayed");
+        get(&mut files, "b");
+        assert_eq!(made.get(), 4, "b was the least recently used, so it went");
+        assert_eq!(files.ready.len(), files.order.len());
+    }
+
+    /// Regression: rebuilding a history read every earlier table again in full (up to 25 MB
+    /// each) and decoded every earlier image, on the engine thread, on every turn. Previews
+    /// are kept like images now, and a rebuild reads at most [`MAX_REBUILD_READ`] bytes of
+    /// files not kept yet (the newest messages' first); past that a file is only named.
+    #[test]
+    fn a_rebuild_reads_a_bounded_amount_and_keeps_what_it_read() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("uploads")).unwrap();
+        let size = usize::try_from(MAX_REBUILD_READ).unwrap() / 4 + 1;
+        let mut row = "1,2\n".repeat(size / 4 + 1);
+        row.insert_str(0, "a,b\n");
+        let (mut history, mut ids, mut entries) = (vec![ChatMessage::system("sys")], vec![0], Vec::new());
+        for i in 1..=4u64 {
+            let path = format!("uploads/t{i}.csv");
+            std::fs::write(d.path().join(&path), &row).unwrap();
+            entries.push(Entry { attachments: vec![MediaRef::new(path, row.len() as u64)], ..entry(i, "see") });
+            history.push(ChatMessage::user("see"));
+            ids.push(i);
+        }
+        let mut files = ModelFiles::default();
+        resend(&mut history, &ids, &entries, &BTreeMap::new(), d.path(), &mut files, 0, 8);
+        let texts: Vec<&str> = history[1..].iter().map(|m| m.content.as_deref().unwrap()).collect();
+        assert!(texts[0].contains("read it with read_file"), "the oldest is only named: {}", &texts[0][..200.min(texts[0].len())]);
+        assert!(texts[1..].iter().all(|t| t.contains("table with")), "the newest three are previewed");
+        // What was read is kept: the next rebuild reads only the one left.
+        resend(&mut history, &ids, &entries, &BTreeMap::new(), d.path(), &mut files, 0, 8);
+        assert!(history[1..].iter().all(|m| m.content.as_deref().unwrap().contains("table with")));
     }
 }

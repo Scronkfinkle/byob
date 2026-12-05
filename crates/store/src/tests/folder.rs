@@ -29,6 +29,35 @@ fn folders(root: &Path, sub: &str) -> Vec<String> {
     v
 }
 
+/// Regression: a `message_added` line whose attachments (or model text) had the wrong shape
+/// failed to parse as a whole, and the message (text, role, everything) was gone from the
+/// chat. Now a bad value reads as none and the message stays; good items in a list stay.
+#[test]
+fn a_damaged_attachment_value_doesnt_lose_its_message() {
+    let dir = TempDir::new();
+    let s = open(dir.path());
+    s.create_chat("c", "Chat", Path::new("/w")).unwrap();
+    let path = events(&s, "c");
+    let bad = [
+        r#""attachments":null"#,
+        r#""attachments":[{"path":5}]"#,
+        r#""attachments":[{"path":"uploads/a.png","size":-1}]"#,
+        r#""attachments":{"future":"shape"}"#,
+        r#""attachments":[{"path":"uploads/ok.png","size":3},7],"model":42"#,
+    ];
+    for (i, extra) in bad.iter().enumerate() {
+        let line = format!(r#"{{"v":1,"ts":1762684200000,"e":"message_added","m":{},"role":"user","content":"msg {i}","done":true,{extra}}}"#, i + 1);
+        append_raw(&path, format!("{line}\n").as_bytes());
+    }
+    drop(s);
+    let s = open(dir.path());
+    let msgs = s.messages("c").unwrap();
+    assert_eq!(msgs.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(), ["msg 0", "msg 1", "msg 2", "msg 3", "msg 4"]);
+    assert!(msgs[..4].iter().all(|m| m.attachments.is_empty()));
+    assert_eq!(msgs[4].attachments, [Attachment { path: "uploads/ok.png".into(), size: 3, preview: None }]);
+    assert_eq!(msgs[4].model_content, None);
+}
+
 #[test]
 fn layout_and_self_describing_lines() {
     let dir = TempDir::new();
@@ -300,6 +329,7 @@ fn chat_md_snapshot() {
         undone: false,
         created_at,
         attachments: Vec::new(),
+        model_content: None,
         steps: vec![],
     };
     let mut reply = msg(Role::Assistant, "It's **42**.\n", 1_762_684_260_000);

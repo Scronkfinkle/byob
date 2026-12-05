@@ -529,6 +529,9 @@ struct Live {
     /// What web surfaces (MCP Apps, plugin web views) told the model with
     /// `ui/update-model-context`, by surface: in the chat's next system prompt.
     app_context: BTreeMap<String, String>,
+    /// What the model was first sent for user messages, beyond their entries, by entry id
+    /// (see [`attachments::Sent`]).
+    sent: BTreeMap<u64, attachments::Sent>,
 }
 
 /// A running turn, keyed by its reply entry.
@@ -630,8 +633,8 @@ struct Engine {
     artifact_types: byob_tools::ArtifactTypes,
     /// Files being uploaded, and finished uploads that may be attached.
     uploads: attachments::Uploads,
-    /// Attached images made ready for the model, sent again with later turns.
-    model_images: attachments::ModelImages,
+    /// Attached images and tables made ready for the model, sent again with later turns.
+    model_files: attachments::ModelFiles,
     compaction: CompactOptions,
     /// Manual compactions running, by chat (the flag stops them).
     compacting: BTreeMap<String, Arc<AtomicBool>>,
@@ -828,7 +831,7 @@ impl Engine {
             step_ids: Arc::default(),
             journals: steps::Journals::default(),
             uploads: attachments::Uploads::default(),
-            model_images: attachments::ModelImages::default(),
+            model_files: attachments::ModelFiles::default(),
             auto_title: config.auto_title,
             provisional: BTreeMap::new(),
             compaction: config.compaction,
@@ -934,13 +937,21 @@ impl Engine {
             let mut tally = compact::Tally::from_store(&messages, &compactions);
             tally.add_runs(&runs);
             let links = chats::run_links(&messages, &runs);
+            let sent: BTreeMap<u64, attachments::Sent> = messages
+                .iter()
+                .filter(|m| m.role == Role::User)
+                .map(|m| (chats::entry_id(m.id), attachments::Sent::from_store(m)))
+                .filter(|(_, s)| !s.is_empty())
+                .collect();
             let mut entries: Vec<Entry> = messages.into_iter().filter_map(|m| chats::entry(m, &self.step_ids)).collect();
             byob_store::migrate_workspace(&row.workspace);
             chats::attach_runs(&mut entries, links, runs, &self.step_ids);
             let artifacts = artifact::list(&row.workspace, chat);
             chats::restore_step_files(&mut entries, &artifacts);
-            self.live
-                .insert(chat.to_owned(), Live { entries, workspace: Arc::new(row.workspace), artifacts, compactions, tally, app_context: BTreeMap::new() });
+            self.live.insert(
+                chat.to_owned(),
+                Live { entries, workspace: Arc::new(row.workspace), artifacts, compactions, tally, app_context: BTreeMap::new(), sent },
+            );
         }
         self.live.get_mut(chat).ok_or_else(|| "that chat no longer exists".to_owned())
     }
@@ -1045,6 +1056,7 @@ impl Engine {
             compactions: Vec::new(),
             tally: compact::Tally::default(),
             app_context: BTreeMap::new(),
+            sent: BTreeMap::new(),
         };
         self.live.insert(chat.id.clone(), live);
         if let Some(client) = client {
@@ -1947,10 +1959,18 @@ impl Engine {
     }
 
     /// Append a message to a chat (store, transcript, viewers), with the files attached to
-    /// it. Returns its entry id.
-    fn add_message(&mut self, chat: &str, m: NewMessage, attachments: Vec<MediaRef>) -> Result<u64, StoreError> {
-        let m = NewMessage { attachments: chats::store_attachments(&attachments), ..m };
+    /// it and what the model was sent for it beyond that (`sent`). Returns its entry id.
+    fn add_message(&mut self, chat: &str, m: NewMessage, attachments: Vec<MediaRef>, sent: attachments::Sent) -> Result<u64, StoreError> {
+        let m = NewMessage { attachments: chats::store_attachments(&attachments, &sent.previews), model_content: sent.text.clone(), ..m };
         let id = chats::entry_id(self.store.append_message(chat, &m)?);
+        if let Some(live) = self.live.get_mut(chat) {
+            // Set either way: an id can come again after messages were deleted.
+            if sent.is_empty() {
+                live.sent.remove(&id);
+            } else {
+                live.sent.insert(id, sent);
+            }
+        }
         let role = if m.role == Role::User { EntryRole::User } else { EntryRole::Assistant };
         let entry = Entry {
             id,
@@ -2040,8 +2060,11 @@ impl Engine {
 
     /// [`Self::begin_turn_in`], as a routine's unattended run with `run`. Returns the reply's
     /// entry id.
-    pub(crate) fn begin_turn_with(&mut self, chat: &str, text: String, attached: Vec<MediaRef>, run: Option<RunSetup>) -> Result<u64, String> {
+    pub(crate) fn begin_turn_with(&mut self, chat: &str, text: String, mut attached: Vec<MediaRef>, run: Option<RunSetup>) -> Result<u64, String> {
         let chat = chat.to_owned();
+        // Attachments taken again from the store (retry, rewind) weren't claimed: they keep
+        // to the same limit.
+        attached.truncate(byob_protocol::media::MAX_ATTACHMENTS);
         // A turn freezes the user's drafts: the model sees them as they are.
         self.drafts.retain(|(c, _), _| *c != chat);
         // The chat's settings: global, then its workspace's, then its own.
@@ -2113,30 +2136,34 @@ impl Engine {
             turn_tools.register(Arc::clone(t));
         }
         let tool_set = turn::ToolSet::new(turn_tools);
-        let (history, ids, prior, workspace, first, inputs) = {
+        let (mut history, ids, prior, workspace, first, inputs) = {
             let types = self.artifact_types.clone();
             let base = self.system_prompt.clone();
             let live = self.live(&chat)?;
             let inputs = workspaces::prompt_inputs(&base, &chat, eff, live, &chat_prompt, &types);
             let system_prompt = chat_prompt.hooks.native_prompt(&inputs);
-            let (history, ids) = compact::history(&live.entries, latest(live), Some(&model_text), &system_prompt);
+            let (history, ids) = compact::history(&live.entries, latest(live), &live.sent, Some(&model_text), &system_prompt);
             let prior = live.entries.last().map_or(0, |e| e.id);
             (history, ids, prior, Arc::clone(&live.workspace), live.entries.is_empty(), inputs)
         };
+        // The new message as the model gets it. What of that its entry doesn't hold (the text,
+        // where it isn't the one typed; tables' previews) is kept with it, so later requests
+        // send it the same.
+        let mut previews = BTreeMap::new();
+        if let Some(last) = history.last_mut().filter(|_| !attached.is_empty()) {
+            *last = attachments::user_message(&workspace, &model_text, &attached, &mut previews, &mut self.model_files, plan.image_quality, 0);
+        }
+        let sent = attachments::Sent { text: (model_text != text).then(|| model_text.clone()), previews };
         let added = self
-            .add_message(&chat, NewMessage::user(text.clone()), attached.clone())
-            .and_then(|_| self.add_message(&chat, NewMessage::assistant_streaming(None), Vec::new()));
+            .add_message(&chat, NewMessage::user(text.clone()), attached.clone(), sent)
+            .and_then(|_| self.add_message(&chat, NewMessage::assistant_streaming(None), Vec::new(), attachments::Sent::default()));
         let reply = added.map_err(|e| format!("couldn't save the message: {e}"))?;
-        let mut history = history;
         // Earlier messages' attachments go along again as first sent (images included, read
         // from the saved files), so the request matches the one before it.
         let new_images = attached.iter().filter(|a| a.kind == byob_protocol::MediaKind::Image).count();
         if let Some(live) = self.live.get(&chat) {
             let room = turn::MAX_LIVE_IMAGES.saturating_sub(new_images);
-            attachments::resend(&mut history, &ids, &live.entries, &workspace, &mut self.model_images, plan.image_quality, room);
-        }
-        if let Some(last) = history.last_mut().filter(|_| !attached.is_empty()) {
-            *last = attachments::user_message(&workspace, &model_text, &attached, &mut self.model_images, plan.image_quality, 0);
+            attachments::resend(&mut history, &ids, &live.entries, &live.sent, &workspace, &mut self.model_files, plan.image_quality, room);
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let title_from = (first && self.auto_title && self.provisional.contains_key(&chat)).then(|| text.clone());
@@ -2305,14 +2332,14 @@ impl Engine {
         let types = self.artifact_types.clone();
         let chat_prompt = self.chat_prompt(&chat);
         let base = self.system_prompt.clone();
-        let (messages, through) = match self.live(&chat) {
-            Ok(live) => {
-                let prompt = chat_prompt.hooks.native_prompt(&workspaces::prompt_inputs(&base, &chat, &settings.effective, live, &chat_prompt, &types));
-                let (messages, _) = compact::history(&live.entries, latest(live), None, &prompt);
-                (messages, live.entries.last().map_or(0, |e| e.id))
-            }
+        let (prompt, through) = match self.live(&chat) {
+            Ok(live) => (
+                chat_prompt.hooks.native_prompt(&workspaces::prompt_inputs(&base, &chat, &settings.effective, live, &chat_prompt, &types)),
+                live.entries.last().map_or(0, |e| e.id),
+            ),
             Err(e) => return error(e),
         };
+        let messages = self.sent_history(&chat, &prompt, settings.effective.image_quality.value).unwrap_or_default();
         let start = compact::content_start(&messages);
         let fresh = messages.iter().skip(start).filter(|m| m.content.as_deref() != Some(compact::SUMMARY_ACK)).count();
         let has_summary = messages.get(start).is_some_and(|m| m.content.as_deref().is_some_and(|c| c.starts_with(compact::SUMMARY_HEADER)));
@@ -2402,26 +2429,42 @@ impl Engine {
         self.gc();
     }
 
-    /// The header meter of `chat`, if it is loaded.
-    fn usage(&self, chat: &str) -> Option<byob_protocol::ChatUsage> {
+    /// `chat`'s history as the next request sends it (no new message): [`compact::history`]
+    /// with earlier messages made again as first sent, their attachments' images included
+    /// ([`attachments::resend`]). `None` if the chat isn't loaded.
+    fn sent_history(&mut self, chat: &str, prompt: &str, quality: u8) -> Option<Vec<byob_llm::ChatMessage>> {
         let live = self.live.get(chat)?;
+        let (mut messages, ids) = compact::history(&live.entries, latest(live), &live.sent, None, prompt);
+        attachments::resend(&mut messages, &ids, &live.entries, &live.sent, &live.workspace, &mut self.model_files, quality, turn::MAX_LIVE_IMAGES);
+        Some(messages)
+    }
+
+    /// The header meter of `chat`, if it is loaded.
+    fn usage(&mut self, chat: &str) -> Option<byob_protocol::ChatUsage> {
         let settings = self.chat_settings(Some(chat), None);
         let plan = self.endpoints.plan_with(&settings.inference, settings.effective.tool_mode.value);
         let compaction = self.compact_options(&settings.effective);
         let chat_prompt = self.chat_prompt(chat);
         let compaction = CompactOptions { auto: compaction.auto && chat_prompt.compaction, ..compaction };
-        let (context_used, estimated) = live.tally.context.unwrap_or_else(|| {
-            let prompt = chat_prompt.hooks.native_prompt(&workspaces::prompt_inputs(
-                &self.system_prompt,
-                chat,
-                &settings.effective,
-                live,
-                &chat_prompt,
-                &self.artifact_types,
-            ));
-            let (messages, _) = compact::history(&live.entries, latest(live), None, &prompt);
-            (u64::try_from(plan.raw_tokens(&messages, &turn::specs(&self.tools))).unwrap_or(u64::MAX), true)
-        });
+        let known = self.live.get(chat)?.tally.context;
+        let (context_used, estimated) = match known {
+            Some(known) => known,
+            None => {
+                // What the next request would send, earlier attachments' images included.
+                let live = self.live.get(chat)?;
+                let prompt = chat_prompt.hooks.native_prompt(&workspaces::prompt_inputs(
+                    &self.system_prompt,
+                    chat,
+                    &settings.effective,
+                    live,
+                    &chat_prompt,
+                    &self.artifact_types,
+                ));
+                let messages = self.sent_history(chat, &prompt, settings.effective.image_quality.value)?;
+                (u64::try_from(plan.raw_tokens(&messages, &turn::specs(&self.tools))).unwrap_or(u64::MAX), true)
+            }
+        };
+        let live = self.live.get(chat)?;
         let t = &live.tally;
         let n = |v: usize| u64::try_from(v).unwrap_or(u64::MAX);
         Some(byob_protocol::ChatUsage {
@@ -2452,6 +2495,12 @@ impl Engine {
 
     fn finish_turn(&mut self, id: u64, error: Option<String>, stats: Option<byob_protocol::TurnStats>) {
         self.deny_pending(|p, _| p.entry == id, "stopped");
+        // A routine's run its time limit stopped ends with its own error, not the user's stop
+        // (the model reads it so in later turns, see `compact::history`).
+        let error = match self.turns.get(&id) {
+            Some(t) if t.routine.is_some() && self.routines.ran_too_long(&t.chat) => Some(routines::RAN_TOO_LONG.to_owned()),
+            _ => error,
+        };
         // Nothing may stay "running" or "waiting" in a finished entry, subagents' steps included.
         let steps: Vec<Step> = self.reply_mut(id).map(|e| e.steps.clone()).unwrap_or_default();
         for parent in &steps {

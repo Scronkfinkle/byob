@@ -25,8 +25,8 @@ impl Store {
             let stats = m.stats.as_ref().map(serde_json::to_string).transpose()?;
             let attachments = attachments_json(&sane_attachments(m.attachments.clone()))?;
             tx.prepare_cached(
-                "INSERT INTO messages (chat_id, role, content, reasoning, done, error, stats, task_id, undone, created_at, attachments)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO messages (chat_id, role, content, reasoning, done, error, stats, task_id, undone, created_at, attachments, model_content)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?
             .execute(params![
                 c.id,
@@ -39,7 +39,8 @@ impl Store {
                 m.task_id,
                 m.undone,
                 m.created_at,
-                attachments
+                attachments,
+                m.model_content
             ])?;
             let id = tx.last_insert_rowid();
             ids.push(id);

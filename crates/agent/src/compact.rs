@@ -10,6 +10,7 @@
 //! - A summary that fails (server error, empty reply) never loses the turn: the request goes
 //!   on uncompacted and [`byob_llm::budget::fit_history`] shortens it as before.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -18,6 +19,7 @@ use byob_llm::{ChatMessage, StreamEvent, Usage, budget, toolprompt};
 use byob_protocol::{Entry, EntryRole, StepStatus};
 
 use crate::adapt::Plan;
+use crate::attachments::Sent;
 
 /// Opens the user message that carries a summary in the request transcript.
 pub const SUMMARY_HEADER: &str = "[Summary of the earlier conversation, written when it was compacted to save context]";
@@ -131,11 +133,20 @@ pub fn fresh_tokens(messages: &[ChatMessage]) -> usize {
 }
 
 /// The request transcript built from a chat: the system prompt, the latest compaction's
-/// summary, the finished entries after it, and the new user message (if any). Reasoning and
-/// tool steps are not sent back; failed or empty replies are skipped, while a stopped one is
-/// sent as far as it got, with its tools listed and [`STOPPED_NOTE`]. Also returns the entry
-/// id each message came from (0 for the system prompt, the summary pair and the new message).
-pub fn history(entries: &[Entry], latest: Option<(u64, &str)>, new_user: Option<&str>, system_prompt: &str) -> (Vec<ChatMessage>, Vec<u64>) {
+/// summary, the finished entries after it, and the new user message (if any). A user message
+/// is sent as the model first got it (`sent`, by entry: a `/command`'s expansion, a routine's
+/// note), else as typed. Reasoning and tool steps are not sent back; failed or empty replies
+/// are skipped, while a stopped one is sent as far as it got, with its tools listed and a
+/// note: [`STOPPED_NOTE`] if the user stopped it, [`TIMED_OUT_NOTE`] if a routine's time
+/// limit did. Roles always alternate. Also returns the entry id each message came from (0
+/// for the system prompt, the summary pair, stand-ins and the new message).
+pub fn history(
+    entries: &[Entry],
+    latest: Option<(u64, &str)>,
+    sent: &BTreeMap<u64, Sent>,
+    new_user: Option<&str>,
+    system_prompt: &str,
+) -> (Vec<ChatMessage>, Vec<u64>) {
     let mut out = vec![ChatMessage::system(system_prompt)];
     let mut ids = vec![0];
     let through = latest.map_or(0, |(t, _)| t);
@@ -145,7 +156,8 @@ pub fn history(entries: &[Entry], latest: Option<(u64, &str)>, new_user: Option<
     }
     // A user message whose reply was skipped stands before the next one: a stand-in reply
     // between them keeps the roles alternating (some chat templates refuse two user
-    // messages in a row, and the chat would fail from then on).
+    // messages in a row, and the chat would fail from then on). The same for two replies
+    // in a row (the message between them isn't kept, or a compaction covered it).
     let user = |out: &mut Vec<ChatMessage>, ids: &mut Vec<u64>, m: ChatMessage, id: u64| {
         if out.last().is_some_and(|m| m.role == "user") {
             out.push(ChatMessage::assistant(NO_REPLY));
@@ -154,28 +166,35 @@ pub fn history(entries: &[Entry], latest: Option<(u64, &str)>, new_user: Option<
         out.push(m);
         ids.push(id);
     };
+    let assistant = |out: &mut Vec<ChatMessage>, ids: &mut Vec<u64>, text: String, id: u64| {
+        if out.last().is_some_and(|m| m.role == "assistant") {
+            out.push(ChatMessage::user(NO_MESSAGE));
+            ids.push(0);
+        }
+        out.push(ChatMessage::assistant(text));
+        ids.push(id);
+    };
     for e in entries.iter().filter(|e| e.id > through && e.done) {
-        // A reply the user stopped is sent as far as it got, saying so: the model must see the
-        // next message as the user redirecting it, not as the aftermath of a failure.
-        if e.role == EntryRole::Assistant && e.error.as_deref() == Some(crate::turn::STOPPED) {
-            out.push(ChatMessage::assistant(stopped_reply(e)));
-            ids.push(e.id);
+        // A reply that was stopped is sent as far as it got, saying why: the model must see
+        // the next message as the user redirecting it (or a routine going on), not as the
+        // aftermath of a failure.
+        if e.role == EntryRole::Assistant
+            && let Some(note) = stop_note(e.error.as_deref())
+        {
+            assistant(&mut out, &mut ids, stopped_reply(e, note), e.id);
             continue;
         }
         if e.error.is_some() || (e.content.is_empty() && e.attachments.is_empty()) {
             continue;
         }
         match e.role {
-            EntryRole::User => user(&mut out, &mut ids, ChatMessage::user(crate::attachments::with_names(&e.content, &e.attachments)), e.id),
+            EntryRole::User => {
+                let text = sent.get(&e.id).and_then(|s| s.text.as_deref()).unwrap_or(&e.content);
+                user(&mut out, &mut ids, ChatMessage::user(crate::attachments::with_names(text, &e.attachments)), e.id);
+            }
             // A reply whose file changes the user undid says so: the files aren't as it says.
-            EntryRole::Assistant if e.undone => {
-                out.push(ChatMessage::assistant(format!("{}\n\n{UNDONE_NOTE}", e.content.trim_end())));
-                ids.push(e.id);
-            }
-            EntryRole::Assistant => {
-                out.push(ChatMessage::assistant(e.content.clone()));
-                ids.push(e.id);
-            }
+            EntryRole::Assistant if e.undone => assistant(&mut out, &mut ids, format!("{}\n\n{UNDONE_NOTE}", e.content.trim_end()), e.id),
+            EntryRole::Assistant => assistant(&mut out, &mut ids, e.content.clone(), e.id),
         }
     }
     if let Some(text) = new_user {
@@ -190,24 +209,49 @@ pub const UNDONE_NOTE: &str = "(The user undid this reply's file changes: the fi
 /// The stand-in for a reply that failed or came back empty (see [`history`]).
 pub const NO_REPLY: &str = "(No reply: it failed or came back empty.)";
 
+/// Stands between two replies in a row (see [`history`]).
+pub const NO_MESSAGE: &str = "(No message here: what the user sent before the next reply isn't kept.)";
+
 /// Ends a reply the user stopped (see [`history`]).
 pub const STOPPED_NOTE: &str = "(The user stopped this reply here, before it finished. It didn't fail: go by the user's next message.)";
 
+/// Ends a routine's reply that its time limit stopped (see [`history`]).
+pub const TIMED_OUT_NOTE: &str = "(byob stopped this reply here, before it finished: it was still going after an hour, the most a routine's run may take. \
+The user didn't stop it.)";
+
+/// The note a reply that ended with `error` is sent with, if it was stopped rather than failed.
+fn stop_note(error: Option<&str>) -> Option<&'static str> {
+    match error? {
+        crate::turn::STOPPED => Some(STOPPED_NOTE),
+        crate::routines::RAN_TOO_LONG => Some(TIMED_OUT_NOTE),
+        _ => None,
+    }
+}
+
 /// Most tool steps a stopped reply lists.
 const STOPPED_STEPS: usize = 30;
+/// Longest step title a stopped reply lists (characters, on one line).
+const STOPPED_TITLE_CHARS: usize = 120;
 
 /// A stopped reply as the model reads it: what it wrote, the tools it had used (their effects
-/// stay, though the text may not say so yet), and [`STOPPED_NOTE`].
-fn stopped_reply(e: &Entry) -> String {
+/// stay, though the text may not say so yet), that its file changes were undone if they
+/// were, and `note`.
+fn stopped_reply(e: &Entry, note: &str) -> String {
     let mut out = e.content.trim_end().to_owned();
     let steps: Vec<String> = e
         .steps
         .iter()
         .take(STOPPED_STEPS)
-        .map(|s| match s.status {
-            StepStatus::Done => format!("- {}", s.title),
-            StepStatus::Denied => format!("- {} (not allowed)", s.title),
-            _ => format!("- {} (failed or cut off)", s.title),
+        .map(|s| {
+            let title = crate::limits::one_line(&s.title, STOPPED_TITLE_CHARS);
+            match s.status {
+                StepStatus::Done => format!("- {title}"),
+                // An approval the stop answered: Denied while byob runs, Failed once read back
+                // from the store; the same either way.
+                _ if s.detail == crate::turn::STOPPED => format!("- {title} (not run: stopped)"),
+                StepStatus::Denied => format!("- {title} (not allowed)"),
+                _ => format!("- {title} (failed or cut off)"),
+            }
         })
         .collect();
     if !steps.is_empty() {
@@ -220,10 +264,16 @@ fn stopped_reply(e: &Entry) -> String {
             let _ = write!(out, "\n- … and {} more", e.steps.len().saturating_sub(STOPPED_STEPS));
         }
     }
+    if e.undone {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(UNDONE_NOTE);
+    }
     if !out.is_empty() {
         out.push_str("\n\n");
     }
-    out.push_str(STOPPED_NOTE);
+    out.push_str(note);
     out
 }
 
@@ -678,10 +728,10 @@ mod tests {
     fn history_starts_after_the_latest_compaction() {
         let entries =
             vec![entry(1, EntryRole::User, "a"), entry(2, EntryRole::Assistant, "b"), entry(3, EntryRole::User, "c"), entry(4, EntryRole::Assistant, "d")];
-        let (h, ids) = history(&entries, None, Some("e"), "sys");
+        let (h, ids) = history(&entries, None, &BTreeMap::new(), Some("e"), "sys");
         assert_eq!(h.len(), 6);
         assert_eq!(ids, [0, 1, 2, 3, 4, 0]);
-        let (h, ids) = history(&entries, Some((2, "they said a, b")), Some("e"), "sys");
+        let (h, ids) = history(&entries, Some((2, "they said a, b")), &BTreeMap::new(), Some("e"), "sys");
         let texts: Vec<_> = h.iter().map(|m| m.content.clone().unwrap()).collect();
         assert!(texts[1].starts_with(SUMMARY_HEADER) && texts[1].ends_with("they said a, b"));
         assert_eq!(&texts[2..], [SUMMARY_ACK, "c", "d", "e"]);
@@ -723,11 +773,117 @@ mod tests {
             failed,
             entry(7, EntryRole::User, "d"),
         ];
-        let (h, ids) = history(&entries, None, None, "sys");
+        let (h, ids) = history(&entries, None, &BTreeMap::new(), None, "sys");
         let texts: Vec<_> = h.iter().map(|m| m.content.clone().unwrap()).collect();
         assert_eq!(texts[2], format!("Looking at\n\n(Tools used before the stop:)\n- Read notes.md\n- Ran `make` (failed or cut off)\n\n{STOPPED_NOTE}"));
         assert_eq!(&texts[3..], ["no, b", STOPPED_NOTE, "c", NO_REPLY, "d"]);
         assert_eq!(ids, [0, 1, 2, 3, 4, 5, 0, 7]);
+    }
+
+    fn step(title: &str, status: StepStatus, detail: &str) -> byob_protocol::Step {
+        byob_protocol::Step {
+            id: 1,
+            tool: "t".into(),
+            title: title.into(),
+            access: byob_protocol::ToolAccess::Read,
+            status,
+            detail: detail.into(),
+            changes: vec![],
+            at: 0,
+            media: vec![],
+            preview: None,
+            artifacts: vec![],
+            delegation: None,
+            ask: None,
+            views: vec![],
+        }
+    }
+
+    fn texts(h: &[ChatMessage]) -> Vec<String> {
+        h.iter().map(|m| m.content.clone().unwrap_or_default()).collect()
+    }
+
+    fn roles_alternate(h: &[ChatMessage]) -> bool {
+        h.windows(2).all(|w| w[0].role != w[1].role)
+    }
+
+    /// Regression: the stopped branch pushed its reply without checking the role before it,
+    /// so two assistant messages came in a row (strict chat templates refuse that on every
+    /// later turn): after a compaction saved through the user message before a stopped reply
+    /// (as compactions before stopped replies were sent could be), and around a user message
+    /// that isn't kept (an image-only message saved before attachments were).
+    #[test]
+    fn roles_alternate_around_stopped_replies_and_missing_messages() {
+        let mut stopped = entry(2, EntryRole::Assistant, "Looking");
+        stopped.error = Some(crate::turn::STOPPED.into());
+        let entries = vec![entry(1, EntryRole::User, "a"), stopped.clone(), entry(3, EntryRole::User, "b"), entry(4, EntryRole::Assistant, "c")];
+        let (h, ids) = history(&entries, Some((1, "they asked a")), &BTreeMap::new(), Some("d"), "sys");
+        assert!(roles_alternate(&h), "{:?}", texts(&h));
+        assert_eq!(texts(&h)[2..5], [SUMMARY_ACK.to_owned(), NO_MESSAGE.to_owned(), format!("Looking\n\n{STOPPED_NOTE}")]);
+        assert_eq!(ids, [0, 0, 0, 0, 2, 3, 4, 0]);
+        // An image-only message from before attachments were kept: nothing to send.
+        let entries =
+            vec![entry(1, EntryRole::User, "a"), entry(2, EntryRole::Assistant, "b"), entry(3, EntryRole::User, ""), entry(4, EntryRole::Assistant, "c")];
+        let (h, _) = history(&entries, None, &BTreeMap::new(), Some("d"), "sys");
+        assert!(roles_alternate(&h), "{:?}", texts(&h));
+        assert_eq!(texts(&h)[1..], ["a", "b", NO_MESSAGE, "c", "d"]);
+        let mut entries = entries;
+        entries[3] = stopped;
+        entries[3].id = 4;
+        let (h, _) = history(&entries, None, &BTreeMap::new(), None, "sys");
+        assert!(roles_alternate(&h), "{:?}", texts(&h));
+    }
+
+    /// Regression: a stopped reply whose file changes the user undid didn't say so (the
+    /// stopped branch came before the undone one), so the model took its edits as standing.
+    #[test]
+    fn a_stopped_reply_that_was_undone_says_so() {
+        let mut stopped = entry(2, EntryRole::Assistant, "Editing");
+        stopped.error = Some(crate::turn::STOPPED.into());
+        stopped.undone = true;
+        stopped.steps = vec![step("Wrote a.md", StepStatus::Done, "")];
+        let (h, _) = history(&[entry(1, EntryRole::User, "a"), stopped], None, &BTreeMap::new(), Some("try another way"), "sys");
+        assert_eq!(texts(&h)[2], format!("Editing\n\n(Tools used before the stop:)\n- Wrote a.md\n\n{UNDONE_NOTE}\n\n{STOPPED_NOTE}"));
+    }
+
+    /// Regression: an approval the stop answered read as "not allowed" (as if the user had
+    /// refused it), and as "failed or cut off" once read back from the store, so the request
+    /// changed across a restart. It reads as not run because of the stop, both ways. Titles
+    /// (not capped in the store) are listed on one line, capped.
+    #[test]
+    fn a_step_the_stop_answered_reads_the_same_before_and_after_a_restart() {
+        let reply = |status| {
+            let mut e = entry(2, EntryRole::Assistant, "");
+            e.error = Some(crate::turn::STOPPED.into());
+            e.steps = vec![step("Write a.md", status, crate::turn::STOPPED), step(&format!("Ran\n{}", "x".repeat(5_000)), StepStatus::Done, "")];
+            e
+        };
+        let live = stopped_reply(&reply(StepStatus::Denied), STOPPED_NOTE);
+        let reloaded = stopped_reply(&reply(StepStatus::Failed), STOPPED_NOTE);
+        assert_eq!(live, reloaded);
+        assert!(live.contains("- Write a.md (not run: stopped)"), "{live}");
+        let ran = live.lines().find(|l| l.starts_with("- Ran")).unwrap();
+        assert!(ran.chars().count() <= STOPPED_TITLE_CHARS + 2, "{}", ran.len());
+    }
+
+    /// A routine's reply its time limit stopped isn't said to be the user's stop.
+    #[test]
+    fn a_reply_the_time_limit_stopped_isnt_the_users_stop() {
+        let mut timed_out = entry(2, EntryRole::Assistant, "Still looking");
+        timed_out.error = Some(crate::routines::RAN_TOO_LONG.into());
+        let (h, _) = history(&[entry(1, EntryRole::User, "a"), timed_out], None, &BTreeMap::new(), Some("and?"), "sys");
+        assert_eq!(texts(&h)[2], format!("Still looking\n\n{TIMED_OUT_NOTE}"));
+        assert!(!texts(&h)[2].contains("user stopped"));
+    }
+
+    /// A user message goes again as the model first got it (a `/command`'s expansion), not
+    /// as typed.
+    #[test]
+    fn earlier_messages_go_as_first_sent() {
+        let entries = vec![entry(1, EntryRole::User, "/haiku sea"), entry(2, EntryRole::Assistant, "Waves...")];
+        let sent = BTreeMap::from([(1, Sent { text: Some("Write a haiku about: sea".into()), previews: BTreeMap::new() })]);
+        let (h, _) = history(&entries, None, &sent, Some("again"), "sys");
+        assert_eq!(texts(&h)[1..], ["Write a haiku about: sea", "Waves...", "again"]);
     }
 
     #[test]
@@ -818,6 +974,7 @@ mod tests {
             undone: false,
             created_at: 0,
             attachments: vec![],
+            model_content: None,
             steps: vec![],
         };
         let stats = byob_store::MessageStats { prompt_tokens: 100, completion_tokens: 10, elapsed_ms: 1000, model_calls: 3, context_tokens: 0 };

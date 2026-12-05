@@ -1,6 +1,7 @@
 //! Chats on disk: mapping between `byob-store` rows and protocol types, chat ids, and titles
 //! (a first-line heuristic at once, then a short model request after the first reply).
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -122,9 +123,10 @@ pub fn entry(m: StoredMessage, step_ids: &AtomicU64) -> Option<Entry> {
     })
 }
 
-/// A message's attachments, for the store: the paths of the saved files, not their bytes.
-pub fn store_attachments(attachments: &[MediaRef]) -> Vec<byob_store::Attachment> {
-    attachments.iter().map(|a| byob_store::Attachment { path: a.path.clone(), size: a.size }).collect()
+/// A message's attachments, for the store: the paths of the saved files, not their bytes,
+/// and the tables' previews the model was sent (by path).
+pub fn store_attachments(attachments: &[MediaRef], previews: &BTreeMap<String, String>) -> Vec<byob_store::Attachment> {
+    attachments.iter().map(|a| byob_store::Attachment { path: a.path.clone(), size: a.size, preview: previews.get(&a.path).cloned() }).collect()
 }
 
 /// A stored step for display. A step without a result was cut off when byob stopped.

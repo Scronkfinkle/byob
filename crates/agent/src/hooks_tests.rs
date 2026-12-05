@@ -219,6 +219,35 @@ fn a_before_request_stop_ends_the_turn_with_its_reason() {
     assert_eq!(h.requests.lock().unwrap().len(), 1, "the second request was never made");
 }
 
+/// Stops the first turn before its second request, saying `reason`.
+struct StopsWith(&'static str, std::sync::atomic::AtomicBool);
+impl NativeHook for StopsWith {
+    fn before_request(&self, ctx: &mut RequestCtx<'_>) -> Flow {
+        if ctx.round > 0 && !self.1.swap(true, Ordering::SeqCst) { Flow::Stop(self.0.into()) } else { Flow::Continue }
+    }
+}
+
+/// Regression: a hook that ended a turn with "stopped" (or a routine's time-limit error) as
+/// its reason made the failure read as the user's stop (or the time limit): the model was
+/// told "the user stopped this reply". A hook's reason that looks like a stop's marker is
+/// saved as a failure.
+#[test]
+fn a_hook_cant_pass_its_failure_off_as_the_users_stop() {
+    for reason in [crate::turn::STOPPED, crate::routines::RAN_TOO_LONG] {
+        let natives = Natives::builtin().hook("stops", Arc::new(StopsWith(reason, Default::default())), &[(Event::BeforeRequest, 50)]);
+        let script = vec![call("list_files", "{}"), Reply::Text("Listed.")];
+        let h = harness(script, Some(Policy::ALLOW_ALL), natives, |_| {});
+        let (mut c, _) = hello(&h);
+        let (_, error, _) = turn(&mut c, "list", ApprovalAnswer::Deny);
+        assert_eq!(error, Some(format!("failed: {reason}")));
+        let (_, error, _) = turn(&mut c, "and now?", ApprovalAnswer::Deny);
+        assert_eq!(error, None);
+        let reqs = h.requests.lock().unwrap();
+        let last = reqs.last().unwrap().to_string();
+        assert!(!last.contains("stopped this reply"), "{last}");
+    }
+}
+
 // ---- a Python backend plugin's hooks ----------------------------------------------------
 
 const GUARD: &str = r#"

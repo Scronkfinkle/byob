@@ -804,13 +804,20 @@ reads a paste's text, so `upload.rs` listens for `paste` on the window (capture 
 attaches the clipboard's files.
 
 A sent message keeps its attachments as references to the saved uploads (workspace-relative
-path and size, never the bytes): SQLite `messages.attachments` (JSON, schema v8; older rows
-have none), `attachments` on the folder store's `message_added`. The transcript shows them
-again after a restart, and every request rebuilds an earlier user message the way it was
-first sent (`attachments::resend`): the same notes, its images read again from the files
-(fitted and compressed once, then kept by file in `ModelImages`), newest first up to the
+path and size, never the bytes, plus a table's `preview` as the model first got it):
+SQLite `messages.attachments` (JSON, schema v8; older rows have none), `attachments` on the
+folder store's `message_added` (read leniently: a damaged value reads as none, never costing
+the message). Where the model got other text than was typed (a `/command`'s expansion, a
+routine's or a phone's note), that is kept too: `messages.model_content` (schema v9),
+`model` on `message_added`; older rows are rebuilt from the typed text. The transcript shows
+attachments again after a restart, and every request rebuilds an earlier user message the way
+it was first sent (`compact::history` with `attachments::Sent`, then `attachments::resend`):
+the same text and notes, its images read again from the files (fitted and compressed once,
+then kept by file in `ModelFiles`, at most 32 MB, least recently used out first; a rebuild
+reads at most 32 MB of files not kept yet, then only names them), newest first up to the
 eight-image limit. So the model still sees them, and the request matches the previous one up
-to the new message (the server's prompt cache holds). A file that is gone is noted in the
+to the new message (the server's prompt cache holds). The context meter's estimate and
+`/compact` use that same history, images included. A file that is gone is noted in the
 message, not an error.
 
 The text is Markdown, styled as it is typed (`crates/ui-egui/src/compose_md.rs`): it stays a
@@ -1659,7 +1666,7 @@ metadata and the UI's per-device pane prefs name only chat and artifact ids.
   ```
 
   Event kinds: `chat_created`, `renamed`, `workspace_set`, `pinned`, `touched`,
-  `message_added` (with the user's `attachments`), `message_delta` (one per ~250 ms batch), `message_updated`,
+  `message_added` (with the user's `attachments`, and `model`: what the model got where it isn't the text), `message_delta` (one per ~250 ms batch), `message_updated`,
   `message_finished` (error, stats, and the final text lengths), `message_interrupted`,
   `message_undone`, `messages_deleted`, `step_added`/`step_finished`/`steps_deleted`,
   `grant`, `origin` (the routine whose run the chat is), `undo_op`/`undo_cleared`, `compaction_added` (`n`, `through` = last message

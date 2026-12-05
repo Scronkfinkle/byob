@@ -136,7 +136,13 @@ const V8: &str = "
 ALTER TABLE messages ADD COLUMN attachments TEXT;
 ";
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
+/// v9: what the model was sent for a message where it isn't its `content` (a `/command`'s
+/// expansion, a routine's or a phone's note); NULL when it is, as on every older row.
+const V9: &str = "
+ALTER TABLE messages ADD COLUMN model_content TEXT;
+";
+
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 /// Schema version this build reads and writes.
 pub const LATEST: i64 = MIGRATIONS.len() as i64;

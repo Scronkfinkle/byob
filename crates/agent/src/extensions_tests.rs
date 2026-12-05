@@ -549,6 +549,14 @@ fn slash_commands_and_skills_expand_for_the_model_only() {
     // Anything else goes as typed.
     turn(&mut c, "/unknown thing", |_, _| {});
     assert_eq!(last_user(&h.requests.lock().unwrap()[2]), "/unknown thing");
+    // Regression: later requests sent an earlier command as typed, not as the model first
+    // got it, so the request changed at that message (the server's prompt cache missed, and
+    // the model saw something else). Each request now starts with the one before it.
+    let reqs = h.requests.lock().unwrap();
+    for pair in reqs.windows(2) {
+        let (before, after) = (pair[0]["messages"].as_array().unwrap(), pair[1]["messages"].as_array().unwrap());
+        assert_eq!(after[..before.len()], before[..], "a later request rewrote an earlier message");
+    }
 }
 
 /// Regression: a plugin whose manifest doesn't parse only showed up as a load error, so

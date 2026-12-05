@@ -1039,8 +1039,12 @@ fn attached_images_go_to_the_model_again_after_a_restart() {
     let first = sent[0][0].clone();
     let parts = first["content"].as_array().cloned().unwrap_or_default();
     assert!(parts.iter().any(|p| p["image_url"]["url"].as_str().is_some_and(|u| u.starts_with("data:image/"))), "{first}");
-    // The next turn sends the message as it was.
-    assert_eq!(sent[1][0], first);
+    // The next turn sends the message as it was: the whole request up to the new message
+    // (system prompt, the message, the reply) is the one before it.
+    let turns = turn_requests(&requests);
+    assert_prefix(&turns[0], &turns[1]);
+    assert_eq!(messages(&turns[1])[2]["content"], "A red square.");
+    let before = turns[1].clone();
     drop(c);
     drop(engine);
 
@@ -1053,6 +1057,7 @@ fn attached_images_go_to_the_model_again_after_a_restart() {
     let sent = user_messages(&requests);
     assert_eq!(sent[0][0], first, "the rebuilt request differs from the original");
     assert_eq!(sent[0].len(), 3);
+    assert_prefix(&before, &turn_requests(&requests)[0]);
 
     // The file is gone: the turn still runs; the model is told.
     let file = find_file(ws.path(), "shot.png").or_else(|| find_file(dir.path(), "shot.png")).unwrap();
@@ -1063,17 +1068,86 @@ fn attached_images_go_to_the_model_again_after_a_restart() {
     assert!(gone["content"].as_str().is_some_and(|t| t.contains("shot.png") && t.contains("no longer in the workspace")), "{gone}");
 }
 
+/// The turn requests (those offering tools), as sent.
+fn turn_requests(requests: &Requests) -> Vec<Value> {
+    requests.lock().unwrap().iter().filter(|r| r.get("tools").is_some()).cloned().collect()
+}
+
+/// `after`'s messages start with all of `before`'s.
+fn assert_prefix(before: &Value, after: &Value) {
+    let (b, a) = (messages(before), messages(after));
+    assert!(a.len() > b.len(), "{} messages after {}", a.len(), b.len());
+    assert_eq!(a[..b.len()], b[..], "the request changed before the new message");
+}
+
 /// Say hello on `c` and return the transcript of the chat it opens.
 fn client_entries(c: &mut LocalConnection) -> Vec<Entry> {
+    hello_with_usage(c).0
+}
+
+/// Say hello on `c`: the transcript of the chat it opens, and how full its context is.
+fn hello_with_usage(c: &mut LocalConnection) -> (Vec<Entry>, Option<byob_protocol::ChatUsage>) {
     c.send(ClientMsg::hello("test"));
-    let mut entries = Vec::new();
+    let (mut entries, mut usage) = (Vec::new(), None);
     loop {
         match recv(c) {
             ServerMsg::Transcript { entries: e } => entries = e,
-            ServerMsg::Artifacts { .. } => return entries,
+            ServerMsg::Usage(u) => usage = Some(u),
+            ServerMsg::Artifacts { .. } => return (entries, usage),
             _ => {}
         }
     }
+}
+
+/// Regression: the context meter's estimate and `/compact` used the history without earlier
+/// messages' images, which go to the model again since #5: the estimate left them out, and
+/// the summary didn't know they were there.
+#[test]
+fn estimates_and_compaction_count_earlier_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let paths = byob_store::Paths::at(dir.path());
+    let (engine, _) = artifact_engine(vec![Reply::Text("A red square.")], ws.path(), paths.clone());
+    let mut c = engine.connect(Arc::new(|| {}));
+    c.send(ClientMsg::hello("test"));
+    while !matches!(recv(&mut c), ServerMsg::Artifacts { .. }) {}
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([200, 0, 0])))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let data = byob_protocol::media::encode(&png);
+    c.send(ClientMsg::Upload { upload: 1, name: "shot.png".into(), size: png.len() as u64, offset: 0, data, done: true });
+    let path = loop {
+        if let ServerMsg::Uploaded { attachment, error, .. } = recv(&mut c) {
+            break attachment.unwrap_or_else(|| panic!("{error:?}")).path;
+        }
+    };
+    assert_eq!(attached_turn(&mut c, "what is this?", vec![path]).error, Some(None));
+    drop(c);
+    drop(engine);
+    let file = find_file(ws.path(), "shot.png").or_else(|| find_file(dir.path(), "shot.png")).unwrap();
+    // After a restart the meter estimates the next request: with the image, then without.
+    let estimate = || {
+        let (engine, _) = artifact_engine(vec![Reply::Text("ok")], ws.path(), paths.clone());
+        let mut c = engine.connect(Arc::new(|| {}));
+        let usage = hello_with_usage(&mut c).1.expect("a usage report");
+        assert!(usage.estimated);
+        usage.context_used
+    };
+    let with_image = estimate();
+    let aside = file.with_extension("moved");
+    std::fs::rename(&file, &aside).unwrap();
+    let without = estimate();
+    assert!(with_image >= without + 800, "the image isn't in the estimate: {with_image} vs {without} without it");
+    std::fs::rename(&aside, &file).unwrap();
+    // /compact: the summarizer hears about the image.
+    let (engine, requests) = artifact_engine(vec![Reply::Text("ok")], ws.path(), paths.clone());
+    let mut c = engine.connect(Arc::new(|| {}));
+    client_entries(&mut c);
+    c.send(ClientMsg::SendMessage { text: "/compact".into(), attachments: vec![] });
+    while !matches!(recv(&mut c), ServerMsg::Compacted(_)) {}
+    let summary = requests.lock().unwrap().iter().find(|r| r.get("tools").is_none()).cloned().expect("a summary request");
+    assert!(summary.to_string().contains("[1 image(s) attached]"), "{summary}");
 }
 
 /// The model makes an app that needs the web with network: true; the user switches it off

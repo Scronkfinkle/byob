@@ -83,17 +83,20 @@ pub struct NewMessage {
     pub task_id: Option<String>,
     /// Files the user attached, in order (see [`Attachment`]).
     pub attachments: Vec<Attachment>,
+    /// What the model was sent for this message, where it isn't `content` (a `/command`'s
+    /// expansion, a routine's or a phone's note): later requests send that again.
+    pub model_content: Option<String>,
 }
 
 impl NewMessage {
     /// A complete user message.
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: Role::User, content: content.into(), reasoning: String::new(), done: true, task_id: None, attachments: Vec::new() }
+        Self { role: Role::User, content: content.into(), reasoning: String::new(), done: true, task_id: None, attachments: Vec::new(), model_content: None }
     }
 
     /// An empty assistant reply about to stream.
     pub fn assistant_streaming(task_id: Option<String>) -> Self {
-        Self { role: Role::Assistant, content: String::new(), reasoning: String::new(), done: false, task_id, attachments: Vec::new() }
+        Self { role: Role::Assistant, content: String::new(), reasoning: String::new(), done: false, task_id, attachments: Vec::new(), model_content: None }
     }
 }
 
@@ -107,12 +110,18 @@ pub struct Attachment {
     /// Size in bytes when attached.
     #[serde(default)]
     pub size: u64,
+    /// What the model was told about a table when it was first sent (its first rows), so
+    /// later requests send the same even if the file changed; `None` for other files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 /// Most attachments kept per message when reading one back.
 pub const MAX_STORED_ATTACHMENTS: usize = 32;
 /// Longest attachment path kept when reading one back (bytes).
 const MAX_ATTACHMENT_PATH: usize = 4096;
+/// Longest table preview kept when reading one back (bytes); a longer one is left out.
+const MAX_ATTACHMENT_PREVIEW: usize = 16 * 1024;
 
 /// Attachments as stored (JSON); `None` for none.
 pub(crate) fn attachments_json(a: &[Attachment]) -> serde_json::Result<Option<String>> {
@@ -120,17 +129,34 @@ pub(crate) fn attachments_json(a: &[Attachment]) -> serde_json::Result<Option<St
 }
 
 /// Stored attachments, bounded: at most [`MAX_STORED_ATTACHMENTS`], empty and overlong
-/// paths dropped.
+/// paths dropped, overlong previews left out.
 pub(crate) fn sane_attachments(a: Vec<Attachment>) -> Vec<Attachment> {
-    a.into_iter().filter(|a| !a.path.is_empty() && a.path.len() <= MAX_ATTACHMENT_PATH).take(MAX_STORED_ATTACHMENTS).collect()
+    a.into_iter()
+        .filter(|a| !a.path.is_empty() && a.path.len() <= MAX_ATTACHMENT_PATH)
+        .map(|a| Attachment { preview: a.preview.filter(|p| p.len() <= MAX_ATTACHMENT_PREVIEW), ..a })
+        .take(MAX_STORED_ATTACHMENTS)
+        .collect()
 }
 
-/// [`sane_attachments`] of a stored JSON value; damaged JSON reads as none (`id` names the
-/// message in the warning).
+/// Attachments from a stored JSON value, leniently: anything but an array reads as none, an
+/// item that isn't an attachment is left out, then [`sane_attachments`]. A damaged value
+/// never costs the message it is on.
+pub(crate) fn attachments_from_value(v: serde_json::Value) -> Vec<Attachment> {
+    let serde_json::Value::Array(items) = v else { return Vec::new() };
+    sane_attachments(items.into_iter().filter_map(|i| serde_json::from_value(i).ok()).collect())
+}
+
+/// `deserialize_with` for [`attachments_from_value`] (the folder store's events).
+pub(crate) fn lenient_attachments<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Attachment>, D::Error> {
+    Ok(attachments_from_value(serde_json::Value::deserialize(d)?))
+}
+
+/// [`attachments_from_value`] of a stored JSON text; damaged JSON reads as none (`id` names
+/// the message in the warning).
 pub(crate) fn parse_attachments(json: Option<&str>, id: i64) -> Vec<Attachment> {
     let Some(json) = json.filter(|j| !j.trim().is_empty()) else { return Vec::new() };
-    match serde_json::from_str::<Vec<Attachment>>(json) {
-        Ok(a) => sane_attachments(a),
+    match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(v) => attachments_from_value(v),
         Err(e) => {
             log::warn!("byob-store: message {id}: ignoring bad attachments: {e}");
             Vec::new()
@@ -155,6 +181,9 @@ pub struct StoredMessage {
     pub created_at: Millis,
     /// Files the user attached, in order (none on messages saved before byob kept them).
     pub attachments: Vec<Attachment>,
+    /// What the model was sent, where it differs from `content` (see
+    /// [`NewMessage::model_content`]); `None` on messages saved before byob kept it.
+    pub model_content: Option<String>,
     /// Tool calls made while producing this message, by `seq`.
     pub steps: Vec<Step>,
 }

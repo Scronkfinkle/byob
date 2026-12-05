@@ -305,6 +305,14 @@ pub(crate) fn run_child(setup: Setup) -> ChildOutcome {
     }
 }
 
+/// A failed turn's error as saved. One that reads as a stop's marker ([`STOPPED`], a
+/// routine's time limit), say from a plugin's hook, is marked a failure: only byob's own
+/// stops may read as stops (the model is told the user stopped those, see
+/// `compact::history`).
+fn failure_text(e: String) -> String {
+    if e == STOPPED || e == crate::routines::RAN_TOO_LONG { format!("failed: {e}") } else { e }
+}
+
 pub fn spawn(setup: Setup) -> std::io::Result<()> {
     thread::Builder::new().name("byob-turn".into()).spawn(move || {
         let started = Instant::now();
@@ -326,7 +334,7 @@ pub fn spawn(setup: Setup) -> std::io::Result<()> {
         let (error, stats) = match result {
             Ok(Ok(())) => (None, Some(stats)),
             Ok(Err(End::Stopped)) => (Some(STOPPED.to_owned()), Some(stats)),
-            Ok(Err(End::Error(e))) => (Some(e), turn.rounds_done.then_some(stats)),
+            Ok(Err(End::Error(e))) => (Some(failure_text(e)), turn.rounds_done.then_some(stats)),
             Err(_) => (Some("internal error: the turn crashed".to_owned()), None),
         };
         // The turn is over for the user before its observers run (they may take their

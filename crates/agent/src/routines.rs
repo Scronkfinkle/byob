@@ -244,6 +244,11 @@ pub(crate) struct Routines {
 }
 
 impl Routines {
+    /// The run in `chat` was stopped by [`RUN_LIMIT_MS`].
+    pub(crate) fn ran_too_long(&self, chat: &str) -> bool {
+        self.active.get(chat).is_some_and(|a| a.too_long)
+    }
+
     pub(crate) fn open(paths: Option<&Paths>, clock: Clock) -> Self {
         let mut list = byob_store::Routines::open(paths).value;
         let now = ms(clock());
@@ -661,6 +666,7 @@ impl Engine {
                 compactions: Vec::new(),
                 tally: crate::compact::Tally::default(),
                 app_context: BTreeMap::new(),
+                sent: BTreeMap::new(),
             },
         );
         self.routines

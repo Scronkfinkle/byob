@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Result, StoreError};
-use crate::model::{Attachment, MessageStats, Millis, Role, StepAccess, StepChange, UndoOp};
+use crate::model::{Attachment, MessageStats, Millis, Role, StepAccess, StepChange, UndoOp, lenient_attachments};
 
 /// Version written into every line. Readers accept any version and skip (with a warning)
 /// lines they can't parse, so additive changes don't need a bump.
@@ -19,6 +19,15 @@ pub(crate) const EVENT_VERSION: u32 = 1;
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// An optional text that reads as none when it isn't one (a damaged value never costs the
+/// line it is on).
+fn lenient_text<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => Some(s),
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,9 +73,12 @@ pub(crate) enum Event {
         done: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
-        /// Files the user attached, in order.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        /// Files the user attached, in order (a damaged value reads as none).
+        #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_attachments")]
         attachments: Vec<Attachment>,
+        /// What the model was sent, where it isn't `content`.
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_text")]
+        model: Option<String>,
     },
     /// One batch of streamed text, appended to the message.
     MessageDelta {

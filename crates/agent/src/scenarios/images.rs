@@ -30,3 +30,33 @@ fn a_model_that_refuses_images_gets_the_request_without_them() {
     assert_eq!(turn.text(), "I can't see images, sorry.");
     assert!(w.seen.notices.iter().any(|(_, t)| t.contains("can't take images")), "{:?}", w.seen.notices);
 }
+
+/// Regression: Retry sent a message's stored attachments again without the limit uploads
+/// keep to (only the store's cap of 32 applied), so a tampered chat could put 20 files on
+/// one message. A message keeps to the limit however it starts.
+#[test]
+fn a_retried_message_keeps_to_the_attachment_limit() {
+    let mut w = World::new();
+    let store = w.store();
+    let chat = crate::chats::new_chat_id();
+    store.create_chat(&chat, "Tampered", &w.project).unwrap();
+    let files = (0..20).map(|i| byob_store::Attachment { path: format!("uploads/{i}.txt"), size: 1, preview: None }).collect();
+    store.append_message(&chat, &byob_store::NewMessage { attachments: files, ..byob_store::NewMessage::user("look") }).unwrap();
+    let reply = store.append_message(&chat, &byob_store::NewMessage::assistant_streaming(None)).unwrap();
+    store.finish_message(reply, Some("server error"), None).unwrap();
+    drop(store);
+    w.restart();
+    w.open_chat(&chat);
+    w.model.answers(|r| {
+        let named = r.user_texts()[0].matches("\n- uploads/").count();
+        assert_eq!(named, byob_protocol::media::MAX_ATTACHMENTS);
+        Answer::text("ok")
+    });
+    w.tell(ClientMsg::Retry);
+    let error = w.wait(|m| match m {
+        ServerMsg::EntryFinished { error, .. } => Some(error.clone()),
+        _ => None,
+    });
+    assert_eq!(error, None);
+    w.model.check();
+}
