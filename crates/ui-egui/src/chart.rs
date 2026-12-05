@@ -13,8 +13,6 @@ use crate::theme::Tokens;
 
 /// Height of the drawing (axes included).
 const PLOT_HEIGHT: f32 = 240.0;
-/// Narrowest a chart is drawn.
-const MIN_WIDTH: f32 = 220.0;
 /// Rows shown in the data table.
 const TABLE_ROWS: usize = 100;
 /// Line charts get dots on every point up to this many points.
@@ -39,7 +37,9 @@ pub fn show(ui: &mut egui::Ui, t: &Tokens, spec: &ChartSpec, id: egui::Id) {
             });
         }
         ui.add_space(4.0);
-        let width = ui.available_width().max(MIN_WIDTH);
+        // As wide as the card: a minimum wider than a phone's chat widened the chat, and every
+        // message after it ran past the window's edge (issue #6).
+        let width = ui.available_width().max(0.0);
         let (rect, response) = ui.allocate_exact_size(vec2(width, PLOT_HEIGHT), Sense::hover());
         if ui.is_rect_visible(rect) {
             let hover = response.hover_pos().filter(|p| rect.contains(*p));

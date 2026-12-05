@@ -269,16 +269,19 @@ fn delegation(
                         icon(ui, t, Icon::Waiting, 15.0);
                     }
                 }
-                ui.label(RichText::new(d.status_line()).color(if waiting { t.warning } else { t.text }));
-                // Which model it ran on: the saved model's name, else the model id.
-                let details = crate::layout::visible(ui.ctx(), "message.subagent_details", false);
-                if let Some(m) = d.profile.as_deref().or(Some(d.model.as_str())).map(str::trim).filter(|m| details && !m.is_empty()) {
-                    ui.label(RichText::new(m).small().color(t.text_faint)).on_hover_text(format!("Model: {}", d.model));
-                }
-                let tokens = d.prompt_tokens.saturating_add(d.completion_tokens);
-                if tokens > 0 && details {
-                    ui.label(RichText::new(format!("{} tokens", byob_protocol::usage::short_tokens(tokens))).small().color(t.text_faint));
-                }
+                // Wrapped: a long subagent or model name widened the chat (issue #6).
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(d.status_line()).color(if waiting { t.warning } else { t.text }));
+                    // Which model it ran on: the saved model's name, else the model id.
+                    let details = crate::layout::visible(ui.ctx(), "message.subagent_details", false);
+                    if let Some(m) = d.profile.as_deref().or(Some(d.model.as_str())).map(str::trim).filter(|m| details && !m.is_empty()) {
+                        ui.label(RichText::new(m).small().color(t.text_faint)).on_hover_text(format!("Model: {}", d.model));
+                    }
+                    let tokens = d.prompt_tokens.saturating_add(d.completion_tokens);
+                    if tokens > 0 && details {
+                        ui.label(RichText::new(format!("{} tokens", byob_protocol::usage::short_tokens(tokens))).small().color(t.text_faint));
+                    }
+                });
             })
             .body(|ui| {
                 // The task can be long: its first lines here, all of it on hover.
@@ -477,7 +480,8 @@ fn row(ui: &mut egui::Ui, t: &Tokens, step: &Step) {
                 ui.add(egui::Label::new(RichText::new(&step.detail).small().monospace().color(t.text_dim)).selectable(true).wrap());
             }
             for change in &step.changes {
-                ui.horizontal(|ui| {
+                // Wrapped: a long path in one row widened the chat (issue #6).
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(change_text(change)).small().color(t.text));
                     // A file of yours byob made or changed: keep it in the Library, live.
                     if let FileChange::Created { path } | FileChange::Modified { path } = change
@@ -552,7 +556,8 @@ fn approval_card(ui: &mut egui::Ui, t: &Tokens, step: &Step, agent: Option<&str>
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             icon(ui, t, Icon::Waiting, 16.0);
-            ui.label(RichText::new(card_question(step)).family(bold_family()).size(t.text_size(15.0)).color(t.text_strong));
+            // Wrapped: a long command or path widened the chat (issue #6).
+            ui.add(egui::Label::new(RichText::new(card_question(step)).family(bold_family()).size(t.text_size(15.0)).color(t.text_strong)).wrap());
         });
         ui.add_space(2.0);
         // The tool's own words: a plain line for what it does, its fields as the whole card.
@@ -561,7 +566,7 @@ fn approval_card(ui: &mut egui::Ui, t: &Tokens, step: &Step, agent: Option<&str>
             ui.label(RichText::new(&w.access).small().color(t.text_dim));
         }
         if words.is_none() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let color = access_color(t, step.access);
                 egui::Frame::new().fill(mix(t.assistant_bubble, color, 0.14)).corner_radius(t.round(8.0)).inner_margin(egui::Margin::symmetric(6, 1)).show(
@@ -695,7 +700,8 @@ fn question_card(ui: &mut egui::Ui, t: &Tokens, step: &Step, agent: Option<&str>
             });
             ui.add_space(4.0);
         }
-        ui.horizontal(|ui| {
+        // Wrapped: on a phone the field, Send and Skip were wider than the card (issue #6).
+        ui.horizontal_wrapped(|ui| {
             if choice.free_text {
                 let id = egui::Id::unique(("byob-question", step.id));
                 let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
@@ -820,10 +826,20 @@ fn preview(ui: &mut egui::Ui, t: &Tokens, p: &Preview) {
                     }
                     if !fields.is_empty() {
                         ui.add_space(2.0);
-                        egui::Grid::new(id.with("fields")).num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
+                        // Both columns wrap within the card: a grid grows to its widest cell, and
+                        // a long path widened the chat (issue #6). Names get up to 40 %.
+                        let gap = 10.0;
+                        let avail = ui.available_width();
+                        let font = egui::TextStyle::Small.resolve(ui.style());
+                        let natural = fields.iter().map(|(k, _)| ui.painter().layout_no_wrap(k.clone(), font.clone(), t.text_dim).size().x).fold(0.0, f32::max);
+                        let key_w = natural.ceil().min((avail * 0.4).floor()).max(1.0);
+                        let value_w = (avail - key_w - gap).max(1.0);
+                        egui::Grid::new(id.with("fields")).num_columns(2).spacing([gap, 2.0]).show(ui, |ui| {
                             for (k, v) in fields {
-                                ui.label(RichText::new(k).small().color(t.text_dim));
-                                ui.add(egui::Label::new(RichText::new(v).small().color(t.text)).selectable(true).wrap());
+                                ui.allocate_ui(egui::vec2(key_w, 0.0), |ui| ui.add(egui::Label::new(RichText::new(k).small().color(t.text_dim)).wrap()));
+                                ui.allocate_ui(egui::vec2(value_w, 0.0), |ui| {
+                                    ui.add(egui::Label::new(RichText::new(v).small().color(t.text)).selectable(true).wrap());
+                                });
                                 ui.end_row();
                             }
                         });

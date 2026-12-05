@@ -525,7 +525,14 @@ impl Web {
                 WebOwner::Plugin { plugin, .. } => format!("View · {plugin}"),
                 WebOwner::Other => "App".into(),
             };
-            ui.label(RichText::new(label).small().color(t.text_dim));
+            // Cut short, Maximize kept: a long plugin and server name widened the chat (issue #6).
+            let text = if maximized { "Restore" } else { "Maximize" };
+            let text_w = ui.painter().layout_no_wrap(text.into(), egui::TextStyle::Button.resolve(ui.style()), t.text).size().x;
+            let button = text_w + 2.0 * ui.spacing().button_padding.x + 2.0 * ui.spacing().item_spacing.x;
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - button).max(24.0));
+                ui.add(egui::Label::new(RichText::new(&label).small().color(t.text_dim)).truncate()).on_hover_text(&label);
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (text, tip) = if maximized { ("Restore", "Back to the chat") } else { ("Maximize", "Show the app over the window") };
                 if ui.small_button(text).on_hover_text(tip).clicked() {

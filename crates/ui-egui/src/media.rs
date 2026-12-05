@@ -67,7 +67,14 @@ impl Cache {
         let (files, shown): (Vec<&MediaRef>, Vec<&MediaRef>) = refs.into_iter().partition(|r| r.kind == MediaKind::File);
         if !files.is_empty() {
             ui.horizontal_wrapped(|ui| {
+                let full = ui.available_width();
                 for r in files {
+                    // A frame doesn't move to the next row on its own: one that doesn't fit
+                    // went on past the chat's edge (issue #6).
+                    let left = ui.available_size_before_wrap().x;
+                    if left < full - 0.5 && chip_width(ui, t, r) > left {
+                        ui.end_row();
+                    }
                     chip(ui, t, r);
                 }
             });
@@ -163,6 +170,18 @@ fn image(ui: &mut egui::Ui, t: &Tokens, tex: &egui::TextureHandle, r: &MediaRef)
     });
 }
 
+/// How wide `text` is in small type.
+fn small_width(ui: &egui::Ui, t: &Tokens, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), egui::TextStyle::Small.resolve(ui.style()), t.text).size().x
+}
+
+/// How wide [`chip`] draws `r` with room for all of it.
+fn chip_width(ui: &egui::Ui, t: &Tokens, r: &MediaRef) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    let size = if r.size > 0 { gap + small_width(ui, t, &media::size_label(r.size)) } else { 0.0 };
+    2.0 * t.pad(8.0) + 2.0 + 10.0 + gap + small_width(ui, t, r.name()) + size
+}
+
 /// A small file chip: name and size.
 pub fn chip(ui: &mut egui::Ui, t: &Tokens, r: &MediaRef) {
     egui::Frame::new().fill(t.button_bg).stroke(Stroke::new(1.0, t.border)).corner_radius(t.round(6.0)).inner_margin(vec2(t.pad(8.0), t.pad(4.0))).show(
@@ -171,9 +190,16 @@ pub fn chip(ui: &mut egui::Ui, t: &Tokens, r: &MediaRef) {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(10.0, 12.0), Sense::hover());
                 ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
-                ui.label(egui::RichText::new(r.name()).small().color(t.text));
-                if r.size > 0 {
-                    ui.label(egui::RichText::new(media::size_label(r.size)).small().color(t.text_dim));
+                let size = (r.size > 0).then(|| media::size_label(r.size));
+                // A long name is cut short (whole on hover): it widened the chat (issue #6).
+                let size_w = size.as_ref().map_or(0.0, |s| small_width(ui, t, s) + ui.spacing().item_spacing.x);
+                let room = (ui.available_width() - size_w).max(24.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(egui::Label::new(egui::RichText::new(r.name()).small().color(t.text)).truncate());
+                });
+                if let Some(size) = size {
+                    ui.label(egui::RichText::new(size).small().color(t.text_dim));
                 }
             })
             .response
