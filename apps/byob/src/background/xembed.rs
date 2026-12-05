@@ -175,7 +175,7 @@ fn menu_rows(menu: &Menu) -> (Vec<Row>, Vec<Option<Event>>) {
         rows.push((item(&label, None), Some(Event::OpenWaiting)));
     }
     if !menu.companions.is_empty() {
-        rows.push((Row::Heading("Companions".into()), None));
+        rows.push((Row::Heading(byob_types::companion::words::TITLE_MANY.into()), None));
         for c in &menu.companions {
             rows.push((item(&format!("Talk to {}", c.label()), None), Some(Event::Talk(c.id.clone()))));
             rows.push((item(&format!("Check in now: {}", c.name), None), Some(Event::CheckIn(c.id.clone()))));
@@ -523,7 +523,7 @@ mod tests {
             crate::background::tray::TrayCompanion { id: "wren".into(), name: "Wren".into(), status: byob_protocol::CompanionStatus::Waiting, waiting: 1 };
         let (rows, events) = menu_rows(&Menu { companions: vec![wren], ..Default::default() });
         assert_eq!(rows[1], Row::Item { label: "1 waiting for you".into(), checked: None });
-        assert_eq!(rows[2], Row::Heading("Companions".into()));
+        assert_eq!(rows[2], Row::Heading(byob_types::companion::words::TITLE_MANY.into()));
         assert_eq!(
             events[1..6],
             [Some(Event::OpenWaiting), None, Some(Event::Talk("wren".into())), Some(Event::CheckIn("wren".into())), Some(Event::ToggleAwake("wren".into()))]

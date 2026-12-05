@@ -161,7 +161,7 @@ impl Companions {
                 .wrap(),
             );
             ui.add_space(4.0);
-            ui.label(RichText::new("Make one here, or ask in any chat: \u{201c}make me a companion that watches the garden club mail\u{201d}").color(t.text_faint));
+            ui.label(RichText::new(format!("Make one here, or ask in any chat: \u{201c}make me a {} that watches the garden club mail\u{201d}", words::ONE)).color(t.text_faint));
         });
     }
 

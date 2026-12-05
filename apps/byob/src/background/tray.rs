@@ -228,7 +228,7 @@ mod imp {
                         ksni::menu::SubMenu { label: c.label(), submenu, ..Default::default() }.into()
                     })
                     .collect();
-                items.push(ksni::menu::SubMenu { label: "Companions".into(), submenu, ..Default::default() }.into());
+                items.push(ksni::menu::SubMenu { label: byob_types::companion::words::TITLE_MANY.into(), submenu, ..Default::default() }.into());
             }
             if !self.menu.routines.is_empty() {
                 let submenu = self.menu.routines.iter().map(|r| self.item(&format!("{RUN}{}", r.id), &r.label)).collect();
@@ -406,7 +406,7 @@ mod imp {
             log_err(m.append(&MenuItem::with_id(WAITING, label, true, None)));
         }
         if !menu.companions.is_empty() {
-            let all = Submenu::new("Companions", true);
+            let all = Submenu::new(byob_types::companion::words::TITLE_MANY, true);
             for c in &menu.companions {
                 let [talk, check_in, awake] = companion_ids(&c.id);
                 let sub = Submenu::new(c.label(), true);

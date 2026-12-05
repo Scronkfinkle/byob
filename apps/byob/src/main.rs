@@ -218,7 +218,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--background" => args.background = true,
             "--run-routine" => args.run_routine = Some(it.next().ok_or("--run-routine needs a routine's name")?),
-            "--check-in" => args.check_in = Some(it.next().ok_or("--check-in needs a companion's name")?),
+            "--check-in" => args.check_in = Some(it.next().ok_or_else(|| format!("--check-in needs a {}'s name", byob_types::companion::words::ONE))?),
             "--web-dir" => args.web_dir = Some(it.next().ok_or("--web-dir needs a path")?.into()),
             "--allow-user" => args.allowed_users.push(it.next().ok_or("--allow-user needs a Tailscale login")?),
             "--inference-url" => args.inference_url = Some(it.next().ok_or("--inference-url needs a URL")?),
@@ -677,7 +677,7 @@ fn claim_instance(paths: Option<&Paths>, args: &Args, bus: &background::Bus) -> 
             Err("byob isn't running; start it, then run the routine (or use Run now on its Routines page)".to_owned())
         }
         Ok(Claim::First(_)) if args.check_in.is_some() => {
-            Err("byob isn't running; start it, then ask again (or use Check in now on its Companions page)".to_owned())
+            Err(format!("byob isn't running; start it, then ask again (or use Check in now on its {} page)", byob_types::companion::words::TITLE_MANY))
         }
         Ok(Claim::First(instance)) => {
             let (bus, headless) = (bus.clone(), args.headless);
@@ -695,13 +695,15 @@ fn claim_instance(paths: Option<&Paths>, args: &Args, bus: &background::Bus) -> 
                     }
                     None => Err(format!("there's no routine called {name:?}")),
                 },
-                Request::Wake(_) if headless => Err("that byob runs without a window (--headless); use Check in now on its Companions page".to_owned()),
+                Request::Wake(_) if headless => {
+                    Err(format!("that byob runs without a window (--headless); use Check in now on its {} page", byob_types::companion::words::TITLE_MANY))
+                }
                 Request::Wake(name) => match bus.find_companion(&name) {
                     Some(id) => {
                         bus.send(background::Event::CheckIn(id));
                         Ok(())
                     }
-                    None => Err(format!("there's no companion called {name:?}")),
+                    None => Err(format!("there's no {} called {name:?}", byob_types::companion::words::ONE)),
                 },
             };
             if let Err(e) = instance.listen(answer) {
