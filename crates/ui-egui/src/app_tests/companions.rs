@@ -285,8 +285,9 @@ fn waiting_shows_in_the_inbox_the_dot_and_a_toast() {
             name: "Wren".into(),
             chat: Some("work-7".into()),
             kind: CompanionEventKind::Waiting,
-            title: "Send an email to the club".into(),
-            body: String::new(),
+            // As the engine says it: who waits, then the step.
+            title: "Wren is waiting for you".into(),
+            body: "Send an email to the club".into(),
             step: Some(7),
         },
     ]);

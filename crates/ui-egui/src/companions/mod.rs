@@ -90,6 +90,10 @@ pub struct Toast {
 const TOAST_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 const TOAST_WAITING_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long after a new companion is listed its Check-in watch may still turn up to take the
+/// New flow's time. Later, a watch it owns is one you added: its time is yours.
+const CHECK_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// One companion in the sidebar's roster.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RosterItem {
@@ -126,10 +130,11 @@ pub struct Companions {
     pub(crate) draft: Option<settings::Draft>,
     /// The room form.
     pub(crate) room: Option<rooms::RoomForm>,
-    /// A new companion was saved: the ids before, and the check-in time asked for.
-    creating: Option<(BTreeSet<String>, Option<(u32, u32)>)>,
-    /// A new companion's check-in time to set once its Check-in watch is listed.
-    pending_check_in: Option<(String, (u32, u32))>,
+    /// A new companion was saved: the ids before, its name, and the check-in time asked for.
+    creating: Option<(BTreeSet<String>, String, Option<(u32, u32)>)>,
+    /// A new companion's check-in time to set once its Check-in watch is listed (the engine
+    /// lists that with the companion; after [`CHECK_IN_WAIT`] a watch of its is yours).
+    pending_check_in: Option<(String, (u32, u32), web_time::Instant)>,
     /// Just made: its page offers Check in now.
     pub offer_check_in: Option<String>,
     /// Delete asked about: id, name, keep its chats.
@@ -168,9 +173,18 @@ impl Companions {
             ServerMsg::CompanionEvent { companion, name, chat, kind, title, body, step } => {
                 let name = if name.is_empty() { self.name_of(companion) } else { name.clone() };
                 let waiting = *kind == CompanionEventKind::Waiting;
+                // A waiting event's title is "Wren is waiting for you"; the step it waits on
+                // (what the inbox and the toast say) is its body.
+                let step_title = if waiting && !body.trim().is_empty() { body.clone() } else { title.clone() };
                 if waiting {
                     if !self.waiting.iter().any(|w| w.companion == *companion && w.step.is_some() && w.step == *step) {
-                        self.waiting.push(Waiting { companion: companion.clone(), chat: chat.clone(), step: *step, title: title.clone(), body: body.clone() });
+                        self.waiting.push(Waiting {
+                            companion: companion.clone(),
+                            chat: chat.clone(),
+                            step: *step,
+                            title: step_title.clone(),
+                            body: body.clone(),
+                        });
                     }
                 } else if matches!(
                     kind,
@@ -179,11 +193,13 @@ impl Companions {
                     self.unseen.insert(companion.clone());
                 }
                 if waiting || toasts {
-                    let text = if title.is_empty() { format!("{name}: {}", crate::routines::short(body, 120)) } else { crate::routines::short(title, 140) };
+                    let text =
+                        if step_title.is_empty() { format!("{name}: {}", crate::routines::short(body, 120)) } else { crate::routines::short(&step_title, 140) };
                     self.toast = Some(Toast { companion: companion.clone(), chat: chat.clone(), text, waiting, at: web_time::Instant::now() });
                 }
                 if self.view == View::Companion(companion.clone()) && self.tab == Tab::Activity {
-                    self.out.push(ClientMsg::ListCompanionActivity { id: companion.clone(), before: None });
+                    // From the newest again (not merged in as an older page).
+                    self.ask_activity(companion, None);
                 }
             }
             _ => return false,
@@ -195,14 +211,29 @@ impl Companions {
     /// step its state no longer counts goes; the page in view follows the saved companion.
     fn on_list(&mut self) {
         let ids: BTreeSet<String> = self.items.iter().map(|v| v.companion.id.clone()).collect();
-        self.waiting.retain(|w| self.items.iter().any(|v| v.companion.id == w.companion && v.state.waiting > 0));
+        // No more rows than the engine counts steps waiting: the newest stay (an answered
+        // one goes even while another of the same companion still waits).
+        let mut left: BTreeMap<String, u32> = self.items.iter().map(|v| (v.companion.id.clone(), v.state.waiting)).collect();
+        let mut keep = vec![false; self.waiting.len()];
+        for (i, w) in self.waiting.iter().enumerate().rev() {
+            if let Some(n) = left.get_mut(&w.companion)
+                && *n > 0
+            {
+                *n -= 1;
+                if let Some(k) = keep.get_mut(i) {
+                    *k = true;
+                }
+            }
+        }
+        let mut keep = keep.into_iter();
+        self.waiting.retain(|_| keep.next().unwrap_or(false));
         self.unseen.retain(|id| ids.contains(id));
-        if let Some((before, at)) = &self.creating
-            && let Some(new) = self.items.iter().find(|v| !before.contains(&v.companion.id))
+        if let Some((before, name, at)) = &self.creating
+            && let Some(new) = self.items.iter().find(|v| !before.contains(&v.companion.id) && v.companion.name.eq_ignore_ascii_case(name))
         {
             let id = new.companion.id.clone();
             if let Some(at) = *at {
-                self.pending_check_in = Some((id.clone(), at));
+                self.pending_check_in = Some((id.clone(), at, web_time::Instant::now()));
             }
             self.creating = None;
             self.new = None;
@@ -214,10 +245,14 @@ impl Companions {
             View::Companion(id) if !ids.contains(id) => self.show_list(),
             View::Companion(id) => {
                 let id = id.clone();
-                if let (Some(d), Some(v)) = (&mut self.draft, self.items.iter().find(|v| v.companion.id == id))
-                    && (!d.changed() || (d.sent && d.saved != v.companion))
-                {
-                    *d = settings::Draft::of(&v.companion);
+                if let (Some(d), Some(v)) = (&mut self.draft, self.items.iter().find(|v| v.companion.id == id)) {
+                    if !d.changed() || (d.sent && d.saved != v.companion) {
+                        *d = settings::Draft::of(&v.companion);
+                    } else if d.saved != v.companion {
+                        // Changed meanwhile (paused, an "Always" grant, its progress): Save
+                        // keeps that, and only what you changed.
+                        d.rebase(&v.companion);
+                    }
                 }
             }
             View::Room(Some(id)) if !self.rooms.iter().any(|r| r.room.id == *id) => self.show_list(),
@@ -302,7 +337,8 @@ impl Companions {
     /// `check_in` when given).
     pub(crate) fn save(&mut self, companion: byob_protocol::companions::Companion, check_in: Option<(u32, u32)>) {
         if companion.id.is_empty() {
-            self.creating = Some((self.items.iter().map(|v| v.companion.id.clone()).collect(), check_in));
+            let name = companion.name.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.creating = Some((self.items.iter().map(|v| v.companion.id.clone()).collect(), name, check_in));
         }
         self.out.push(ClientMsg::SaveCompanion { companion });
     }
@@ -319,6 +355,10 @@ impl Companions {
     pub(crate) fn set_awake(&mut self, id: &str, awake: bool) {
         if let Some(v) = self.items.iter_mut().find(|v| v.companion.id == id) {
             v.companion.awake = awake;
+        }
+        // A Save of the page's form after this doesn't undo it.
+        if let Some(d) = self.draft.as_mut().filter(|d| d.saved.id == id) {
+            d.saved.awake = awake;
         }
         self.out.push(ClientMsg::SetCompanionAwake { id: id.to_owned(), awake });
     }
@@ -375,8 +415,14 @@ impl Companions {
     /// What to send the engine. `routines` (the engine's list): a new companion's Check-in
     /// watch, once listed, moves to the time the New flow asked for.
     pub fn take(&mut self, routines: &[byob_protocol::routines::RoutineView]) -> Vec<ClientMsg> {
-        if let Some((id, (h, m))) = self.pending_check_in.clone()
-            && let Some(v) = routines.iter().find(|v| v.routine.companion.as_deref() == Some(id.as_str()))
+        if self.pending_check_in.as_ref().is_some_and(|(_, _, since)| since.elapsed() >= CHECK_IN_WAIT) {
+            self.pending_check_in = None;
+        }
+        if let Some((id, (h, m), _)) = self.pending_check_in.clone()
+            && let Some(v) = routines.iter().find(|v| {
+                v.routine.companion.as_deref() == Some(id.as_str())
+                    && v.routine.when.iter().any(|t| matches!(t, byob_protocol::routines::Trigger::Schedule { .. }))
+            })
         {
             self.pending_check_in = None;
             let mut r = v.routine.clone();
@@ -742,5 +788,126 @@ mod tests {
         });
         assert!(matches!(saved.and_then(|r| r.when.first().cloned()), Some(Trigger::Schedule { at, .. }) if at == "07:30"));
         assert!(c.take(&[]).is_empty(), "once");
+    }
+
+    fn waiting_event(step: u64, what: &str) -> ServerMsg {
+        // As the engine sends it: who waits in the title, the step in the body.
+        ServerMsg::CompanionEvent {
+            companion: "wren".into(),
+            name: "WREN".into(),
+            chat: Some("c2".into()),
+            kind: CompanionEventKind::Waiting,
+            title: "WREN is waiting for you".into(),
+            body: what.into(),
+            step: Some(step),
+        }
+    }
+
+    #[test]
+    fn the_inbox_and_toast_name_the_step_not_who_waits() {
+        let mut c = Companions::default();
+        c.apply(&ServerMsg::Companions { items: vec![view("wren", CompanionState { waiting: 1, ..CompanionState::default() })], rooms: vec![] }, false);
+        c.apply(&waiting_event(7, "Send an email to the club"), false);
+        assert_eq!(c.inbox().first().map(|w| w.title.as_str()), Some("Send an email to the club"));
+        assert_eq!(c.toast.as_ref().map(|t| t.text.as_str()), Some("Send an email to the club"), "the toast's lead already says who waits");
+    }
+
+    #[test]
+    fn an_answered_step_leaves_the_inbox_while_another_waits() {
+        let mut c = Companions::default();
+        let listed = |n| ServerMsg::Companions { items: vec![view("wren", CompanionState { waiting: n, ..CompanionState::default() })], rooms: vec![] };
+        c.apply(&listed(1), false);
+        c.apply(&waiting_event(7, "Send an email"), false);
+        c.apply(&listed(2), false);
+        c.apply(&waiting_event(8, "Run a command"), false);
+        assert_eq!(c.inbox().len(), 2);
+        // One of them was answered: the engine counts one.
+        c.apply(&listed(1), false);
+        let rows = c.inbox();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].step, Some(8));
+    }
+
+    #[test]
+    fn news_while_paged_back_starts_the_activity_from_the_newest() {
+        let item = |at: i64| ActivityItem { at, kind: "woke".into(), ..ActivityItem::default() };
+        let mut c = Companions::default();
+        c.apply(&ServerMsg::Companions { items: vec![view("wren", CompanionState::default())], rooms: vec![] }, false);
+        c.open("wren");
+        c.apply(&ServerMsg::CompanionActivity { companion: "wren".into(), items: vec![item(30), item(20)] }, false);
+        c.ask_activity("wren", Some(20));
+        c.apply(&ServerMsg::CompanionActivity { companion: "wren".into(), items: vec![item(10)] }, false);
+        assert_eq!(c.activity("wren").len(), 3);
+        // It reported: the tab asks again from the newest, and that answer replaces the list.
+        c.apply(&waiting_event(9, "Send"), false);
+        assert!(c.take(&[]).iter().any(|m| matches!(m, ClientMsg::ListCompanionActivity { before: None, .. })));
+        c.apply(&ServerMsg::CompanionActivity { companion: "wren".into(), items: vec![item(40), item(30), item(20)] }, false);
+        assert_eq!(c.activity("wren").iter().map(|i| i.at).collect::<Vec<_>>(), [40, 30, 20]);
+    }
+
+    #[test]
+    fn a_watch_added_later_keeps_its_own_time() {
+        use byob_protocol::routines::{Routine, RoutineView, Trigger};
+        let mut c = Companions::default();
+        c.save(Companion { name: "Wren".into(), ..Companion::default() }, Some((8, 0)));
+        c.apply(&ServerMsg::Companions { items: vec![view("wren", CompanionState::default())], rooms: vec![] }, false);
+        // No check-in routine came with it (the engine wakes it itself).
+        assert!(c.take(&[]).iter().all(|m| !matches!(m, ClientMsg::SaveRoutine { .. })));
+        if let Some(p) = &mut c.pending_check_in {
+            p.2 = web_time::Instant::now().checked_sub(CHECK_IN_WAIT + std::time::Duration::from_secs(1)).unwrap();
+        }
+        // Later you add a watch at 17:00: it stays at 17:00.
+        let watch = RoutineView {
+            routine: Routine {
+                id: "wren-tests".into(),
+                name: "Overnight tests".into(),
+                companion: Some("wren".into()),
+                when: vec![Trigger::Schedule { rule: "FREQ=DAILY".into(), at: "17:00".into(), zone: None, start: None }],
+                ..Routine::default()
+            },
+            ..RoutineView::default()
+        };
+        assert!(c.take(&[watch]).iter().all(|m| !matches!(m, ClientMsg::SaveRoutine { .. })), "your watch's time isn't moved");
+    }
+
+    #[test]
+    fn only_the_companion_you_made_opens() {
+        let mut c = Companions::default();
+        c.apply(&ServerMsg::Companions { items: vec![], rooms: vec![] }, false);
+        c.save(Companion { name: "Finch".into(), ..Companion::default() }, None);
+        // A chat made another one meanwhile.
+        c.apply(&ServerMsg::Companions { items: vec![view("robin", CompanionState::default())], rooms: vec![] }, false);
+        assert_eq!(c.view, View::List);
+        c.apply(
+            &ServerMsg::Companions { items: vec![view("robin", CompanionState::default()), view("finch", CompanionState::default())], rooms: vec![] },
+            false,
+        );
+        assert_eq!(c.view, View::Companion("finch".into()));
+    }
+
+    #[test]
+    fn saving_the_form_keeps_what_changed_meanwhile() {
+        use byob_types::config::Approvals;
+        let mut wren = view("wren", CompanionState::default());
+        wren.companion.goals = vec![byob_protocol::companions::Goal { id: "g1".into(), text: "Club mail".into(), ..Default::default() }];
+        let mut c = Companions::default();
+        c.apply(&ServerMsg::Companions { items: vec![wren.clone()], rooms: vec![] }, false);
+        c.open("wren");
+        if let Some(d) = &mut c.draft {
+            d.about = "Short and friendly.".into();
+        }
+        // You pause it; it gets an "Always" grant and writes its progress.
+        c.set_awake("wren", false);
+        let mut later = wren.clone();
+        later.companion.awake = false;
+        later.companion.grants = vec!["web_fetch".into()];
+        later.companion.goals[0].progress = "Read 3 threads".into();
+        c.apply(&ServerMsg::Companions { items: vec![later], rooms: vec![] }, false);
+        let saved = c.draft.as_ref().map(settings::Draft::companion).unwrap().unwrap();
+        assert!(!saved.awake, "Save doesn't wake it again");
+        assert_eq!(saved.grants, ["web_fetch"]);
+        assert_eq!(saved.goals[0].progress, "Read 3 threads");
+        assert_eq!(saved.about, "Short and friendly.", "your change stays");
+        assert_eq!(saved.unattended, Approvals::ReadOnly);
     }
 }

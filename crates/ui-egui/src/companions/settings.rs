@@ -110,6 +110,59 @@ impl Draft {
         c.validated()
     }
 
+    /// The engine's copy changed while the form has changes of yours: what you didn't change
+    /// follows the engine's (it was paused, got an "Always" grant, wrote its progress), what
+    /// you changed stays.
+    pub fn rebase(&mut self, latest: &Companion) {
+        fn follow<T: PartialEq>(mine: &mut T, base: T, fresh: T) {
+            if *mine == base {
+                *mine = fresh;
+            }
+        }
+        let base = Draft::of(&self.saved);
+        let fresh = Draft::of(latest);
+        let old = std::mem::replace(&mut self.saved, latest.clone());
+        follow(&mut self.about, base.about, fresh.about);
+        follow(&mut self.model, base.model, fresh.model);
+        follow(&mut self.unattended, base.unattended, fresh.unattended);
+        follow(&mut self.desktop, base.desktop, fresh.desktop);
+        follow(&mut self.phone, base.phone, fresh.phone);
+        follow(&mut self.quiet, base.quiet, fresh.quiet);
+        follow(&mut self.quiet_from, base.quiet_from, fresh.quiet_from);
+        follow(&mut self.quiet_to, base.quiet_to, fresh.quiet_to);
+        follow(&mut self.wakes, base.wakes, fresh.wakes);
+        follow(&mut self.minutes, base.minutes, fresh.minutes);
+        // Grants it got or lost meanwhile; one you removed stays removed.
+        for g in &latest.grants {
+            if !old.grants.contains(g) && !self.grants.contains(g) {
+                self.grants.push(g.clone());
+            }
+        }
+        self.grants.retain(|g| latest.grants.contains(g) || !old.grants.contains(g));
+        // Goals: its progress is its own; a text or status you didn't touch follows; a goal
+        // it added comes in.
+        for g in &mut self.goals {
+            let (Some(was), Some(now)) =
+                (old.goals.iter().find(|o| !g.id.is_empty() && o.id == g.id), latest.goals.iter().find(|n| !g.id.is_empty() && n.id == g.id))
+            else {
+                continue;
+            };
+            g.progress.clone_from(&now.progress);
+            g.updated_at = now.updated_at;
+            if g.text == was.text {
+                g.text.clone_from(&now.text);
+            }
+            if g.status == was.status {
+                g.status = now.status;
+            }
+        }
+        for n in &latest.goals {
+            if !old.goals.iter().any(|o| o.id == n.id) && !self.goals.iter().any(|g| g.id == n.id) {
+                self.goals.push(n.clone());
+            }
+        }
+    }
+
     /// The form differs from what's saved.
     pub fn changed(&self) -> bool {
         self.companion().map_or(true, |c| c != self.saved.clone().validated().unwrap_or_else(|_| self.saved.clone()))
