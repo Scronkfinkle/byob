@@ -2176,10 +2176,15 @@ impl Engine {
         // `/name args`: what the model gets instead (the transcript keeps what was typed).
         let model_text = composed.as_ref().and_then(|c| extensions::expand_slash(&text, c)).unwrap_or_else(|| text.clone());
         let from_phone = self.messaging.next_turn.take();
-        let model_text = match (&run, &from_phone) {
-            (Some(r), _) => format!("{}\n\n{model_text}", r.note),
-            (None, Some(f)) => format!("{}\n\n{model_text}", self.phone_note(f)),
-            (None, None) => model_text,
+        // A room's next speaker: only a hidden note, no message from the user (`rooms::room_turn`).
+        let room_note = companions::rooms::turn_note(self, &chat);
+        let note_only = text.is_empty() && attached.is_empty() && room_note.is_some();
+        let model_text = match (&run, &from_phone, room_note) {
+            (Some(r), _, _) => format!("{}\n\n{model_text}", r.note),
+            (None, Some(f), _) => format!("{}\n\n{model_text}", self.phone_note(f)),
+            (None, None, Some(note)) if model_text.is_empty() => note,
+            (None, None, Some(note)) => format!("{note}\n\n{model_text}"),
+            (None, None, None) => model_text,
         };
         let plugin_agents = composed.as_ref().map(|c| c.agents.clone()).unwrap_or_default();
         let plugin_guidance = composed.as_ref().map(|c| c.tool_prompts.clone()).unwrap_or_default();
@@ -2249,7 +2254,7 @@ impl Engine {
             turn_tools.register(Arc::clone(t));
         }
         let tool_set = turn::ToolSet::new(turn_tools);
-        let (mut history, ids, prior, workspace, first, inputs) = {
+        let (mut history, mut ids, prior, workspace, first, inputs) = {
             let types = self.artifact_types.clone();
             let base = self.system_prompt.clone();
             let mut inputs = workspaces::prompt_inputs(&base, &chat, eff, self.live(&chat)?, &chat_prompt, &types);
@@ -2275,19 +2280,23 @@ impl Engine {
         if let Some(last) = history.last_mut().filter(|_| !attached.is_empty()) {
             *last = attachments::user_message(&workspace, &model_text, &attached, &mut previews, &mut self.model_files, plan.image_quality, shown.new);
         }
-        if let Some(a) = &actor {
-            companions::rooms::shape_history(self, &a.companion, &mut history);
-        }
         let sent = attachments::Sent { text: (model_text != text).then(|| model_text.clone()), previews };
         let reply_message = NewMessage { actor: actor.as_ref().map(|a| a.companion.clone()), ..NewMessage::assistant_streaming(None) };
-        let added = self
-            .add_message(&chat, NewMessage::user(text.clone()), attached.clone(), sent)
-            .and_then(|_| self.add_message(&chat, reply_message, Vec::new(), attachments::Sent::default()));
+        let added = if note_only {
+            self.add_message(&chat, reply_message, Vec::new(), attachments::Sent::default())
+        } else {
+            self.add_message(&chat, NewMessage::user(text.clone()), attached.clone(), sent)
+                .and_then(|_| self.add_message(&chat, reply_message, Vec::new(), attachments::Sent::default()))
+        };
         let reply = added.map_err(|e| format!("couldn't save the message: {e}"))?;
         // Earlier messages' attachments go along again as first sent (images included, read
         // from the saved files), so the request matches the one before it.
         if let Some(live) = self.live.get(&chat) {
             attachments::resend(&mut history, &ids, &live.entries, &live.sent, &workspace, &mut self.model_files, plan.image_quality, &shown);
+        }
+        // Other companions' replies, as theirs (a room, a hand-off's result).
+        if let Some(a) = &actor {
+            companions::rooms::shape_history(self, &chat, &a.companion, &mut history, &mut ids);
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let steer = Arc::new(AtomicBool::new(false));

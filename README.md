@@ -201,6 +201,15 @@ replies follow them. The notes are plain Markdown in your config folder
 under "What Wren has learned", where you can forget one or add your own. Notes never change what
 a companion may do. Looking back uses one of its wakes for the day.
 
+**Rooms**: put several companions in one chat with you (a room has its own chat, named after
+it). Write `@Wren` to ask Wren; name a few (`@wren and @ada …`) and they answer one after the
+other (up to three); otherwise the room's lead answers. Each sees what the others said as
+theirs. A companion can hand a task to another (`hand_off`, in a room or in its own chat): the
+other works on it on its own in a chat of its own, so what it may not do alone waits for you as
+usual, and its result comes back where the task came from as a message from it. A task is
+handed on at most three times, and one chat hands off at most ten tasks an hour. Deleting a room
+keeps its chat as an ordinary chat.
+
 **In the background** (Settings → System): closing the window hides it to the tray and byob
 goes on, so routines and companions keep running (Keep running in the background: Always; or
 only When routines are on, which counts a companion that's awake, or Never). Its tray icon opens it again (a click) or quits it (its menu). Without a tray, open byob again: a second launch brings

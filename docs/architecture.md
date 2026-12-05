@@ -742,6 +742,26 @@ plugin. Switched off, the feature is hidden and nothing gets looser.
   `companions/learn.rs` (`feedback`, `observe`, `tick`) and `companions/rooms.rs`
   (`save_room`, `delete_room`, `route`, `shape_history`, `persona_extra`, `actor_tools`,
   `on_turn_finished`).
+- **Rooms and hand-offs** (`companions/rooms.rs`). `SaveRoom` checks the room (known
+  members, at most 6, a lead among them) and makes its chat (origin `room:<id>`, a folder of
+  its own, titled with its name); `DeleteRoom` leaves the chat an ordinary one. `rooms::route`
+  picks who answers a message in a room chat: the first `@Name` (whole name, any case), else
+  the lead, else the first member; further mentions (three speakers in all) wait in
+  `Rooms::pending` and each gets `room_turn` when the one before ends: an attended turn
+  through `begin_turn_with` with no user entry, only a hidden note
+  (`rooms::turn_note`, "It's your turn, Wren: …") as the model's last message. Stopped or failed,
+  the rest don't go. `shape_history` runs on every companion turn after the request history is
+  built: other companions' replies become user messages `[Ada]: …` (their tool steps listed in
+  words), stand-ins drop and same-role neighbors join, so roles alternate and `ids` stays
+  aligned. `persona_extra` adds who else is in the room. Every companion turn gets `hand_off
+  {to, task ≤4000, report_back = true}` (read access) while another companion exists: it wakes
+  the target (`WakeCause::HandOff`, a new work chat, the task fenced after "Task from Ada:"),
+  refusing itself, unknown names, depth > `MAX_HANDOFF_DEPTH` (3; a hand-off's depth is kept by
+  the wake that took it) and more than `MAX_HANDOFFS_PER_HOUR` (10) from one chat, and answers
+  at once. When that wake ends, `on_turn_finished` posts its answer (≤3000) back to the origin
+  chat with `post_update` (actor the target, kind `handoff`, a link to its work chat; held
+  while that chat is busy, posted on the next companion turn's end or tick) and sends
+  `CompanionEvent::HandedOff`.
 - **Protocol 13.25** (`byob_protocol::companions`): caps `companions`, `companion_feedback`,
   `rooms`; `ServerMsg::Companions` after the Welcome and on change, `CompanionActivity`,
   `CompanionEvent` (`step` set for Waiting, answered with `ClientMsg::Approve`); a watch's runs

@@ -117,6 +117,12 @@ pub(crate) enum Op {
         status: Option<GoalStatus>,
         progress: Option<String>,
     },
+    /// The companion whose turn runs in the asking chat hands `task` to companion `to`.
+    HandOff {
+        to: String,
+        task: String,
+        report_back: bool,
+    },
 }
 
 /// Companions, their logs, wakes and what their turns reported.
@@ -134,6 +140,8 @@ pub(crate) struct Companions {
     pub(crate) last_active: BTreeMap<String, i64>,
     /// Their feedback and reflections ([`learn`]).
     pub(crate) learning: learn::Learning,
+    /// Who speaks next in rooms, open hand-offs ([`rooms`]).
+    pub(crate) rooms: rooms::Rooms,
 }
 
 impl Companions {
@@ -150,6 +158,7 @@ impl Companions {
             reports: BTreeMap::new(),
             last_active: BTreeMap::new(),
             learning: learn::Learning::default(),
+            rooms: rooms::Rooms::default(),
         };
         // Wakes in the last day count toward the budget after a restart too.
         let ids: Vec<String> = c.list.companions.iter().map(|x| x.id.clone()).collect();
@@ -710,6 +719,7 @@ impl Engine {
                     .ok_or_else(|| format!("update_goal only works in a {}'s own turn", words::ONE))?;
                 self.update_goal(&id, &goal, status, progress)
             }
+            Op::HandOff { to, task, report_back } => rooms::hand_off(self, chat, &to, &task, report_back),
         }
     }
 
@@ -957,5 +967,6 @@ impl Engine {
         self.start_queued_wakes();
         schedule::tick(self, now);
         learn::tick(self, now);
+        rooms::tick(self);
     }
 }

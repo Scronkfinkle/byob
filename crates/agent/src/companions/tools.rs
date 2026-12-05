@@ -32,7 +32,7 @@ pub const UPDATE_GOAL: &str = "update_goal";
 /// Where a companion's check-in time rides until the heartbeat reads it (`extra`).
 pub const CHECK_IN_FIELD: &str = "check_in";
 
-fn request(inbox: &Sender<Input>, chat: Option<&str>, op: Op, cancel: &AtomicBool) -> Result<String, String> {
+pub(crate) fn request(inbox: &Sender<Input>, chat: Option<&str>, op: Op, cancel: &AtomicBool) -> Result<String, String> {
     let (reply, answer) = channel();
     inbox.send(Input::Companion { chat: chat.map(str::to_owned), op, reply }).map_err(|_| "byob is shutting down".to_owned())?;
     let started = Instant::now();
