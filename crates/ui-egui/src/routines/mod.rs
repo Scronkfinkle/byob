@@ -173,6 +173,18 @@ impl Routines {
         self.editor = Some(page::Editor::new(starter));
     }
 
+    /// A new watch of companion `companion`: the routine editor, the routine its own.
+    pub fn new_watch(&mut self, companion: &str) {
+        self.view = View::New;
+        self.editor = Some(page::Editor::watch_of(companion));
+    }
+
+    /// The routines the page lists: not the companions' watches (they're on their
+    /// companion's page).
+    pub fn on_page(&self) -> Vec<RoutineView> {
+        self.items.iter().filter(|v| v.routine.companion.is_none()).cloned().collect()
+    }
+
     /// Ask the engine to save `routine`; a new one (empty id) opens once it's listed.
     pub(crate) fn save(&mut self, routine: byob_protocol::routines::Routine) {
         if routine.id.is_empty() {
@@ -510,8 +522,9 @@ impl Routines {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(RichText::new("Routines").size(t.text_size(24.0)).strong().color(t.text_strong));
-                    if !self.items.is_empty() {
-                        ui.label(RichText::new(self.items.len().to_string()).size(t.text_size(15.0)).color(t.text_faint));
+                    let shown = self.on_page().len();
+                    if shown > 0 {
+                        ui.label(RichText::new(shown.to_string()).size(t.text_size(15.0)).color(t.text_faint));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let b = crate::workspace::dialog_button(ui, t, "New routine", true, true, 36.0);
@@ -534,7 +547,7 @@ impl Routines {
                     self.paused_banner(ui, t, page_w);
                     ui.add_space(12.0);
                 }
-                if self.items.is_empty() {
+                if self.on_page().is_empty() {
                     self.empty_page(ui, t);
                 } else {
                     action = self.list(ui, t, ctx, page_w);
@@ -613,7 +626,7 @@ impl Routines {
             ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, t.separator.gamma_multiply(0.7)));
         }
         let mut action = None;
-        let items = self.items.clone();
+        let items = self.on_page();
         for (i, v) in items.iter().enumerate() {
             let last = i + 1 == items.len();
             if let Some(a) = self.row(ui, t, v, ctx, &cols, (width, compact, last)) {

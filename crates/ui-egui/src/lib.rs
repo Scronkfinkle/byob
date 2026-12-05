@@ -8,6 +8,7 @@ pub mod capture;
 pub mod chart;
 mod chatbar;
 pub mod cockpit;
+pub mod companions;
 pub mod compose_md;
 pub mod composer;
 pub mod connect;
@@ -68,6 +69,7 @@ pub(crate) enum Page {
     Library,
     Plugins,
     Routines,
+    Companions,
 }
 
 /// What "Hide details" hides in a chat's replies.
@@ -116,6 +118,8 @@ pub struct ByobApp {
     projects: projects::Projects,
     /// Routines: what the engine said, the Routines page and a routine's page.
     routines: routines::Routines,
+    /// Companions: what the engine said, the Companions page, the roster, the toast.
+    companions: companions::Companions,
     /// The run chat in view's routine runs were asked for (its header says when it ran).
     run_runs_asked: Option<String>,
     /// The run chat whose report was last scrolled into view.
@@ -279,6 +283,7 @@ impl ByobApp {
             library: library::Library::default(),
             projects: projects::Projects::default(),
             routines: routines::Routines::default(),
+            companions: companions::Companions::default(),
             run_runs_asked: None,
             run_scrolled: None,
             page: Page::Chat,
@@ -368,6 +373,29 @@ impl ByobApp {
         self.close_settings();
     }
 
+    /// The companions, as the engine last listed them.
+    pub fn companions(&self) -> &[byob_protocol::CompanionView] {
+        &self.companions.items
+    }
+
+    /// The Companions page (the list, or companion `id`'s page).
+    pub fn open_companions(&mut self, id: Option<&str>) {
+        match id {
+            Some(id) => self.companions.open(id),
+            None => self.companions.show_list(),
+        }
+        self.page = Page::Companions;
+        self.close_settings();
+    }
+
+    /// Talk to companion `id`: its home chat (its page, while it has none yet).
+    pub fn talk_to(&mut self, id: &str) {
+        match self.companions.get(id).and_then(|v| v.companion.home.clone()) {
+            Some(home) => self.open_chat(&home),
+            None => self.open_companions(Some(id)),
+        }
+    }
+
     /// Change it (the engine saves it and tells every window).
     pub(crate) fn set_keep_running(&mut self, value: desktop::KeepRunning) {
         if let Some(state) = &mut self.state {
@@ -428,7 +456,8 @@ impl ByobApp {
     /// The Projects page in place of the chat.
     fn projects_page(&mut self, ui: &mut egui::Ui, t: &theme::Tokens) {
         let frame = egui::Frame::central_panel(ui.style()).fill(t.app_bg).inner_margin(0);
-        let all = self.sidebar.workspaces().to_vec();
+        // A companion's computer is filed under its companion, not here.
+        let all = self.sidebar.listed_workspaces();
         let pinned = self.sidebar.pinned_projects.clone();
         let root = self.workspaces.root.clone();
         let scope = self.sidebar.space_scope();
@@ -478,9 +507,48 @@ impl ByobApp {
         }
     }
 
+    /// The Companions page (or a companion's, the New flow, a room's form) in place of the chat.
+    fn companions_page(&mut self, ui: &mut egui::Ui, t: &theme::Tokens, narrow: bool) {
+        let frame = egui::Frame::central_panel(ui.style()).fill(t.app_bg).inner_margin(0);
+        let more = self.routine_page_ctx();
+        let phone = self.plugins.phone.state.as_ref().and_then(|s| {
+            let p = s.phone.as_ref()?;
+            let two_way = s.channels.iter().find(|c| c.key == p.channel).is_some_and(|c| c.two_way);
+            Some((p.title.clone(), two_way))
+        });
+        let ctx = companions::page::PageCtx {
+            now_ms: sidebar::now_ms(),
+            models: more.models,
+            phone,
+            projects: self.sidebar.workspaces().to_vec(),
+            routines: self.routines.items.clone(),
+            chat_titles: self.sidebar.chat_titles(),
+            rooms: self.engine_has(byob_protocol::companions::CAP_ROOMS),
+            narrow,
+        };
+        let action = egui::CentralPanel::default().frame(frame).show(ui, |ui| self.companions.ui(ui, t, &ctx)).inner;
+        match action {
+            Some(companions::Action::OpenChat(chat)) => self.open_chat(&chat),
+            Some(companions::Action::Talk(id)) => self.talk_to(&id),
+            Some(companions::Action::Close) => self.page = Page::Chat,
+            Some(companions::Action::OpenRoutine(id)) => self.open_routines(Some(&id)),
+            Some(companions::Action::NewWatch(id)) => {
+                self.routines.new_watch(&id);
+                self.page = Page::Routines;
+            }
+            Some(companions::Action::Learned(id)) => {
+                self.talk_to(&id);
+                if !self.plugins.sites.open_pane("memory") {
+                    self.notice(NoticeLevel::Info, "Switch on the Memory plugin (Settings, Plugins) to read what it has learned.".into());
+                }
+            }
+            None => {}
+        }
+    }
+
     /// Projects and models a routine can use.
     fn routine_page_ctx(&self) -> routines::page::PageCtx {
-        let projects = self.sidebar.workspaces().iter().map(|w| (w.id.clone(), w.name.clone())).collect();
+        let projects = self.sidebar.listed_workspaces().iter().map(|w| (w.id.clone(), w.name.clone())).collect();
         let list = self.workspaces.profiles();
         let models = list.map(|l| l.items.iter().map(|p| (p.profile.id.clone(), p.profile.label().to_owned())).collect()).unwrap_or_default();
         // The main role's saved model, else the model the engine talks to.
@@ -493,7 +561,8 @@ impl ByobApp {
 
     /// Above a run's chat: whose run it is and when, and the way to its routine.
     fn run_strip(&mut self, ui: &mut egui::Ui, t: &theme::Tokens) {
-        let Some((chat, routine)) = self.sidebar.current().and_then(|c| Some((c.id.clone(), c.origin.clone()?))) else {
+        let routine_of = |o: &str| byob_types::origin::Origin::parse(o).routine().map(str::to_owned);
+        let Some((chat, routine)) = self.sidebar.current().and_then(|c| Some((c.id.clone(), routine_of(c.origin.as_deref()?)?))) else {
             routines::share_report(ui.ctx(), None);
             self.run_scrolled = None;
             return;
@@ -737,6 +806,12 @@ impl ByobApp {
             if let ServerMsg::Library { items } = &msg {
                 self.sidebar.library.clone_from(items);
             }
+            if let ServerMsg::ChatOpened { chat: Some(c), .. } = &msg {
+                self.companions.seen_chat(&c.id);
+            }
+            if self.companions.apply(&msg, self.desktop.is_none()) {
+                continue;
+            }
             if self.routines.apply(&msg) {
                 let msgs = self.routines.take();
                 self.send_all(msgs);
@@ -763,7 +838,7 @@ impl ByobApp {
                 ServerMsg::Unknown => self.skip("messages of a type this client doesn't know".into()),
                 // Handled by the routines above.
                 ServerMsg::Routines { .. } | ServerMsg::RoutineRuns { .. } | ServerMsg::Phone(_) => {}
-                // Companions' messages: the Companions page and roster take them (none yet).
+                // Handled by the companions above.
                 ServerMsg::Companions { .. } | ServerMsg::CompanionActivity { .. } | ServerMsg::CompanionEvent { .. } => {}
                 ServerMsg::RoutineEvent { routine, name, chat, kind, title, body } => {
                     // The desktop app shows these as notifications; a browser tab says them here.
@@ -1053,6 +1128,8 @@ impl ByobApp {
     /// open, on phones too), `new-chat` (as New chat does), `search:<text>` (typed
     /// into its search), `palette` / `palette:<text>` (the search palette), `footer-menu`,
     /// `routines` (the Routines page), `new-routine`, `routine:<id>` (a routine's page),
+    /// `companions` (the Companions page), `companion-new` (its New flow), `companion:<id>`
+    /// (a companion's page), `room:<id>` (a room's chat),
     /// `chat:<id>` (that chat, e.g. a routine's run),
     /// `projects` / `projects-grid` (the Projects page), `new-project-empty` (New project,
     /// started empty), and `new-workspace-folder:<path>` (the form as if that folder was
@@ -1076,6 +1153,30 @@ impl ByobApp {
             "footer-menu" => self.sidebar.open_footer_menu(),
             "projects" => self.page = Page::Projects,
             "routines" => self.open_routines(None),
+            "companions" => self.open_companions(None),
+            "companion-new" => {
+                self.companions.start_new();
+                self.page = Page::Companions;
+                self.close_settings();
+            }
+            _ if name.starts_with("companion:") => {
+                let id = name.trim_start_matches("companion:");
+                if self.companions.get(id).is_none() {
+                    return false;
+                }
+                self.open_companions(Some(id));
+            }
+            _ if name.starts_with("room:") => {
+                let id = name.trim_start_matches("room:");
+                match self.companions.room(id).map(|r| r.room.chat.clone()) {
+                    Some(Some(chat)) => self.open_chat(&chat),
+                    Some(None) => {
+                        self.companions.open_room(Some(id));
+                        self.page = Page::Companions;
+                    }
+                    None => return false,
+                }
+            }
             "new-routine" => {
                 self.routines.new_routine(None);
                 self.page = Page::Routines;
@@ -1161,10 +1262,11 @@ impl ByobApp {
     }
 
     /// The names [`ByobApp::open_panel`] knows.
-    pub const PANELS: &'static str = "new-workspace, new-workspace-container, workspace-settings, chat-settings, more-menu, model-menu, models, plugins, new-chat-menu, workspace-menu, sidebar-hover, chat-list, new-chat, palette, footer-menu, projects, projects-grid, new-project-empty, routines, new-routine";
+    pub const PANELS: &'static str = "new-workspace, new-workspace-container, workspace-settings, chat-settings, more-menu, model-menu, models, plugins, new-chat-menu, workspace-menu, sidebar-hover, chat-list, new-chat, palette, footer-menu, projects, projects-grid, new-project-empty, routines, new-routine, companions, companion-new";
     /// Names [`ByobApp::open_panel`] takes with an argument: `search:<text>`,
     /// `new-workspace-folder:<path>`.
-    pub const ARG_PANELS: &'static str = "search:<text>, palette:<text>, new-workspace-folder:<path>, workspace-settings:<part>, routine:<id>, chat:<id>";
+    pub const ARG_PANELS: &'static str =
+        "search:<text>, palette:<text>, new-workspace-folder:<path>, workspace-settings:<part>, routine:<id>, chat:<id>, companion:<id>, room:<id>";
     /// Names [`ByobApp::open_panel`] takes once plugins are known: `plugin-pane` (the first
     /// plugin pane), `plugin-pane:<plugin>[/<view>]`, `plugin:<id>` (Settings → Plugins, open
     /// on that plugin).
@@ -1384,10 +1486,15 @@ impl ByobApp {
             Page::Library => sidebar::NavPage::Library,
             Page::Plugins => sidebar::NavPage::Plugins,
             Page::Routines => sidebar::NavPage::Routines,
+            Page::Companions => sidebar::NavPage::Companions,
         };
         self.routines.begin(sidebar::now_ms());
         self.sidebar.routines = self.engine_has(byob_protocol::routines::CAP_ROUTINES);
         self.sidebar.routines_dot = self.routines.any_unseen();
+        self.sidebar.companions = self.engine_has(byob_protocol::companions::CAP_COMPANIONS);
+        self.sidebar.companions_waiting = self.companions.any_waiting();
+        self.sidebar.companions_unseen = !self.companions.unseen.is_empty();
+        self.sidebar.roster = if self.sidebar.companions { self.companions.roster() } else { Vec::new() };
         self.sidebar.plugins_attention = self.plugins.needs_attention();
         self.artifacts.pinned = self.sidebar.pins.iter().map(|p| p.id.clone()).collect();
         // A pinned artifact asked for from another chat: open it once its chat has loaded.
@@ -1495,6 +1602,11 @@ impl ByobApp {
                 self.end_frame(ui.ctx());
                 return;
             }
+            Page::Companions => {
+                self.companions_page(ui, &t, narrow);
+                self.end_frame(ui.ctx());
+                return;
+            }
             Page::Chat => {}
         }
         if !narrow {
@@ -1516,6 +1628,9 @@ impl ByobApp {
             cockpit::mark(ui.ctx(), composer.response.rect);
         }
         self.routines.share(ui.ctx());
+        let in_view = self.sidebar.current().map(|c| (c.id.clone(), c.origin.clone()));
+        let feedback = self.engine_has(byob_protocol::companions::CAP_COMPANION_FEEDBACK);
+        self.companions.share(ui.ctx(), in_view.as_ref().map(|(c, o)| (c.as_str(), o.as_deref())), feedback);
         let chat = egui::CentralPanel::default().frame(chat_frame).show(ui, |ui| {
             self.run_strip(ui, &t);
             self.plugins.trust_card(ui, &t, &self.entries);
@@ -1525,6 +1640,13 @@ impl ByobApp {
             Some(routines::Ask::Run(id)) => self.conn.send(ClientMsg::RunRoutine { id }),
             Some(routines::Ask::Open(id)) => self.open_routines(Some(&id)),
             Some(routines::Ask::None) | None => {}
+        }
+        for ask in companions::take_asks(ui.ctx()) {
+            match ask {
+                companions::Ask::Open(chat) => self.open_chat(&chat),
+                companions::Ask::Page(id) => self.open_companions(Some(&id)),
+                companions::Ask::Send(msg) => self.conn.send(*msg),
+            }
         }
         cockpit::mark(ui.ctx(), chat.response.rect);
         if narrow {
@@ -1634,6 +1756,8 @@ impl ByobApp {
                     self.close_settings();
                 }
                 sidebar::Request::Routines => self.open_routines(None),
+                sidebar::Request::Companions => self.open_companions(None),
+                sidebar::Request::OpenCompanion(id) => self.talk_to(&id),
                 sidebar::Request::LeavePage => self.page = Page::Chat,
                 sidebar::Request::Help => self.begin_chat_with("How do I ".to_owned()),
                 sidebar::Request::Feedback => ctx.open_url(egui::OpenUrl::new_tab("https://github.com/Scronkfinkle/byob/issues")),
@@ -1685,11 +1809,24 @@ impl ByobApp {
         self.send_all(msgs);
         let msgs = self.plugins.take();
         self.send_all(msgs);
+        let msgs = self.companions.take(&self.routines.items);
+        self.send_all(msgs);
+        self.companion_toast(ctx, &t);
         if self.plugins.take_open_request() {
             self.open_settings_at(settings::Tab::Plugins);
         }
         for (level, text) in notices {
             self.notice(level, text);
+        }
+    }
+
+    /// What a companion just did, over the window, with Open.
+    fn companion_toast(&mut self, ctx: &egui::Context, t: &theme::Tokens) {
+        match self.companions.toast_ui(ctx, t) {
+            Some(companions::Ask::Open(chat)) => self.open_chat(&chat),
+            Some(companions::Ask::Page(id)) => self.open_companions(Some(&id)),
+            Some(companions::Ask::Send(msg)) => self.conn.send(*msg),
+            None => {}
         }
     }
 
@@ -1989,6 +2126,10 @@ fn entry_view(
     let hovered = touched || last.is_some_and(|r| ui.rect_contains_pointer(r));
     let shape = crate::layout::get(ui.ctx());
     let (details, on_hover) = entry.stats.filter(|_| entry.role == EntryRole::Assistant).map(|s| reply_details(&shape, &s)).unwrap_or_default();
+    // A companion's message: its avatar and name instead of "byob" (always in a room, where
+    // several speak), its posted updates as cards, thumbs up or down under it.
+    let known = companions::known(ui.ctx());
+    let speaker = companions::chat::speaker(&known, entry);
     ui.with_layout(layout, |ui| {
         let frame = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(t.round(8.0)).inner_margin(margin);
         // The bubble, border and (whole-point) margins included, is `width` wide: wider, it
@@ -1998,9 +2139,14 @@ fn entry_view(
             ui.set_width(inner);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 let waiting = entry.pending_approvals().next().is_some();
-                if shape.visible("message.role", hovered) {
+                if shape.visible("message.role", hovered) || (known.room && speaker.is_some()) {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(if user { "You" } else { "byob" }).strong().color(t.accent));
+                        match &speaker {
+                            Some(s) => companions::chat::speaker_label(ui, t, s),
+                            None => {
+                                ui.label(egui::RichText::new(if user { "You" } else { "byob" }).strong().color(t.accent));
+                            }
+                        }
                         if waiting {
                             steps::waiting_badge(ui, t);
                         } else if !entry.done {
@@ -2047,6 +2193,9 @@ fn entry_view(
                 }
                 match entry.role {
                     // reply text with its tool steps where they happened, approval cards, undo
+                    EntryRole::Assistant if speaker.is_some() && companions::chat::update_card(ui, t, entry, markdown) => {
+                        companions::chat::feedback_row(ui, t, entry, &known);
+                    }
                     EntryRole::Assistant => {
                         let newest = artifact::newest_cards(&entry.steps);
                         answer = steps::body(ui, t, entry, hovered, markdown, &mut |ui, step| {
@@ -2055,6 +2204,9 @@ fn entry_view(
                         });
                         routines::created_lines(ui, t, entry);
                         routines::report_card(ui, t, entry, markdown);
+                        if speaker.is_some() {
+                            companions::chat::feedback_row(ui, t, entry, &known);
+                        }
                     }
                     EntryRole::User if editing.open.as_ref().is_some_and(|(id, _)| *id == entry.id) => {
                         answer = edit_box(ui, t, entry, editing);
@@ -2208,6 +2360,9 @@ mod app_tests {
 
     /// Settings → Plugins → My phone, and Text me on a routine's page.
     mod phone_settings;
+
+    /// The Companions page, the New flow, the roster, companions in chats, rooms.
+    mod companions;
 
     /// The window across arrangements, themes and sizes, checked for layout invariants.
     mod matrix;

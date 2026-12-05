@@ -74,6 +74,8 @@ const INDENT: f32 = PAD + ICON + ICON_GAP;
 const CHEVRON: f32 = 11.0;
 /// Room kept at a chat row's right for its time, its dot or its "⋯" (titles never move).
 const TRAIL_W: f32 = 36.0;
+/// Most companions the roster lists (then "All companions").
+const ROSTER_MAX: usize = 8;
 /// Space between the list's edges and its rows.
 const SIDE_PAD: f32 = 8.0;
 
@@ -215,6 +217,10 @@ pub enum Request {
     Projects,
     /// Routines: what byob does by itself.
     Routines,
+    /// Companions: the page.
+    Companions,
+    /// A companion's home chat (a roster row).
+    OpenCompanion(String),
     /// Back from a page (Projects, Apps, Library, Plugins) to the chat.
     LeavePage,
     /// Ask byob for help: a new chat ready to ask.
@@ -236,6 +242,7 @@ pub enum NavPage {
     None,
     Projects,
     Routines,
+    Companions,
     Apps,
     Library,
     Plugins,
@@ -456,6 +463,14 @@ pub struct Sidebar {
     pub routines: bool,
     /// A routine's run found something you haven't seen (a dot on its row).
     pub routines_dot: bool,
+    /// The engine has companions (cap `companions`): the Companions row and the roster show.
+    pub companions: bool,
+    /// A companion waits for you (an attention dot on the row), or did something you
+    /// haven't seen (an accent dot).
+    pub companions_waiting: bool,
+    pub companions_unseen: bool,
+    /// The companions, as the roster shows them (the app says, every frame).
+    pub roster: Vec<crate::companions::RosterItem>,
     /// Shown? `None` until the first frame decides from the width.
     open: Option<bool>,
     was_narrow: bool,
@@ -950,6 +965,16 @@ impl Sidebar {
 
     pub fn workspaces(&self) -> &[WorkspaceSummary] {
         &self.workspaces
+    }
+
+    /// The projects the lists show: not the companions' computers (filed under them).
+    pub fn listed_workspaces(&self) -> Vec<WorkspaceSummary> {
+        self.workspaces.iter().filter(|w| w.companion.is_none()).cloned().collect()
+    }
+
+    /// The titles of the chats known here, by id (pinned, recent, routines' and companions').
+    pub fn chat_titles(&self) -> BTreeMap<String, String> {
+        self.pinned.iter().chain(self.recent.iter()).chain(self.runs.iter()).chain(self.current.iter()).map(|c| (c.id.clone(), c.title.clone())).collect()
     }
 
     /// New chat: in the workspace in view (of the chat open, or of the new chat about to
@@ -1465,6 +1490,25 @@ impl Sidebar {
                     self.after_pick(narrow);
                 }
             }
+            if self.companions {
+                let title = byob_protocol::companions::words::TITLE_MANY;
+                let row = nav_row_on(ui, t, Id::unique("sidebar-companions"), icons::users, title, Trail::None, 0.0, narrow, page == NavPage::Companions);
+                if self.companions_waiting || self.companions_unseen {
+                    let color = if self.companions_waiting { t.warning } else { t.accent };
+                    ui.painter().circle_filled(pos2(row.rect.right() - PAD - 4.0, row.rect.center().y), 3.5, color);
+                }
+                let tip = if self.companions_waiting {
+                    "One of them is waiting for you"
+                } else if self.companions_unseen {
+                    "One of them did something you haven't seen"
+                } else {
+                    "Named helpers that keep working toward your goals"
+                };
+                if crate::tip::note(row, t, title, tip).clicked() {
+                    self.requests.push(Request::Companions);
+                    self.after_pick(narrow);
+                }
+            }
             let apps = nav_row_on(ui, t, Id::unique("sidebar-apps"), icons::apps_grid, "Apps", Trail::None, 0.0, narrow, page == NavPage::Apps);
             if crate::tip::note(apps, t, "Apps", "What byob built for you: open and use them, or take them out").clicked() {
                 self.requests.push(Request::Apps);
@@ -1491,7 +1535,10 @@ impl Sidebar {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 match query(&self.search) {
                     Some(q) => self.results(ui, t, &q, narrow, &mut out),
-                    None => self.tree(ui, t, narrow, &mut out),
+                    None => {
+                        self.roster_section(ui, t, narrow);
+                        self.tree(ui, t, narrow, &mut out);
+                    }
                 }
                 ui.add_space(8.0);
             });
@@ -2306,12 +2353,71 @@ impl Sidebar {
         (self.group_by, self.sort_by) != (GroupBy::default(), SortBy::default())
     }
 
+    /// The companions, above the chats: an avatar each with its status ring, its name, and
+    /// what it's doing; a click opens its home chat. At most [`ROSTER_MAX`], then "All
+    /// companions". Folds like the other sections.
+    fn roster_section(&mut self, ui: &mut Ui, t: &Tokens, narrow: bool) {
+        use byob_protocol::companions::{CompanionStatus, words};
+        if !self.companions || self.roster.is_empty() {
+            return;
+        }
+        let roster = self.roster.clone();
+        if !self.fold(ui, t, "grp:companions", words::TITLE_MANY, roster.len(), true, None) {
+            return;
+        }
+        let time = ui.input(|i| i.time);
+        for c in roster.iter().take(ROSTER_MAX) {
+            let h = row_height(ui);
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+            let resp = ui.interact(rect, Id::unique(("sidebar-companion", &c.id)), Sense::click());
+            if ui.is_rect_visible(rect) {
+                let over = resp.hovered();
+                glass::row(ui.painter(), t, rect, row_state(&resp, over, false));
+                let size = (h - 8.0).clamp(16.0, 22.0);
+                let av = Rect::from_center_size(pos2(rect.left() + PAD + ICON / 2.0, rect.center().y), vec2(size, size));
+                crate::companions::avatar::paint(ui.painter(), av, &c.look, &c.name, Some(c.status), t.accent, t.warning, time);
+                if c.status == CompanionStatus::Working {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                }
+                let (what, color) = match c.status {
+                    _ if c.waiting => ("waiting", t.warning),
+                    CompanionStatus::Working => ("working", t.accent),
+                    CompanionStatus::Asleep => ("asleep", t.text_faint),
+                    _ => ("", t.text_faint),
+                };
+                let trail = ui.painter().layout_no_wrap(what.to_owned(), egui::TextStyle::Small.resolve(ui.style()), color);
+                let room = (rect.width() - INDENT - PAD - trail.size().x - 8.0).max(20.0);
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    c.name.clone(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    if over { t.text_strong } else { t.text },
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                let name = ui.painter().layout_job(job);
+                ui.painter().galley(pos2(rect.left() + INDENT, rect.center().y - name.size().y / 2.0), name, t.text);
+                ui.painter().galley(pos2(rect.right() - PAD - trail.size().x, rect.center().y - trail.size().y / 2.0), trail, color);
+                if c.unseen && !c.waiting {
+                    ui.painter().circle_filled(pos2(av.right(), av.top() + 1.0), 3.0, t.accent);
+                }
+            }
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Talk to {}", c.name));
+            if resp.clicked() {
+                self.requests.push(Request::OpenCompanion(c.id.clone()));
+                self.after_pick(narrow);
+            }
+        }
+        if roster.len() > ROSTER_MAX && link_row(ui, t, &format!("All {}", words::MANY), INDENT).clicked() {
+            self.requests.push(Request::Companions);
+            self.after_pick(narrow);
+        }
+    }
+
     /// The list without a search: pinned, the toolbar, the person's sections, then the rest
     /// as the view menu says (by project, by date, or one list).
     fn tree(&mut self, ui: &mut Ui, t: &Tokens, narrow: bool, out: &mut Vec<ClientMsg>) {
         self.first_match = None;
         let dragging = self.dragging.is_some();
-        let workspaces_all = self.workspaces.clone();
+        let workspaces_all = self.listed_workspaces();
         let recent_all: Vec<ChatSummary> = self.recent.iter().filter(|c| c.archived_at.is_none()).cloned().collect();
         let pinned_groups: Vec<WorkspaceSummary> = self.pinned_projects.iter().filter_map(|id| workspaces_all.iter().find(|w| &w.id == id)).cloned().collect();
         let pinned_n = self.pinned.len() + self.pins.len() + pinned_groups.len();
@@ -2333,7 +2439,7 @@ impl Sidebar {
                 hint(ui, t, "Drop here to pin", PAD);
             }
         }
-        let workspaces = self.workspaces.clone();
+        let workspaces = self.listed_workspaces();
         // Archived chats are kept apart, at the bottom.
         let (archived, recent): (Vec<ChatSummary>, Vec<ChatSummary>) = self.recent.iter().cloned().partition(|c| c.archived_at.is_some());
         let mut all = groups(&workspaces, &recent);
@@ -2351,7 +2457,7 @@ impl Sidebar {
             GroupBy::Project => self.by_project(ui, t, &all, &placed, narrow, out),
             GroupBy::Date | GroupBy::None => self.by_time(ui, t, &recent, &placed, narrow, out),
         }
-        if self.pinned.is_empty() && self.recent.is_empty() && self.workspaces.is_empty() {
+        if self.pinned.is_empty() && self.recent.is_empty() && self.listed_workspaces().is_empty() {
             hint(ui, t, "No chats yet", PAD);
         }
         if self.archive && (!archived.is_empty() || dragging) && self.fold(ui, t, "grp:archived", "Archived", archived.len(), false, Some(Drop::Archive)) {
@@ -2380,11 +2486,11 @@ impl Sidebar {
         let pinned: BTreeSet<String> = self.pinned_projects.iter().cloned().collect();
         let projects: Vec<&Group<'_>> =
             all.iter().filter(|g| g.workspace.is_some_and(|w| !placed.contains(&format!("ws:{}", w.id)) && !pinned.contains(&w.id))).collect();
-        if !projects.is_empty() || self.workspaces.is_empty() {
+        if !projects.is_empty() || self.listed_workspaces().is_empty() {
             let open = self.fold(ui, t, "grp:projects", "Projects", projects.len(), true, None);
             self.head_tools(ui, t, "grp:projects", false, narrow, out);
             if open {
-                if self.workspaces.is_empty() {
+                if self.listed_workspaces().is_empty() {
                     hint(ui, t, "None yet: + makes one from a folder", PAD);
                 }
                 for g in projects {
@@ -2566,7 +2672,7 @@ impl Sidebar {
                 self.chat_row(ui, t, chat, PAD, Some(q), narrow, out);
             }
         }
-        let workspaces = self.workspaces.clone();
+        let workspaces = self.listed_workspaces();
         let recent = self.recent.clone();
         let mut any = !pinned.is_empty();
         for g in groups(&workspaces, &recent) {

@@ -178,6 +178,13 @@ impl Editor {
         e
     }
 
+    /// A new watch's form: a new routine owned by companion `companion`.
+    pub fn watch_of(companion: &str) -> Self {
+        let mut e = Self::new(None);
+        e.saved.companion = Some(companion.to_owned());
+        e
+    }
+
     /// The routine as saved when the form was filled.
     pub(super) fn saved(&self) -> &Routine {
         &self.saved

@@ -769,6 +769,27 @@ plugin. Switched off, the feature is hidden and nothing gets looser.
   `rooms`; `ServerMsg::Companions` after the Welcome and on change, `CompanionActivity`,
   `CompanionEvent` (`step` set for Waiting, answered with `ClientMsg::Approve`); a watch's runs
   still send `RoutineEvent`.
+- **The client** (`crates/ui-egui/src/companions/`, wasm-safe; every noun from
+  `byob_types::companion::words`). `Companions` keeps the engine's list, the activity asked for,
+  the steps waiting (from `CompanionEvent` Waiting, and `CompanionState.waiting` for steps no
+  event here named) and which companions did something unseen. `Page::Companions` (deep links
+  `companions`, `companion:<id>`, `companion-new`; `room:<id>` opens a room's chat) is the list
+  ("Waiting for you", cards, rooms) and a companion's page (`page.rs`: Activity paged by
+  `before` in `activity.rs`, Goals and Settings as one draft in `settings.rs`, Watches are the
+  routines it owns, opened in the routines editor), the New flow (`new.rs`: Look, Purpose,
+  Freedom and reach, Summary; a check-in time other than 8:00 moves its Check-in watch once
+  listed) and the room form (`rooms.rs`, with @mention completion for the composer).
+  `avatar::avatar(ui, look, name, size, status)` draws every avatar (shape, color from the
+  look or the name over the Spaces' colors, Phosphor or lucide icon or a glyph, a status ring);
+  there is no stock character. The sidebar has a Companions row (an attention dot when one
+  waits, an accent dot for news) and a roster (at most 8, then "All companions"); in chats
+  (`chat.rs`) an entry with an actor, or any reply in a companion's chat, shows its avatar
+  and name, a posted update renders as a card with Open work, and thumbs up or down plus
+  "Tell it why" send `Feedback` (cap `companion_feedback`). The composer says "Message Wren…".
+  Companions' watches stay off the Routines page and their computers
+  (`WorkspaceSummary.companion`) off the Projects page and the chat list. A Waiting event
+  makes a toast with Open (every event does in a browser, where there are no desktop
+  notifications).
 
 ### Channels and My phone (bundled `telegram` plugin)
 

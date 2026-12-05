@@ -1,0 +1,441 @@
+use byob_protocol::companions::{
+    Companion, CompanionEventKind, CompanionState, CompanionStatus, CompanionView, Goal, Look, Room, RoomView, Shape, update_text,
+};
+use byob_protocol::routines::{Routine, RoutineView, Trigger};
+use egui_phosphor::regular;
+
+use super::*;
+use crate::companions::{Tab, View};
+
+const H: f32 = 1400.0;
+
+/// One frame `width` × [`H`] with `events`; the text it drew.
+fn texts(ctx: &egui::Context, app: &mut ByobApp, width: f32, events: Vec<egui::Event>) -> plugins::tests::Texts {
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, H))), events, ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+    out.textures_delta.clear();
+    plugins::tests::texts_of(&out)
+}
+
+/// Click where `text` (the last drawn that is exactly it, else the first that contains it)
+/// was drawn; the text drawn after.
+fn click_text(ctx: &egui::Context, app: &mut ByobApp, width: f32, text: &str) -> plugins::tests::Texts {
+    let drawn = texts(ctx, app, width, vec![]);
+    let at = drawn.iter().rev().find(|(t, _)| t == text).or_else(|| drawn.iter().find(|(t, _)| t.contains(text))).map(|(_, r)| r.center());
+    let at = at.unwrap_or_else(|| panic!("no {text:?} in {:?}", drawn.iter().map(|t| &t.0).collect::<Vec<_>>()));
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
+        texts(ctx, app, width, events);
+    }
+    texts(ctx, app, width, vec![])
+}
+
+fn sent(fake: &Fake) -> Vec<ClientMsg> {
+    std::mem::take(&mut *fake.sent.lock().unwrap())
+}
+
+fn has(t: &plugins::tests::Texts, s: &str) -> bool {
+    plugins::tests::has(t, s)
+}
+
+fn names(t: &plugins::tests::Texts) -> Vec<&String> {
+    t.iter().map(|x| &x.0).collect()
+}
+
+fn wren() -> CompanionView {
+    CompanionView {
+        companion: Companion {
+            id: "wren".into(),
+            name: "Wren".into(),
+            look: Look { icon: "bird".into(), color: "#16a34a".into(), shape: Shape::Squircle, glyph: String::new() },
+            about: "Keeps an eye on the garden club mail.".into(),
+            goals: vec![Goal { id: "g1".into(), text: "Watch the club mail".into(), progress: "Read 3 threads".into(), ..Goal::default() }],
+            project: Some("wren-computer".into()),
+            home: Some("home-wren".into()),
+            ..Companion::default()
+        },
+        state: CompanionState { next_wake: Some(sidebar::now_ms() + 3_600_000), ..CompanionState::default() },
+        routines: vec!["wren-check-in".into()],
+    }
+}
+
+fn robin() -> CompanionView {
+    CompanionView {
+        companion: Companion { id: "robin".into(), name: "Robin".into(), home: Some("home-robin".into()), ..Companion::default() },
+        state: CompanionState { status: CompanionStatus::Working, chat: Some("work-robin".into()), ..CompanionState::default() },
+        routines: vec![],
+    }
+}
+
+fn garden() -> RoomView {
+    RoomView {
+        room: Room {
+            id: "garden".into(),
+            name: "Garden".into(),
+            members: vec!["wren".into(), "robin".into()],
+            lead: Some("wren".into()),
+            chat: Some("room-chat".into()),
+            ..Room::default()
+        },
+        busy: false,
+    }
+}
+
+/// An app whose engine has companions (and `caps` of theirs), with Wren, Robin and a room.
+fn with_companions(caps: &[&str]) -> (Fake, ByobApp) {
+    let fake = Fake::default();
+    let app = crowded_with(fake.clone());
+    let mut welcome = Welcome::current();
+    welcome.caps.retain(|c| !ALL.contains(&c.as_str()) || caps.contains(&c.as_str()));
+    fake.inbox.lock().unwrap().extend([ServerMsg::Welcome(welcome), ServerMsg::Companions { items: vec![wren(), robin()], rooms: vec![garden()] }]);
+    (fake, app)
+}
+
+const ALL: [&str; 3] = ["companions", "companion_feedback", "rooms"];
+
+fn summary(id: &str, title: &str, origin: Option<&str>) -> ChatSummary {
+    ChatSummary {
+        id: id.into(),
+        title: title.into(),
+        updated_at: 5,
+        pinned_at: None,
+        busy: false,
+        workspace: None,
+        archived_at: None,
+        origin: origin.map(str::to_owned),
+    }
+}
+
+fn reply(id: u64, content: &str, actor: Option<&str>) -> Entry {
+    Entry {
+        id,
+        role: EntryRole::Assistant,
+        content: content.into(),
+        reasoning: String::new(),
+        done: true,
+        error: None,
+        stats: None,
+        steps: vec![],
+        undoable: false,
+        undone: false,
+        attachments: vec![],
+        actor: actor.map(str::to_owned),
+    }
+}
+
+/// Open chat `chat` (as the engine says it opened) with `entries`.
+fn open_chat(fake: &Fake, chat: ChatSummary, entries: Vec<Entry>) {
+    fake.inbox.lock().unwrap().extend([ServerMsg::ChatOpened { chat: Some(chat), workspace: None }, ServerMsg::Transcript { entries }]);
+}
+
+/// Without the engine's cap there's no Companions row; with it, the row and a roster of
+/// avatars and names, and a roster row opens that companion's home chat.
+#[test]
+fn the_nav_row_and_roster_follow_the_cap() {
+    let ctx = egui::Context::default();
+    let (_fake, mut app) = with_companions(&[]);
+    let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(!has(&drawn, "Companions"), "an engine without companions: no row");
+    assert!(!has(&drawn, "Wren"), "and no roster");
+    let (fake, mut app) = with_companions(&ALL);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&drawn, "Companions"));
+    assert!(has(&drawn, "Wren") && has(&drawn, "Robin"), "{:?}", names(&drawn));
+    assert!(has(&drawn, "working"), "Robin's status in the roster");
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Wren");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "home-wren")), "its home chat");
+}
+
+/// The engine's list fills the page: a card each with its status line, Talk and Check in
+/// now; a card opens the companion's page with its tabs.
+#[test]
+fn the_page_lists_companions_and_opens_one() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(app.open_panel("companions"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert_eq!(app.page, Page::Companions);
+    for want in ["Wren", "Robin", "Next check-in", "Working", "Talk", "Check in now", "New companion", "Rooms", "Garden", "Edit members"] {
+        assert!(has(&page, want), "{want}: {:?}", names(&page));
+    }
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Check in now");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::WakeCompanion { .. })));
+    let page = click_text(&ctx, &mut app, 1100.0, "Wren");
+    assert_eq!(app.companions.view, View::Companion("wren".into()));
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::ListCompanionActivity { id, before: None } if id == "wren")), "its activity is asked for");
+    for want in ["Activity", "Goals", "Watches", "What it has learned", "Settings", "Pause"] {
+        assert!(has(&page, want), "{want}: {:?}", names(&page));
+    }
+    // Its activity arrives; an item opens its chat.
+    fake.inbox.lock().unwrap().push(ServerMsg::CompanionActivity {
+        companion: "wren".into(),
+        items: vec![byob_protocol::ActivityItem {
+            at: sidebar::now_ms(),
+            kind: "reported".into(),
+            title: "Club work day Sat".into(),
+            chat: Some("work-1".into()),
+            ..Default::default()
+        }],
+    });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Club work day Sat");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "work-1")));
+    // Goals: its progress shows; a changed goal saves.
+    app.open_companions(Some("wren"));
+    app.companions.tab = Tab::Goals;
+    let goals = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&goals, "Progress: Read 3 threads"), "{:?}", names(&goals));
+    if let Some(d) = &mut app.companions.draft {
+        d.goals[0].text = "Watch the club mail closely".into();
+    }
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Save");
+    let saved: Vec<Companion> = sent(&fake)
+        .into_iter()
+        .filter_map(|m| match m {
+            ClientMsg::SaveCompanion { companion } => Some(companion),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved.first().map(|c| c.goals[0].text.as_str()), Some("Watch the club mail closely"));
+    assert_eq!(saved[0].goals[0].progress, "Read 3 threads", "its progress is its own");
+}
+
+/// The New flow: a look, a purpose, then what it may do alone (Read only first, Never ask
+/// not offered); Create sends the companion with that look and the defaults.
+#[test]
+fn the_new_flow_saves_the_look_and_reads_only() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(app.open_panel("companion-new"));
+    let look = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&look, "How it looks") && has(&look, "Icon") && has(&look, "Shape"), "{:?}", names(&look));
+    // Next without a name says what's missing.
+    let again = click_text(&ctx, &mut app, 1100.0, "Next");
+    assert!(has(&again, "Give your companion a name."));
+    if let Some(f) = &mut app.companions.new {
+        f.name = "Finch".into();
+    }
+    click_text(&ctx, &mut app, 1100.0, regular::BIRD);
+    click_text(&ctx, &mut app, 1100.0, "Next");
+    if let Some(f) = &mut app.companions.new {
+        f.about = "Watches the overnight tests.".into();
+        f.goals = vec!["Tell me when a test fails".into()];
+    }
+    let freedom = click_text(&ctx, &mut app, 1100.0, "Next");
+    assert!(has(&freedom, "What it may do alone") && has(&freedom, "Morning check-in"), "{:?}", names(&freedom));
+    let menu = click_text(&ctx, &mut app, 1100.0, "Read only: search, read the web, mail and files");
+    assert!(has(&menu, "Work freely"), "the choices are open: {:?}", names(&menu));
+    assert!(!has(&menu, "Never ask") && !has(&menu, "without ever asking"), "never offered alone");
+    texts(
+        &ctx,
+        &mut app,
+        1100.0,
+        vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+    );
+    let summary = click_text(&ctx, &mut app, 1100.0, "Next");
+    assert!(has(&summary, "Meet Finch") && has(&summary, "every day at 8:00 AM"), "{:?}", names(&summary));
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Create");
+    let saved: Vec<Companion> = sent(&fake)
+        .into_iter()
+        .filter_map(|m| match m {
+            ClientMsg::SaveCompanion { companion } => Some(companion),
+            _ => None,
+        })
+        .collect();
+    let c = saved.first().unwrap_or_else(|| panic!("no SaveCompanion"));
+    assert!(c.id.is_empty(), "new: the engine makes its id");
+    assert_eq!((c.name.as_str(), c.look.icon.as_str()), ("Finch", "bird"));
+    assert_eq!(c.unattended, byob_types::config::Approvals::ReadOnly);
+    assert_eq!(c.channels, [byob_types::companion::CHANNEL_DESKTOP]);
+    assert_eq!(c.goals.iter().map(|g| g.text.as_str()).collect::<Vec<_>>(), ["Tell me when a test fails"]);
+    // The engine lists it: its page opens, offering Check in now.
+    let mut finch = wren();
+    finch.companion = Companion { id: "finch".into(), ..c.clone() };
+    fake.inbox.lock().unwrap().push(ServerMsg::Companions { items: vec![wren(), robin(), finch], rooms: vec![] });
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    let page = if has(&page, "is ready") { page } else { texts(&ctx, &mut app, 1100.0, vec![]) };
+    assert_eq!(app.companions.view, View::Companion("finch".into()));
+    assert!(has(&page, "Finch is ready"), "{:?}", names(&page));
+}
+
+/// A step of Wren's own work waiting for you: the nav row's dot, the inbox on the page and
+/// a toast with Open.
+#[test]
+fn waiting_shows_in_the_inbox_the_dot_and_a_toast() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(!app.sidebar.companions_waiting);
+    let mut w = wren();
+    w.state.waiting = 1;
+    w.state.status = CompanionStatus::Waiting;
+    fake.inbox.lock().unwrap().extend([
+        ServerMsg::Companions { items: vec![w, robin()], rooms: vec![garden()] },
+        ServerMsg::CompanionEvent {
+            companion: "wren".into(),
+            name: "Wren".into(),
+            chat: Some("work-7".into()),
+            kind: CompanionEventKind::Waiting,
+            title: "Send an email to the club".into(),
+            body: String::new(),
+            step: Some(7),
+        },
+    ]);
+    let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
+    let drawn = if has(&drawn, "Wren is waiting for you") { drawn } else { texts(&ctx, &mut app, 1100.0, vec![]) };
+    assert!(app.sidebar.companions_waiting, "the nav row's dot");
+    assert!(has(&drawn, "Wren is waiting for you"), "the toast: {:?}", names(&drawn));
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Open");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "work-7")), "Open goes to the waiting chat");
+    app.open_companions(None);
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "Waiting for you") && has(&page, "Send an email to the club"), "{:?}", names(&page));
+}
+
+/// Thumbs up or down on a companion's message send feedback, only to an engine that takes
+/// it; "Tell it why" sends the words.
+#[test]
+fn feedback_goes_only_with_the_cap() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    open_chat(&fake, summary("home-wren", "Wren", Some("companion:wren")), vec![reply(4, "Two new books are on sale.", Some("wren"))]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let chat = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&chat, "Wren"), "its name on its message");
+    assert!(!chat.iter().any(|(t, _)| t == "byob"), "not byob's: {:?}", names(&chat));
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, regular::THUMBS_DOWN);
+    let msgs = sent(&fake);
+    assert!(
+        msgs.iter().any(|m| matches!(m, ClientMsg::Feedback { chat, entry: 4, signal, text } if chat == "home-wren" && signal == "down" && text.is_empty())),
+        "{msgs:?}"
+    );
+    // Down opens "why": its words go too.
+    let field = egui::Id::unique(("companion-feedback", 4u64)).with("why");
+    ctx.memory_mut(|m| m.request_focus(field));
+    texts(&ctx, &mut app, 1100.0, vec![egui::Event::Text("skip the book sales".into())]);
+    click_text(&ctx, &mut app, 1100.0, "Send");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::Feedback { signal, text, .. } if signal == "down" && text == "skip the book sales")));
+    // An engine without the cap: no thumbs.
+    let (fake, mut app) = with_companions(&["companions"]);
+    open_chat(&fake, summary("home-wren", "Wren", Some("companion:wren")), vec![reply(4, "Two new books are on sale.", Some("wren"))]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let chat = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(!has(&chat, regular::THUMBS_DOWN) && !has(&chat, "Tell it why"));
+}
+
+/// A companion's chat: its avatar and name in the header, "Message Wren…" in the box, and
+/// a posted digest as a card whose Open work opens the chat it came from.
+#[test]
+fn a_home_chat_shows_who_and_digests_as_cards() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    let digest = update_text("Club work day Sat 9:00", "RSVP sent. 2 new books on your list are on sale.", Some("work-3"));
+    open_chat(&fake, summary("home-wren", "Wren", Some("companion:wren")), vec![reply(5, &digest, Some("wren"))]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let chat = texts(&ctx, &mut app, 1100.0, vec![]);
+    for want in ["Club work day Sat 9:00", "RSVP sent.", "Open work", "Message Wren…"] {
+        assert!(has(&chat, want), "{want}: {:?}", names(&chat));
+    }
+    assert!(!has(&chat, "Open the chat"), "the link is the card's button");
+    assert!(!has(&chat, "A run of"), "a companion's chat isn't a routine's run");
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Open work");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "work-3")));
+}
+
+/// In a room's chat, @ and the start of a member's name offers it; picking it completes it.
+#[test]
+fn mentions_complete_member_names_in_a_room() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    open_chat(&fake, summary("room-chat", "Garden", Some("room:garden")), vec![]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    app.set_draft("hi @wr");
+    let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&drawn, "@Wren") && !has(&drawn, "@Robin"), "{:?}", names(&drawn));
+    assert!(has(&drawn, "Edit members"), "the room's header");
+    click_text(&ctx, &mut app, 1100.0, "@Wren");
+    assert_eq!(app.input, "hi @Wren ");
+}
+
+/// A companion's watches aren't on the Routines page (they're on its page), and its
+/// computer isn't on the Projects page.
+#[test]
+fn companion_watches_and_computers_stay_off_the_other_pages() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    let routine = |id: &str, name: &str, companion: Option<&str>| RoutineView {
+        routine: Routine {
+            id: id.into(),
+            name: name.into(),
+            instructions: "Look.".into(),
+            companion: companion.map(str::to_owned),
+            when: vec![Trigger::Schedule { rule: "FREQ=DAILY".into(), at: "08:00".into(), zone: None, start: None }],
+            ..Routine::default()
+        },
+        schedule: vec!["Every day at 8:00 AM".into()],
+        ..RoutineView::default()
+    };
+    let computer = byob_protocol::WorkspaceSummary {
+        id: "wren-computer".into(),
+        name: "Wren's computer".into(),
+        folder: "/c".into(),
+        companion: Some("wren".into()),
+        ..Default::default()
+    };
+    let mine = byob_protocol::WorkspaceSummary { id: "w2".into(), name: "Garden plans".into(), folder: "/g".into(), ..Default::default() };
+    fake.inbox.lock().unwrap().extend([
+        ServerMsg::Routines { items: vec![routine("loom", "Loom deals", None), routine("wren-check-in", "Wren's morning check-in", Some("wren"))] },
+        ServerMsg::Workspaces { items: vec![mine, computer], current: None, root: String::new(), support: Default::default() },
+    ]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    app.open_routines(None);
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "Loom deals") && !has(&page, "Wren's morning check-in"), "{:?}", names(&page));
+    assert!(!has(&page, "Wren's computer"), "nor in the sidebar's projects");
+    assert!(app.open_panel("projects"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "Garden plans") && !has(&page, "Wren's computer"), "{:?}", names(&page));
+    // Wren's page lists its watch, and Add watch opens the editor for one of its own.
+    app.open_companions(Some("wren"));
+    app.companions.tab = Tab::Watches;
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "Wren's morning check-in"), "{:?}", names(&page));
+    click_text(&ctx, &mut app, 1100.0, "Add watch");
+    assert_eq!(app.page, Page::Routines);
+    if let Some(e) = &mut app.routines.editor {
+        e.name = "Overnight tests".into();
+        e.instructions = "Look at the test results.".into();
+    }
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Create routine");
+    let saved = crate::routines::page::sent_saves(&sent(&fake));
+    assert_eq!(saved.first().and_then(|r| r.companion.as_deref()), Some("wren"), "the watch is Wren's");
+}
+
+/// On a phone the page is the whole screen, with a way back.
+#[test]
+fn on_a_phone_the_page_is_full_screen() {
+    let ctx = egui::Context::default();
+    let (_fake, mut app) = with_companions(&ALL);
+    texts(&ctx, &mut app, 400.0, vec![]);
+    app.open_companions(None);
+    app.sidebar.set_open(false);
+    let page = texts(&ctx, &mut app, 400.0, vec![]);
+    assert!(has(&page, "← Chat") && has(&page, "Wren") && has(&page, "Check in now"), "{:?}", names(&page));
+    assert!(!has(&page, "Search"), "no chat list beside it");
+    let card = page.iter().find(|(t, _)| t == "Check in now").map(|(_, r)| *r);
+    assert!(card.is_some_and(|r| r.right() <= 400.0), "inside the screen: {card:?}");
+    click_text(&ctx, &mut app, 400.0, "← Chat");
+    assert_eq!(app.page, Page::Chat);
+}

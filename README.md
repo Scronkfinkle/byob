@@ -210,6 +210,22 @@ usual, and its result comes back where the task came from as a message from it. 
 handed on at most three times, and one chat hands off at most ten tasks an hour. Deleting a room
 keeps its chat as an ordinary chat.
 
+The **Companions** page (Companions in the sidebar; the sidebar also lists them, a click opens
+one's home chat) has "Waiting for you" on top (each step that waits for your answer, with
+Open), a card for each companion (what it's doing or when it checks in next, Talk, Check in
+now) and your rooms. **New companion** walks you through its look (a name, an icon, a color, a
+shape, initials or an emoji), what it's for (about it and up to 12 goals), and what it may do
+alone and how it reaches you (desktop notifications, My phone) and when it checks in; then
+Create. A companion's page has Talk, Check in now and Pause, and tabs: **Activity** (what it
+did; a line opens its chat), **Goals** (change them; its progress is in its own words),
+**Watches** (what it looks at on a schedule; Add watch), **What it has learned** (its notes, in
+its memory beside its home chat) and **Settings** (its model, its computer, what it may do
+alone and its "Always" tools, how it reaches you, quiet hours, its budget, Delete). In its
+chats its messages carry its avatar and name, a digest is a card with Open work, and thumbs up
+or down (and "Tell it why") under its messages teach it. A **room** puts several companions in
+one chat with you: type @ and the start of a name to pick who answers (Tab completes it);
+Edit members in the chat's header changes who's in it.
+
 **In the background** (Settings → System): closing the window hides it to the tray and byob
 goes on, so routines and companions keep running (Keep running in the background: Always; or
 only When routines are on, which counts a companion that's awake, or Never). Its tray icon opens it again (a click) or quits it (its menu). Without a tray, open byob again: a second launch brings

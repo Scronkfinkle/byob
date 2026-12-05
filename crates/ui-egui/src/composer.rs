@@ -92,7 +92,7 @@ impl ByobApp {
         let button = crate::chatbar::place_chip(ui, t, paint, &label, room);
         let button = crate::tip::note(button, t, "Where this chat works", "A project's folder, or none. The first message fixes it");
         self.composer_rects.place = button.rect;
-        let workspaces: Vec<(String, String)> = self.sidebar.workspaces().iter().take(12).map(|w| (w.id.clone(), w.name.clone())).collect();
+        let workspaces: Vec<(String, String)> = self.sidebar.listed_workspaces().iter().take(12).map(|w| (w.id.clone(), w.name.clone())).collect();
         let mut items: Vec<(&str, Option<&str>)> = vec![("Just chat, files stay with byob", None), ("Projects", None), ("Open a folder", None)];
         items.extend(workspaces.iter().map(|(_, n)| (n.as_str(), None)));
         let width = menu::fit(ui, &items).max(240.0);
@@ -204,6 +204,25 @@ impl ByobApp {
         let mut cancel_edit = editing.is_some() && focused && !menu && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let actions = self.queue.show(ui, t);
         self.queue_actions(actions);
+        // A room's chat: @ and the start of a member's name offers it (Tab takes the first).
+        let origin = self.sidebar.current().and_then(|c| c.origin.clone());
+        let members: Vec<String> = self
+            .companions
+            .room_of_origin(origin.as_deref())
+            .map(|r| r.room.members.iter().filter_map(|m| self.companions.get(m).map(|v| v.companion.name.clone())).collect())
+            .unwrap_or_default();
+        let mention: Vec<String> = crate::companions::rooms::mention_query(&self.input)
+            .map(|q| crate::companions::rooms::mention_matches(q, &members).into_iter().cloned().collect())
+            .unwrap_or_default();
+        if !mention.is_empty() && !menu {
+            let tab = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+            let shown: Vec<&String> = mention.iter().collect();
+            if let Some(name) = crate::companions::rooms::mention_chips(ui, t, &shown, tab) {
+                self.input = crate::companions::rooms::insert_mention(&self.input, &name);
+                self.focus_composer = true;
+            }
+            ui.add_space(t.pad(4.0));
+        }
 
         // Something to send (attachments wait until they have finished uploading).
         let has_content = !self.input.trim().is_empty() || self.uploads.has_ready();
@@ -336,14 +355,24 @@ impl ByobApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
                 // What the box is for, with its keys where the layout shows them (they're
                 // also in the buttons' tooltips); shorter where the long one would wrap.
-                let run_chat = self.sidebar.current().is_some_and(|c| c.origin.is_some());
+                let run_chat = origin.as_deref().is_some_and(|o| byob_types::origin::Origin::parse(o).routine().is_some());
+                // A companion's chat: you write to it, by name.
+                let to = self.companions.of_origin(origin.as_deref()).map(|v| v.companion.name.clone());
+                let in_room = self.companions.room_of_origin(origin.as_deref()).is_some();
+                let named = to.as_ref().map(|n| (format!("Message {n}…  (Enter to send, Shift+Enter for a new line)"), format!("Message {n}…")));
                 let (long, short, tiny) = match (editing.is_some(), busy) {
                     (true, _) => ("Edit the queued message…  (Enter to save, Esc to cancel)", "Edit the queued message…", "Edit…"),
                     (false, true) if steer_ok => ("Add to the reply…  (Enter: it reads this next; Alt+Enter: after it)", "Add to the reply…", "Add…"),
                     (false, true) => ("Queue a follow-up…  (Enter to queue, Shift+Enter for a new line)", "Queue a follow-up…", "Queue…"),
                     // A routine's run: you're here to ask about it.
                     (false, false) if run_chat => ("Ask about this run…  (Enter to send, Shift+Enter for a new line)", "Ask about this run…", "Ask…"),
+                    (false, false) if named.is_some() => ("", "", "Message…"),
+                    (false, false) if in_room => ("Message the room…  (@ a name to pick who answers)", "Message the room…", "Message…"),
                     (false, false) => ("Message byob…  (Enter to send, Shift+Enter for a new line)", "Message byob…", "Message…"),
+                };
+                let (long, short) = match (&named, editing.is_some() || busy) {
+                    (Some((l, s)), false) => (l.as_str(), s.as_str()),
+                    _ => (long, short),
                 };
                 let keys = crate::layout::visible(ui.ctx(), "composer.keys", false);
                 let room = ui.available_width() - 8.0;

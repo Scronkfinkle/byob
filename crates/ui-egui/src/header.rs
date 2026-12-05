@@ -535,6 +535,40 @@ impl ByobApp {
         }
     }
 
+    /// Before the title of a companion's chat: its avatar and name (a click opens its page);
+    /// of a room's: its members' avatars, its name and Edit members. True when drawn.
+    fn companion_header(&mut self, ui: &mut egui::Ui, t: &theme::Tokens) -> bool {
+        let origin = self.sidebar.current().and_then(|c| c.origin.clone());
+        if let Some(v) = self.companions.of_origin(origin.as_deref()).cloned() {
+            let status = crate::companions::shown_status(&v);
+            let a = crate::companions::avatar::avatar(ui, &v.companion.look, &v.companion.name, 22.0, Some(status));
+            let n = ui.add(egui::Label::new(egui::RichText::new(&v.companion.name).strong().color(t.text_strong)).sense(egui::Sense::click()));
+            let open = a.clicked() || n.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Its page: activity, goals, watches, settings").clicked();
+            ui.label(egui::RichText::new("·").color(t.text_faint));
+            if open {
+                self.open_companions(Some(&v.companion.id));
+            }
+            return true;
+        }
+        let Some(r) = self.companions.room_of_origin(origin.as_deref()).cloned() else { return false };
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for m in &r.room.members {
+            if let Some(v) = self.companions.get(m).cloned() {
+                let status = crate::companions::shown_status(&v);
+                crate::companions::avatar::avatar(ui, &v.companion.look, &v.companion.name, 20.0, Some(status)).on_hover_text(&v.companion.name);
+            }
+        }
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if self.engine_has(byob_protocol::companions::CAP_ROOMS) {
+            let e = ui.add(egui::Label::new(egui::RichText::new("Edit members").small().color(t.text_dim).underline()).sense(egui::Sense::click()));
+            if e.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.companions.open_room(Some(&r.room.id));
+                self.page = crate::Page::Companions;
+            }
+        }
+        true
+    }
+
     /// Where the chat runs and what it is: the workspace's environment icon, "workspace /
     /// title" (a click opens the chat's settings) and the chat settings button.
     fn header_context(&mut self, ui: &mut egui::Ui, t: &theme::Tokens, layout: Layout) {
@@ -549,12 +583,12 @@ impl ByobApp {
             resp.on_hover_text(format!("Project {name}\n{}", icons::env_tip(*env)));
         }
         // Projects and Routines have their own big titles on the page: nothing to repeat up here.
-        if matches!(self.page, crate::Page::Projects | crate::Page::Routines) {
+        if matches!(self.page, crate::Page::Projects | crate::Page::Routines | crate::Page::Companions) {
             self.header_rects.title = Rect::NOTHING;
             return;
         }
         let page = match self.page {
-            crate::Page::Projects | crate::Page::Routines => None,
+            crate::Page::Projects | crate::Page::Routines | crate::Page::Companions => None,
             crate::Page::Apps => Some("Apps"),
             crate::Page::Library => Some("Library"),
             crate::Page::Plugins => Some("Plugins"),
@@ -566,6 +600,9 @@ impl ByobApp {
             self.header_rects.title = Rect::NOTHING;
             return;
         }
+        // A companion's chat: its avatar and name first (its computer's name isn't the
+        // chat's place); a room's: its members and name, and Edit members.
+        let ws = if self.companion_header(ui, t) { None } else { ws };
         let room = ui.available_width();
         let chat = self.sidebar.current().cloned();
         // The title, and a chevron when there is a chat to act on: its menu. All the room
