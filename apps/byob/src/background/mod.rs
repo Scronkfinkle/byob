@@ -660,9 +660,10 @@ impl Background {
                 // when what it found hasn't come yet).
                 let companions = &self.engine.companions;
                 self.open_chat = companions.iter().filter(|v| v.state.waiting > 0).find_map(|v| v.state.chat.clone()).or_else(|| {
-                    companions.iter().filter(|v| v.state.questions > 0 || self.asking(&v.companion.id).is_some()).find_map(|v| {
-                        self.asking(&v.companion.id).and_then(|q| q.chat.clone()).or_else(|| v.companion.home.clone())
-                    })
+                    companions
+                        .iter()
+                        .filter(|v| v.state.questions > 0 || self.asking(&v.companion.id).is_some())
+                        .find_map(|v| self.asking(&v.companion.id).and_then(|q| q.chat.clone()).or_else(|| v.companion.home.clone()))
                 });
                 Some(Action::Show)
             }
@@ -1120,6 +1121,56 @@ mod tests {
         bus.send(Event::Engine);
         pass(&ctx, &mut bg, &mut ui, false);
         assert!(engine.sent.lock().unwrap().contains(&ClientMsg::ListCompanionFound { id: "wren".into() }), "asked again after a reconnect");
+    }
+
+    /// Regression (merging the engine's open-question count with the tray's own): with an
+    /// engine that counts questions (cap `companion_questions`) the tray trusts its count, so
+    /// a question set aside with "Not now" elsewhere no longer needs you here, and one it
+    /// counts isn't counted twice.
+    #[test]
+    fn an_engine_that_counts_questions_is_trusted() {
+        let ctx = egui::Context::default();
+        let (mut bg, bus, engine, _shown) = linked("2026-11-24 12:00");
+        let now = chrono::NaiveDateTime::parse_from_str("2026-11-24 12:00", "%Y-%m-%d %H:%M").unwrap().and_utc().timestamp_millis();
+        let mut welcome = byob_protocol::Welcome::current();
+        welcome.caps = vec![
+            byob_protocol::companions::CAP_COMPANIONS.into(),
+            byob_protocol::companions::CAP_COMPANION_FOUND.into(),
+            byob_protocol::companions::CAP_COMPANION_QUESTIONS.into(),
+        ];
+        // A question the window doesn't know was set aside (an old found list): not counted.
+        let question = byob_protocol::companions::ActivityItem {
+            at: now - 60_000,
+            kind: "question".into(),
+            title: "Which spot for the shed?".into(),
+            chat: Some("work-7".into()),
+            ..Default::default()
+        };
+        engine.inbox.lock().unwrap().extend([
+            ServerMsg::Welcome(welcome),
+            ServerMsg::Companions { items: vec![wren(0, None)], rooms: Vec::new() },
+            ServerMsg::CompanionFound { companion: "wren".into(), items: vec![question] },
+        ]);
+        bus.send(Event::Engine);
+        let window = Fake::default();
+        let mut ui = app_on(KeepRunning::Always, false, window.clone());
+        pass(&ctx, &mut bg, &mut ui, false);
+        let menu = bg.menu();
+        assert!(!menu.attention && menu.waiting_label().is_none(), "the engine says none is open");
+        // The engine counts it: once, and "waiting for you" opens the chat it was asked in.
+        let mut v = wren(0, None);
+        v.state.status = CompanionStatus::Waiting;
+        v.state.questions = 1;
+        engine.inbox.lock().unwrap().push(ServerMsg::Companions { items: vec![v], rooms: Vec::new() });
+        bus.send(Event::Engine);
+        pass(&ctx, &mut bg, &mut ui, false);
+        let menu = bg.menu();
+        assert_eq!(menu.waiting_label().as_deref(), Some("1 waiting for you"));
+        assert_eq!(menu.companions[0].label(), "Wren · needs you");
+        window.sent.lock().unwrap().clear();
+        bus.send(Event::OpenWaiting);
+        pass(&ctx, &mut bg, &mut ui, false);
+        assert!(window.sent.lock().unwrap().contains(&ClientMsg::OpenChat { id: "work-7".into() }), "the chat it asked in");
     }
 
     /// In its quiet hours a companion's digests and approvals are held (the tray's dot says

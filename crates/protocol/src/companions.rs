@@ -476,4 +476,17 @@ mod tests {
         assert_eq!(update_link("**t**\n\nno link"), None);
         assert_eq!(update_text("", "body", None), "body");
     }
+
+    /// Regression (merging the engine's "Not now" with the clients' rule): a question set
+    /// aside (`status: "dismissed"`) was still open for the window and the tray.
+    #[test]
+    fn a_question_set_aside_or_answered_is_not_open() {
+        let q = ActivityItem { at: 1_000, kind: "question".into(), title: "Which spot?".into(), ..Default::default() };
+        assert!(open_question(&q, 2_000));
+        for status in ["answered", "dismissed"] {
+            assert!(!open_question(&ActivityItem { status: Some(status.into()), ..q.clone() }, 2_000), "{status}");
+        }
+        assert!(!open_question(&q, 1_000 + QUESTION_OPEN_MS), "too old");
+        assert!(!open_question(&ActivityItem { kind: "finding".into(), ..q }, 2_000));
+    }
 }
