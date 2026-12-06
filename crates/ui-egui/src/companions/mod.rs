@@ -2,7 +2,7 @@
 //! (see `byob_types::companion`). The engine keeps them (cap `companions`); this keeps what it
 //! last said, what waits for you, which reports you haven't seen, and the Companions page's
 //! state: the list ("Waiting for you", a card each, rooms), a companion's page (Activity,
-//! Goals, Watches, What it has learned, Settings), the New flow and the room form.
+//! Its work, Goals, Watches, What it has learned, Settings), the New flow and the room form.
 //!
 //! Every user-visible noun comes from [`words`], so renaming the feature is one edit.
 
@@ -38,6 +38,8 @@ pub enum View {
 pub enum Tab {
     #[default]
     Activity,
+    /// Its own work: what it works on, its agenda, its day.
+    Work,
     Goals,
     Watches,
     Learned,
@@ -45,8 +47,14 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [(Tab, &'static str); 5] =
-        [(Tab::Activity, "Activity"), (Tab::Goals, "Goals"), (Tab::Watches, "Watches"), (Tab::Learned, "What it has learned"), (Tab::Settings, "Settings")];
+    pub const ALL: [(Tab, &'static str); 6] = [
+        (Tab::Activity, "Activity"),
+        (Tab::Work, "Its work"),
+        (Tab::Goals, "Goals"),
+        (Tab::Watches, "Watches"),
+        (Tab::Learned, "What it has learned"),
+        (Tab::Settings, "Settings"),
+    ];
 }
 
 /// What the page asks of the app.
@@ -356,6 +364,15 @@ impl Companions {
         self.out.push(ClientMsg::SetCompanionAwake { id: id.to_owned(), awake });
     }
 
+    /// Drop an item of its agenda, mark it done or open it again (shown at once; the engine's
+    /// list confirms it).
+    pub(crate) fn set_agenda(&mut self, id: &str, item: &str, status: byob_protocol::companions::AgendaStatus) {
+        if let Some(i) = self.items.iter_mut().find(|v| v.companion.id == id).and_then(|v| v.agenda.iter_mut().find(|i| i.id == item)) {
+            i.status = status;
+        }
+        self.out.push(ClientMsg::SetAgendaItem { companion: id.to_owned(), item: item.to_owned(), status });
+    }
+
     /// Ask before deleting.
     pub(crate) fn ask_delete(&mut self, id: &str) {
         if let Some(v) = self.get(id) {
@@ -562,9 +579,10 @@ pub fn status_line(v: &CompanionView, now_ms: i64, chat_title: Option<&str>) -> 
     match shown_status(v) {
         CompanionStatus::Asleep => "Asleep".to_owned(),
         CompanionStatus::Waiting => "Waiting for you".to_owned(),
-        CompanionStatus::Working => match chat_title {
-            Some(t) => format!("Working: {}", work_name(t, &v.companion.name)),
-            None => "Working".to_owned(),
+        CompanionStatus::Working => match (v.work.as_ref().and_then(|w| w.doing.as_deref()), chat_title) {
+            (Some(d), _) => format!("Working on: {d}"),
+            (None, Some(t)) => format!("Working: {}", work_name(t, &v.companion.name)),
+            (None, None) => "Working".to_owned(),
         },
         CompanionStatus::Quiet => match v.state.next_wake {
             Some(at) => format!("Quiet hours; next check-in {}", next_words(at, now_ms)),
@@ -672,7 +690,13 @@ mod tests {
     use byob_protocol::companions::{Companion, CompanionState};
 
     fn view(id: &str, state: CompanionState) -> CompanionView {
-        CompanionView { companion: Companion { id: id.into(), name: id.to_uppercase(), ..Companion::default() }, state, routines: vec![], agenda: vec![], work: None }
+        CompanionView {
+            companion: Companion { id: id.into(), name: id.to_uppercase(), ..Companion::default() },
+            state,
+            routines: vec![],
+            agenda: vec![],
+            work: None,
+        }
     }
 
     #[test]
@@ -686,6 +710,20 @@ mod tests {
         let now = 1_700_000_000_000;
         let mut v = view("wren", CompanionState { status: CompanionStatus::Working, ..CompanionState::default() });
         assert_eq!(status_line(&v, now, Some("Wren · Check-in · Fri 8:00 AM")), "Working: Check-in");
+        v.work = Some(byob_protocol::companions::WorkState {
+            pace: byob_protocol::companions::Pace::Always,
+            free: true,
+            doing: Some("Compare shed kits".into()),
+            next: None,
+            runs_today: 1,
+            tokens_today: 0,
+            run_budget: None,
+            token_budget: None,
+            held_today: 0,
+            note: String::new(),
+        });
+        assert_eq!(status_line(&v, now, Some("Wren · Work · Fri 8:00 AM")), "Working on: Compare shed kits", "its own work says what it works on");
+        v.work = None;
         v.state = CompanionState { waiting: 1, ..CompanionState::default() };
         assert_eq!(status_line(&v, now, None), "Waiting for you");
         v.state = CompanionState::default();

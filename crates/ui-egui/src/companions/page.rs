@@ -1,7 +1,8 @@
 //! The Companions page: the list ("Waiting for you" on top, a card each, rooms) and a
-//! companion's page (header with Talk, Check in now and Pause; tabs Activity, Goals,
-//! Watches, What it has learned, Settings). On a phone it is a full-screen page with a back
-//! button.
+//! companion's page (header with Talk, Check in now and Pause; tabs Activity, Its work,
+//! Goals, Watches, What it has learned, Settings). On a phone it is a full-screen page with a back
+//! button. Its work: what it works on now and why it rests, its day, and its agenda (Done,
+//! Drop, Open again).
 
 use std::collections::BTreeMap;
 
@@ -357,8 +358,11 @@ impl Companions {
                 {
                     this.wake(&v.companion.id);
                 }
-                let (label, tip) =
-                    if v.companion.awake { ("Pause", "No check-ins or watches until you wake it") } else { ("Wake", "Its check-ins and watches start again") };
+                let (label, tip) = if v.companion.awake {
+                    ("Pause", "No check-ins, watches or work of its own until you wake it")
+                } else {
+                    ("Wake", "Its check-ins, watches and own work start again")
+                };
                 if crate::form::button(ui, t, label, true).on_hover_text(tip).clicked() {
                     this.set_awake(&v.companion.id, !v.companion.awake);
                 }
@@ -410,6 +414,10 @@ impl Companions {
         }
         let tab_action = match self.tab {
             Tab::Activity => self.activity_tab(ui, t, id, ctx.now_ms),
+            Tab::Work => {
+                self.work_tab(ui, t, ctx, &v);
+                None
+            }
             Tab::Goals => {
                 self.goals_tab(ui, t);
                 None
@@ -422,6 +430,123 @@ impl Companions {
             }
         };
         action.or(tab_action)
+    }
+}
+
+/// Its work's state in a line: "Working on: …", or why it isn't and when it may next.
+pub fn work_line(w: &byob_protocol::companions::WorkState, now_ms: i64) -> String {
+    if let Some(d) = &w.doing {
+        return format!("Working on: {d}");
+    }
+    let next = w.next.filter(|at| *at > now_ms).map(|at| crate::routines::when_in_sentence(at, now_ms));
+    match (w.note.as_str(), next) {
+        ("", None) => "About to start on something".to_owned(),
+        ("", Some(at)) | ("Resting", Some(at)) => format!("Resting; works again {at}"),
+        (note, Some(at)) => format!("{note}; works again {at} at the earliest"),
+        (note, None) => note.to_owned(),
+    }
+}
+
+/// Its day in a line: runs and tokens (of its budget on a paid endpoint), what it kept to
+/// itself.
+pub fn day_line(w: &byob_protocol::companions::WorkState) -> String {
+    let runs = match w.run_budget {
+        Some(b) => format!("{} of {b} runs", w.runs_today),
+        None => format!("{} {}", w.runs_today, if w.runs_today == 1 { "run" } else { "runs" }),
+    };
+    let tokens = |n: u64| {
+        if n >= 1_000_000 {
+            format!("{:.1}M", n as f64 / 1e6)
+        } else if n >= 1000 {
+            format!("{}K", n / 1000)
+        } else {
+            n.to_string()
+        }
+    };
+    let used = match w.token_budget {
+        Some(b) => format!("{} of {} tokens", tokens(w.tokens_today), tokens(b)),
+        None => format!("{} tokens", tokens(w.tokens_today)),
+    };
+    let mut out = format!("Last 24 hours: {runs}, {used}");
+    if w.held_today > 0 {
+        out.push_str(&format!(", {} kept to itself after a second look", w.held_today));
+    }
+    if w.free {
+        out.push_str(" · its model costs nothing per use");
+    }
+    out
+}
+
+impl Companions {
+    /// Its work: what it works on, its day, its agenda.
+    fn work_tab(&mut self, ui: &mut Ui, t: &Tokens, ctx: &PageCtx, v: &CompanionView) {
+        use byob_protocol::companions::AgendaStatus;
+        let name = &v.companion.name;
+        let Some(w) = &v.work else {
+            super::settings::note(ui, t, "This byob doesn't run work of its own between check-ins.");
+            return;
+        };
+        super::settings::note(
+            ui,
+            t,
+            &format!(
+                "Between your messages {name} works on an agenda of its own, from its goals, what it has learned and (if you let it) your recent chats. It tells you only what's worth it; the rest stays here."
+            ),
+        );
+        ui.add_space(10.0);
+        let line = if v.companion.awake { work_line(w, ctx.now_ms) } else { "Paused".to_owned() };
+        ui.label(RichText::new(line).color(if w.doing.is_some() { t.accent } else { t.text }));
+        ui.label(RichText::new(day_line(w)).small().color(t.text_dim));
+        ui.label(RichText::new(format!("Pace: {} (change it in Settings)", w.pace.label())).small().color(t.text_faint));
+        ui.add_space(14.0);
+        super::settings::label(ui, t, "Its agenda");
+        if v.agenda.is_empty() {
+            super::settings::note(ui, t, "Nothing yet. It plans its first items when it next works.");
+            return;
+        }
+        let mut set = None;
+        for i in &v.agenda {
+            ui.push_id(("agenda", &i.id), |ui| {
+                egui::Frame::new()
+                    .fill(crate::form::card_fill(t))
+                    .stroke(Stroke::new(1.0, crate::form::card_edge(t)))
+                    .corner_radius(t.round(8.0))
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let open = matches!(i.status, AgendaStatus::Open | AgendaStatus::Doing);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let color = if open { t.text_strong } else { t.text_dim };
+                            let room = (ui.available_width() - 190.0).max(80.0);
+                            ui.add_sized(vec2(room, 20.0), egui::Label::new(RichText::new(&i.title).color(color)).truncate());
+                            ui.label(RichText::new(i.status.label()).small().color(if i.status == AgendaStatus::Doing { t.accent } else { t.text_faint }));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if open {
+                                    if crate::form::button(ui, t, "Drop", true).on_hover_text("It stops working on this").clicked() {
+                                        set = Some((i.id.clone(), AgendaStatus::Dropped));
+                                    }
+                                    if crate::form::button(ui, t, "Done", true).on_hover_text("Nothing more to do here").clicked() {
+                                        set = Some((i.id.clone(), AgendaStatus::Done));
+                                    }
+                                } else if crate::form::button(ui, t, "Open again", true).on_hover_text("It works on this again").clicked() {
+                                    set = Some((i.id.clone(), AgendaStatus::Open));
+                                }
+                            });
+                        });
+                        if !i.why.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(format!("Why: {}", i.why)).small().color(t.text_dim)).wrap());
+                        }
+                        if !i.findings.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(format!("Found: {}", i.findings)).small().color(t.text)).wrap());
+                        }
+                    });
+            });
+            ui.add_space(6.0);
+        }
+        if let Some((item, status)) = set {
+            self.set_agenda(&v.companion.id, &item, status);
+        }
     }
 }
 

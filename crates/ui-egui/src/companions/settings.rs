@@ -1,10 +1,11 @@
 //! A companion's Goals and Settings tabs: one draft of the companion, saved together
 //! (`SaveCompanion`). Goals: what it's for and its goals (text and status; its progress is
 //! its own, shown read only). Settings: its model, its computer, what it may do alone (never
-//! "Never ask") and its "Always" grants, how it reaches you, quiet hours, its budget, Delete.
+//! "Never ask") and its "Always" grants, its own work (pace, "Learn from my chats", its day's
+//! budget on a paid endpoint), how it reaches you, quiet hours, its budget, Delete.
 
-use byob_protocol::companions::{Companion, Goal, GoalStatus, MAX_GOALS, Quiet};
-use byob_types::companion::{CHANNEL_DESKTOP, CHANNEL_PHONE, MAX_RUN_MINUTES, MAX_WAKES_PER_DAY, MIN_RUN_MINUTES};
+use byob_protocol::companions::{Companion, Goal, GoalStatus, MAX_GOALS, Pace, Quiet, words};
+use byob_types::companion::{CHANNEL_DESKTOP, CHANNEL_PHONE, MAX_RUN_MINUTES, MAX_WAKES_PER_DAY, MAX_WORK_RUNS, MIN_RUN_MINUTES};
 use byob_types::config::Approvals;
 use egui::{RichText, Ui};
 
@@ -28,6 +29,37 @@ pub fn alone_note(a: Approvals) -> &'static str {
     }
 }
 
+/// The paces offered: the endpoint's default, or one chosen.
+pub const PACES: [(Option<Pace>, &str); 4] = [
+    (None, "Default for its model"),
+    (Some(Pace::Always), "Always working"),
+    (Some(Pace::Few), "A few times a day"),
+    (Some(Pace::CheckIns), "Only check-ins and watches"),
+];
+
+/// Its own work's tokens a day on a paid endpoint, as offered.
+pub const WORK_TOKENS: [(u64, &str); 6] = [
+    (100_000, "100K tokens"),
+    (300_000, "300K tokens"),
+    (1_000_000, "1M tokens"),
+    (3_000_000, "3M tokens"),
+    (10_000_000, "10M tokens"),
+    (50_000_000, "50M tokens"),
+];
+
+/// What its pace means, for the note under it (`free`: its model costs nothing per request).
+pub fn pace_note(pace: Option<Pace>, free: bool) -> String {
+    let default =
+        if free { "Always working: its model runs here or on your network, so it costs nothing" } else { "A few times a day: its model bills per use" };
+    match Pace::effective(pace, free) {
+        _ if pace.is_none() => format!("Now: {default}."),
+        Pace::Always if free => "Back to back, resting a couple of minutes between runs.".into(),
+        Pace::Always => "Back to back with a rest between runs, within its budget for the day below.".into(),
+        Pace::Few => "Every few hours, within its budget for the day.".into(),
+        _ => "No work of its own: only its check-ins, its watches and what you hand it.".into(),
+    }
+}
+
 /// The goal statuses you can set.
 const STATUSES: [(GoalStatus, &str); 3] = [(GoalStatus::Active, "Active"), (GoalStatus::Paused, "Paused"), (GoalStatus::Done, "Done")];
 
@@ -47,6 +79,12 @@ pub struct Draft {
     pub quiet_to: (u32, u32),
     pub wakes: u32,
     pub minutes: u32,
+    /// Its own work: pace (`None`: the endpoint's default), "Learn from my chats", and its
+    /// day's runs and tokens on a paid endpoint.
+    pub pace: Option<Pace>,
+    pub learn_chats: bool,
+    pub work_runs: u32,
+    pub work_tokens: u64,
     /// Why Save didn't go.
     pub problem: Option<String>,
     /// Save was pressed: the engine's next different copy is the saved one.
@@ -75,6 +113,10 @@ impl Draft {
             quiet_to: hm(&q.to).unwrap_or((7, 0)),
             wakes: c.budget.wakes_per_day,
             minutes: c.budget.run_minutes,
+            pace: c.pace,
+            learn_chats: c.learn_chats,
+            work_runs: c.budget.work_runs,
+            work_tokens: c.budget.work_tokens,
             problem: None,
             sent: false,
         }
@@ -103,6 +145,10 @@ impl Draft {
         });
         c.budget.wakes_per_day = self.wakes;
         c.budget.run_minutes = self.minutes;
+        c.pace = self.pace;
+        c.learn_chats = self.learn_chats;
+        c.budget.work_runs = self.work_runs;
+        c.budget.work_tokens = self.work_tokens;
         // Untouched quiet hours stay word for word (a hand edit's "7:00" isn't "07:00").
         if self.saved.quiet.as_ref().is_some_and(|q| hm(&q.from) == Some(self.quiet_from) && hm(&q.to) == Some(self.quiet_to)) && self.quiet {
             c.quiet.clone_from(&self.saved.quiet);
@@ -132,6 +178,10 @@ impl Draft {
         follow(&mut self.quiet_to, base.quiet_to, fresh.quiet_to);
         follow(&mut self.wakes, base.wakes, fresh.wakes);
         follow(&mut self.minutes, base.minutes, fresh.minutes);
+        follow(&mut self.pace, base.pace, fresh.pace);
+        follow(&mut self.learn_chats, base.learn_chats, fresh.learn_chats);
+        follow(&mut self.work_runs, base.work_runs, fresh.work_runs);
+        follow(&mut self.work_tokens, base.work_tokens, fresh.work_tokens);
         // Grants it got or lost meanwhile; one you removed stays removed.
         for g in &latest.grants {
             if !old.grants.contains(g) && !self.grants.contains(g) {
@@ -351,6 +401,12 @@ impl Companions {
             }
         }
         ui.add_space(16.0);
+        // Its own work.
+        let free = self.get(&id).and_then(|v| v.work.as_ref()).map(|w| w.free);
+        if let Some(free) = free {
+            own_work(ui, t, &mut d, free);
+            ui.add_space(16.0);
+        }
         // Reach me.
         label(ui, t, "Reach me");
         ui.horizontal(|ui| {
@@ -422,7 +478,11 @@ impl Companions {
                 }
             }
         });
-        note(ui, t, "Beyond its wakes a day it skips; a wake that works longer stops (time waiting for you doesn't count).");
+        note(
+            ui,
+            t,
+            "Check-ins and watches beyond its wakes a day skip; a wake that works longer stops (time waiting for you doesn't count). Its own work has its own budget, above.",
+        );
         save_row(ui, t, &mut d, &mut save);
         ui.add_space(28.0);
         if crate::form::danger_button(ui, t, &format!("Delete {}", d.saved.name)).on_hover_text("Asks first").clicked() {
@@ -433,6 +493,58 @@ impl Companions {
             self.save(c, None);
         }
     }
+}
+
+/// Its own work: pace, "Learn from my chats", and on a paid endpoint its day's budget.
+fn own_work(ui: &mut Ui, t: &Tokens, d: &mut Draft, free: bool) {
+    label(ui, t, "Its own work");
+    ui.push_id("pace", |ui| {
+        crate::form::select(ui, t, &mut d.pace, &PACES, None);
+    });
+    ui.add_space(4.0);
+    note(ui, t, &pace_note(d.pace, free));
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        crate::form::switch(ui, t, &mut d.learn_chats);
+        ui.label(RichText::new("Learn from my chats").color(t.text));
+    });
+    note(
+        ui,
+        t,
+        &format!(
+            "It may read the titles and first lines of your recent chats (never deleted ones, never other {}' work) to find work worth doing for you. It stays on this computer. Deleting a chat makes it forget what came of it.",
+            words::MANY
+        ),
+    );
+    if free || Pace::effective(d.pace, free) == Pace::CheckIns {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Runs a day").color(t.text));
+        #[allow(clippy::cast_precision_loss)] // small numbers
+        let mut r = d.work_runs as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let max = MAX_WORK_RUNS as f32;
+        if crate::form::slider(ui, t, &mut r, 1.0..=max, 1.0, |v| format!("{v:.0}")) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1..=200
+            {
+                d.work_runs = r.round() as u32;
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Tokens a day").color(t.text));
+        let mut offered: Vec<(u64, &str)> = WORK_TOKENS.to_vec();
+        let custom = format!("{} tokens", d.work_tokens);
+        if !offered.iter().any(|(n, _)| *n == d.work_tokens) {
+            offered.push((d.work_tokens, custom.as_str()));
+        }
+        ui.push_id("work-tokens", |ui| {
+            crate::form::select(ui, t, &mut d.work_tokens, &offered, None);
+        });
+    });
+    note(ui, t, "Its model bills per use: its own work stops for the day at either limit. Check-ins and watches don't count here.");
 }
 
 #[cfg(test)]
@@ -467,7 +579,11 @@ mod tests {
         d.unattended = Approvals::AllowEdits;
         d.goals.push(Goal { text: "Reading list".into(), ..Goal::default() });
         d.goals.push(Goal::default());
+        d.pace = Some(Pace::CheckIns);
+        d.learn_chats = false;
+        d.work_tokens = 1_000_000;
         let c = d.companion().unwrap();
+        assert_eq!((c.pace, c.learn_chats, c.budget.work_tokens), (Some(Pace::CheckIns), false, 1_000_000));
         assert_eq!(c.channels, [CHANNEL_PHONE]);
         assert_eq!(c.quiet, None);
         assert_eq!(c.budget.wakes_per_day, 4);
