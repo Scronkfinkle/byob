@@ -178,7 +178,9 @@ fn menu_rows(menu: &Menu) -> (Vec<Row>, Vec<Option<Event>>) {
         rows.push((Row::Heading(byob_types::companion::words::TITLE_MANY.into()), None));
         for c in &menu.companions {
             rows.push((item(&format!("Talk to {}", c.label()), None), Some(Event::Talk(c.id.clone()))));
-            rows.push((item(&format!("Check in now: {}", c.name), None), Some(Event::CheckIn(c.id.clone()))));
+            if c.can_check_in() {
+                rows.push((item(&format!("Check in now: {}", c.name), None), Some(Event::CheckIn(c.id.clone()))));
+            }
             rows.push((item(&format!("{}: {}", c.toggle_label(), c.name), None), Some(Event::ToggleAwake(c.id.clone()))));
         }
     }
@@ -528,5 +530,10 @@ mod tests {
             events[1..6],
             [Some(Event::OpenWaiting), None, Some(Event::Talk("wren".into())), Some(Event::CheckIn("wren".into())), Some(Event::ToggleAwake("wren".into()))]
         );
+        // Regression: a paused one offered Check in now (and the engine refused it).
+        let robin =
+            crate::background::tray::TrayCompanion { id: "robin".into(), name: "Robin".into(), status: byob_protocol::CompanionStatus::Asleep, waiting: 0 };
+        let (_, events) = menu_rows(&Menu { companions: vec![robin], ..Default::default() });
+        assert!(events.contains(&Some(Event::ToggleAwake("robin".into()))) && !events.contains(&Some(Event::CheckIn("robin".into()))), "{events:?}");
     }
 }

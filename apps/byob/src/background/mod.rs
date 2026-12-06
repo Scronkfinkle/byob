@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use byob_protocol::companions::{Companion, CompanionEventKind, CompanionStatus, CompanionView};
+use byob_protocol::companions::{CompanionEventKind, CompanionStatus, CompanionView};
 use byob_protocol::routines::{RoutineView, RunStatus};
 use byob_protocol::{ClientMsg, Connection, RoutineEventKind, ServerMsg};
 use byob_store::KeepRunning;
@@ -179,12 +179,9 @@ pub fn companion_note(kind: CompanionEventKind, name: &str, title: &str, body: &
     Some(notify::Note { title, body, action: chat.map(str::to_owned), buttons })
 }
 
-/// Whether it's companion `c`'s quiet hours at `now` (in its zone, else this computer's).
-pub fn quiet_now(c: &Companion, now: DateTime<Utc>) -> bool {
-    use chrono::Timelike;
-    let Some(q) = &c.quiet else { return false };
-    let local = byob_when::time::UserZone::detect(q.zone.as_deref()).local(now);
-    q.covers(local.hour() * 60 + local.minute())
+/// Whether it's companion `v`'s quiet hours at `now`, as the engine said (until when).
+pub fn quiet_now(v: &CompanionView, now: DateTime<Utc>) -> bool {
+    v.state.quiet_until.is_some_and(|until| now.timestamp_millis() < until)
 }
 
 /// Shows notifications (the desktop's; tests record them).
@@ -401,7 +398,7 @@ impl Background {
     /// approval: the tray's dot says something waits).
     fn companion_notify(&mut self, id: &str, kind: CompanionEventKind, note: notify::Note) {
         let now = (self.clock)();
-        let quiet = self.companion(id).is_some_and(|v| quiet_now(&v.companion, now));
+        let quiet = self.companion(id).is_some_and(|v| quiet_now(v, now));
         let holds = matches!(kind, CompanionEventKind::Reported | CompanionEventKind::Message | CompanionEventKind::Waiting);
         if !(quiet && holds) {
             return self.notify_note(note);
@@ -428,7 +425,7 @@ impl Background {
             return;
         }
         let now = (self.clock)();
-        let over: Vec<String> = self.held.keys().filter(|id| !self.companion(id).is_some_and(|v| quiet_now(&v.companion, now))).cloned().collect();
+        let over: Vec<String> = self.held.keys().filter(|id| !self.companion(id).is_some_and(|v| quiet_now(v, now))).cloned().collect();
         for id in over {
             let Some(notes) = self.held.remove(&id).filter(|n| !n.is_empty()) else { continue };
             let name = self.companion(&id).map_or_else(|| id.clone(), |v| v.companion.name.clone());
@@ -859,10 +856,13 @@ mod tests {
         }
     }
 
-    fn wren(waiting: u32, quiet: Option<byob_protocol::companions::Quiet>) -> CompanionView {
+    /// Wren, `waiting` approvals, in its quiet hours until `quiet_until` (as the engine says).
+    fn wren(waiting: u32, quiet_until: Option<i64>) -> CompanionView {
+        use byob_protocol::companions::Companion;
         CompanionView {
-            companion: Companion { id: "wren".into(), name: "Wren".into(), home: Some("home-1".into()), quiet, ..Companion::default() },
+            companion: Companion { id: "wren".into(), name: "Wren".into(), home: Some("home-1".into()), quiet: None, ..Companion::default() },
             state: byob_protocol::CompanionState {
+                quiet_until,
                 status: if waiting > 0 { CompanionStatus::Waiting } else { CompanionStatus::Idle },
                 waiting,
                 chat: (waiting > 0).then(|| "work-1".to_owned()),
@@ -978,7 +978,8 @@ mod tests {
     /// once. A watch's routine event isn't shown twice (its companion's event is).
     #[test]
     fn quiet_hours_hold_notes_and_show_one_summary_after() {
-        let quiet = byob_protocol::companions::Quiet { from: "22:00".into(), to: "07:00".into(), zone: Some("UTC".into()) };
+        // The engine says when its quiet hours end (the window doesn't work it out again).
+        let quiet = chrono::NaiveDateTime::parse_from_str("2026-11-25 07:00", "%Y-%m-%d %H:%M").unwrap().and_utc().timestamp_millis();
         let (mut bg, _bus, engine, shown) = linked("2026-11-24 23:30");
         let watch = RoutineView {
             routine: byob_protocol::routines::Routine {

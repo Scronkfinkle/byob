@@ -76,6 +76,11 @@ impl TrayCompanion {
         }
     }
 
+    /// Whether it may check in now (not while paused).
+    pub fn can_check_in(&self) -> bool {
+        self.status != CompanionStatus::Asleep
+    }
+
     /// Pause or Wake.
     pub fn toggle_label(&self) -> &'static str {
         if self.status == CompanionStatus::Asleep { "Wake" } else { "Pause" }
@@ -224,7 +229,11 @@ mod imp {
                     .iter()
                     .map(|c| {
                         let [talk, check_in, awake] = companion_ids(&c.id);
-                        let submenu = vec![self.item(&talk, "Talk"), self.item(&check_in, "Check in now"), self.item(&awake, c.toggle_label())];
+                        let mut submenu = vec![self.item(&talk, "Talk")];
+                        if c.can_check_in() {
+                            submenu.push(self.item(&check_in, "Check in now"));
+                        }
+                        submenu.push(self.item(&awake, c.toggle_label()));
                         ksni::menu::SubMenu { label: c.label(), submenu, ..Default::default() }.into()
                     })
                     .collect();
@@ -411,7 +420,9 @@ mod imp {
                 let [talk, check_in, awake] = companion_ids(&c.id);
                 let sub = Submenu::new(c.label(), true);
                 log_err(sub.append(&MenuItem::with_id(talk, "Talk", true, None)));
-                log_err(sub.append(&MenuItem::with_id(check_in, "Check in now", true, None)));
+                if c.can_check_in() {
+                    log_err(sub.append(&MenuItem::with_id(check_in, "Check in now", true, None)));
+                }
                 log_err(sub.append(&MenuItem::with_id(awake, c.toggle_label(), true, None)));
                 log_err(all.append(&sub));
             }
