@@ -244,6 +244,7 @@ mod tests {
             undoable: false,
             undone: false,
             attachments: vec![MediaRef::new("c.chart.json", 1), MediaRef::new("p.png", 2), MediaRef::new("bad.png", 3), MediaRef::new("data.csv", 4)],
+            feedback: None,
         };
         let ctx = egui::Context::default();
         let mut cache = Cache::default();

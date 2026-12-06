@@ -228,7 +228,7 @@ impl Routines {
     pub(crate) fn delete_dialog(&mut self, ctx: &egui::Context, t: &Tokens) {
         let Some((id, name)) = self.confirm_delete.clone() else { return };
         let body = format!("{name} stops running. Its past runs stay in your chats.");
-        let confirm = crate::menu::Confirm { title: "Delete this routine?", body: &body, action: "Delete", check: None };
+        let confirm = crate::menu::Confirm { title: "Delete this routine?", body: &body, action: "Delete", check: None, also: None };
         match confirm.show(ctx, t, egui::Id::unique("routine-delete")) {
             crate::menu::Choice::Confirm => {
                 self.confirm_delete = None;
@@ -265,9 +265,10 @@ impl Routines {
         }
     }
 
-    /// Any routine has one (the sidebar's dot).
+    /// Any routine has one (the sidebar's dot). A companion's watches aren't on the
+    /// Routines page: their news is the companion's.
     pub fn any_unseen(&self) -> bool {
-        self.items.iter().any(|v| self.unseen(&v.routine.id))
+        self.items.iter().filter(|v| v.routine.companion.is_none()).any(|v| self.unseen(&v.routine.id))
     }
 
     /// Routine `id`'s latest run has been seen.
@@ -1062,6 +1063,18 @@ mod tests {
         let quiet = RunRecord { status: RunStatus::Quiet, started: 4_000, finished: Some(4_001), ..RunRecord::default() };
         r.apply(&ServerMsg::Routines { items: vec![view("old", Some(quiet))] });
         assert!(!r.any_unseen(), "nothing new isn't news");
+    }
+
+    /// Regression: a companion's watch reporting put a dot on Routines, whose page doesn't
+    /// list it (its news is the companion's).
+    #[test]
+    fn a_companions_watch_puts_no_dot_on_routines() {
+        let mut r = Routines::default();
+        r.begin(1_000);
+        let mut watch = view("wren--check-in", Some(reported(2_000)));
+        watch.routine.companion = Some("wren".into());
+        r.apply(&ServerMsg::Routines { items: vec![watch] });
+        assert!(!r.any_unseen());
     }
 
     /// A new routine (or a copy) opens once the engine lists it; one deleted elsewhere

@@ -1150,6 +1150,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            always_for: None,
         }
     }
 

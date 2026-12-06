@@ -248,6 +248,7 @@ fn the_first_open_card_asks_once_and_not_beside_the_approval_card() {
         delegation: None,
         ask: None,
         views: vec![],
+        always_for: None,
     };
     entries.push(Entry {
         actor: None,
@@ -262,6 +263,7 @@ fn the_first_open_card_asks_once_and_not_beside_the_approval_card() {
         undoable: false,
         undone: false,
         attachments: vec![],
+        feedback: None,
     });
     let hidden = frame(&ctx, vec![], &mut |ui| p.trust_card(ui, &t, &entries));
     assert!(!has(&hidden, "This project brings"));
@@ -292,6 +294,7 @@ fn step_with(id: u64, views: Vec<View>) -> Step {
         delegation: None,
         ask: None,
         views,
+        always_for: None,
     }
 }
 
@@ -309,6 +312,7 @@ fn entry_of(steps: Vec<Step>) -> Entry {
         undoable: false,
         undone: false,
         attachments: vec![],
+        feedback: None,
     }
 }
 

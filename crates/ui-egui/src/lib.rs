@@ -85,7 +85,7 @@ const DETAILS: [&str; 8] = [
 ];
 
 pub struct ByobApp {
-    conn: Box<dyn Connection>,
+    conn: Asking,
     tokens: theme::Tokens,
     prefs: theme::Prefs,
     /// Bumped whenever `prefs` or the user's themes change.
@@ -249,11 +249,50 @@ fn draft_key(chat: Option<&str>, workspace: Option<&str>) -> String {
 /// Drafts kept across launches, at most.
 const MAX_DRAFTS: usize = 100;
 
+/// The connection, counting the requests the engine answers with `ChatOpened` (opening a chat,
+/// a new one), so the window knows which `ChatOpened` it asked for. (The answer to its hello
+/// comes while it shows the chat anyway, and a page opened meanwhile stays.)
+struct Asking {
+    inner: Box<dyn Connection>,
+    /// Requests still to be answered with `ChatOpened`.
+    opens: u32,
+}
+
+impl Asking {
+    /// A `ChatOpened` came: whether it answers a request of this window.
+    fn answered_open(&mut self) -> bool {
+        let asked = self.opens > 0;
+        self.opens = self.opens.saturating_sub(1);
+        asked
+    }
+
+    fn send(&mut self, msg: ClientMsg) {
+        if matches!(msg, ClientMsg::OpenChat { .. } | ClientMsg::NewChat { .. } | ClientMsg::NewUnattachedChat) {
+            self.opens = self.opens.saturating_add(1);
+        }
+        self.inner.send(msg);
+    }
+
+    fn try_recv(&mut self) -> Option<ServerMsg> {
+        self.inner.try_recv()
+    }
+}
+
+impl Connection for Asking {
+    fn send(&mut self, msg: ClientMsg) {
+        Asking::send(self, msg);
+    }
+
+    fn try_recv(&mut self) -> Option<ServerMsg> {
+        Asking::try_recv(self)
+    }
+}
+
 impl ByobApp {
     pub fn new(mut conn: Box<dyn Connection>, client: &str) -> Self {
         conn.send(ClientMsg::hello(client));
         Self {
-            conn,
+            conn: Asking { inner: conn, opens: 0 },
             tokens: theme::Tokens::dark(),
             prefs: theme::Prefs::default(),
             prefs_gen: 0,
@@ -752,7 +791,7 @@ impl ByobApp {
 
     /// Attach a file to the next message, as if picked in the composer (scripted runs).
     pub fn attach(&mut self, name: &str, bytes: &[u8]) {
-        if let Err(e) = self.uploads.add(self.conn.as_mut(), name, bytes) {
+        if let Err(e) = self.uploads.add(&mut self.conn, name, bytes) {
             self.notice(NoticeLevel::Error, e);
         }
     }
@@ -799,8 +838,12 @@ impl ByobApp {
             if self.models.apply(&msg) {
                 continue;
             }
-            if let ServerMsg::ChatOpened { .. } = &msg {
-                // A chat opened (from the list, the palette, a page): it takes the space.
+            // A chat this window opened (from the list, the palette, a page) takes the space;
+            // one the engine moved it to on its own (its chat was deleted elsewhere, say)
+            // leaves the page it's on.
+            if let ServerMsg::ChatOpened { .. } = &msg
+                && self.conn.answered_open()
+            {
                 self.page = Page::Chat;
             }
             if let ServerMsg::Library { items } = &msg {
@@ -880,6 +923,11 @@ impl ByobApp {
                     }
                 }
                 ServerMsg::EntryUndo { id, undoable, undone } => steps::apply_undo(&mut self.entries, id, undoable, undone),
+                ServerMsg::EntryFeedback { id, feedback } => {
+                    if let Some(e) = self.entries.iter_mut().rev().find(|e| e.id == id) {
+                        e.feedback = feedback;
+                    }
+                }
                 // Handled by the sidebar above.
                 ServerMsg::Chats { .. } | ServerMsg::ChatUpdated(_) | ServerMsg::ChatDeleted { .. } | ServerMsg::ChatOpened { .. } => {}
                 ServerMsg::Uploaded { upload, attachment, error } => {
@@ -993,7 +1041,7 @@ impl ByobApp {
         self.pump();
         // A screenshot paints the window even while it's hidden.
         self.captures.start(ctx);
-        self.captures.send(self.conn.as_mut());
+        self.captures.send(&mut self.conn);
         if !self.look_answer.is_empty() {
             // The colors the change makes, as the next frame will apply them.
             let mut tokens = theme::Tokens::for_prefs(&self.prefs, ctx.system_theme(), &self.user_themes);
@@ -1438,9 +1486,9 @@ impl ByobApp {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.pump();
         self.captures.start(ui.ctx());
-        self.captures.send(self.conn.as_mut());
+        self.captures.send(&mut self.conn);
         self.take_dropped_folders(ui.ctx());
-        for e in self.uploads.poll(ui.ctx(), self.conn.as_mut()) {
+        for e in self.uploads.poll(ui.ctx(), &mut self.conn) {
             self.notice(NoticeLevel::Error, e);
         }
         self.poll_appearance();
@@ -1811,7 +1859,7 @@ impl ByobApp {
         self.send_all(msgs);
         let msgs = self.plugins.take();
         self.send_all(msgs);
-        let msgs = self.companions.take(&self.routines.items);
+        let msgs = self.companions.take();
         self.send_all(msgs);
         self.companion_toast(ctx, &t);
         if self.plugins.take_open_request() {
@@ -2954,9 +3002,13 @@ mod app_tests {
         frame(&ctx, &mut app, 1000.0);
         assert!(app.pending_artifact.is_none(), "taken once its list came");
         assert!(app.artifacts.is_open(), "shown beside its chat");
-        // Any chat opening leaves the page.
+        // A chat the window asked for leaves the page.
         app.open_page(library::Mode::Apps);
         assert_eq!(app.page, Page::Apps);
+        fake.inbox.lock().unwrap().push(ServerMsg::ChatOpened { chat: None, workspace: None });
+        frame(&ctx, &mut app, 1000.0);
+        assert_eq!(app.page, Page::Apps, "one it didn't ask for doesn't");
+        app.conn.send(ClientMsg::NewChat { workspace: None });
         fake.inbox.lock().unwrap().push(ServerMsg::ChatOpened { chat: None, workspace: None });
         frame(&ctx, &mut app, 1000.0);
         assert_eq!(app.page, Page::Chat);
@@ -3607,6 +3659,7 @@ mod app_tests {
             undoable: false,
             undone: false,
             attachments: vec![],
+            feedback: None,
         };
         assert!(retryable(&failed));
         assert!(!retryable(&Entry { content: "partial".into(), ..failed.clone() }));

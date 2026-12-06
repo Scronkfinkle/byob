@@ -90,10 +90,6 @@ pub struct Toast {
 const TOAST_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 const TOAST_WAITING_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How long after a new companion is listed its Check-in watch may still turn up to take the
-/// New flow's time. Later, a watch it owns is one you added: its time is yours.
-const CHECK_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// One companion in the sidebar's roster.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RosterItem {
@@ -130,15 +126,12 @@ pub struct Companions {
     pub(crate) draft: Option<settings::Draft>,
     /// The room form.
     pub(crate) room: Option<rooms::RoomForm>,
-    /// A new companion was saved: the ids before, its name, and the check-in time asked for.
-    creating: Option<(BTreeSet<String>, String, Option<(u32, u32)>)>,
-    /// A new companion's check-in time to set once its Check-in watch is listed (the engine
-    /// lists that with the companion; after [`CHECK_IN_WAIT`] a watch of its is yours).
-    pending_check_in: Option<(String, (u32, u32), web_time::Instant)>,
+    /// A new companion was saved: the ids before, and its name.
+    creating: Option<(BTreeSet<String>, String)>,
     /// Just made: its page offers Check in now.
     pub offer_check_in: Option<String>,
-    /// Delete asked about: id, name, keep its chats.
-    confirm_delete: Option<(String, String, bool)>,
+    /// Delete asked about: id, name, keep its work chats, delete everything of it.
+    confirm_delete: Option<(String, String, bool, bool)>,
     /// Delete room asked about: id, name.
     confirm_room_delete: Option<(String, String)>,
     pub toast: Option<Toast>,
@@ -228,13 +221,10 @@ impl Companions {
         let mut keep = keep.into_iter();
         self.waiting.retain(|_| keep.next().unwrap_or(false));
         self.unseen.retain(|id| ids.contains(id));
-        if let Some((before, name, at)) = &self.creating
+        if let Some((before, name)) = &self.creating
             && let Some(new) = self.items.iter().find(|v| !before.contains(&v.companion.id) && v.companion.name.eq_ignore_ascii_case(name))
         {
             let id = new.companion.id.clone();
-            if let Some(at) = *at {
-                self.pending_check_in = Some((id.clone(), at, web_time::Instant::now()));
-            }
             self.creating = None;
             self.new = None;
             self.offer_check_in = Some(id.clone());
@@ -333,12 +323,15 @@ impl Companions {
         self.view = View::Room(id.map(str::to_owned));
     }
 
-    /// Save a companion: an empty id makes a new one (opened once listed, its check-in at
-    /// `check_in` when given).
-    pub(crate) fn save(&mut self, companion: byob_protocol::companions::Companion, check_in: Option<(u32, u32)>) {
+    /// Save a companion: an empty id makes a new one (opened once listed). `check_in`: its
+    /// check-in time, which the engine puts on its Check-in watch.
+    pub(crate) fn save(&mut self, mut companion: byob_protocol::companions::Companion, check_in: Option<(u32, u32)>) {
         if companion.id.is_empty() {
             let name = companion.name.split_whitespace().collect::<Vec<_>>().join(" ");
-            self.creating = Some((self.items.iter().map(|v| v.companion.id.clone()).collect(), name, check_in));
+            self.creating = Some((self.items.iter().map(|v| v.companion.id.clone()).collect(), name));
+        }
+        if let Some((h, m)) = check_in {
+            companion.extra.insert(byob_protocol::companions::CHECK_IN_FIELD.into(), format!("{h:02}:{m:02}").into());
         }
         self.out.push(ClientMsg::SaveCompanion { companion });
     }
@@ -366,7 +359,7 @@ impl Companions {
     /// Ask before deleting.
     pub(crate) fn ask_delete(&mut self, id: &str) {
         if let Some(v) = self.get(id) {
-            self.confirm_delete = Some((id.to_owned(), v.companion.name.clone(), true));
+            self.confirm_delete = Some((id.to_owned(), v.companion.name.clone(), true, false));
         }
     }
 
@@ -378,28 +371,30 @@ impl Companions {
 
     /// The delete dialogs, while asked.
     pub(crate) fn dialogs(&mut self, ctx: &egui::Context, t: &crate::theme::Tokens) {
-        if let Some((id, name, mut keep)) = self.confirm_delete.clone() {
-            let body =
-                format!("{name} stops working for you. Its files stay, and its project becomes an ordinary one. Its home chat stays as an ordinary chat.");
+        if let Some((id, name, mut keep, mut forget)) = self.confirm_delete.clone() {
+            let body = delete_words(&name, forget);
             let title = format!("Delete this {}?", words::ONE);
-            let confirm = crate::menu::Confirm { title: &title, body: &body, action: "Delete", check: Some(("Keep its work chats", &mut keep)) };
+            // Nothing of it stays: no work chats to keep.
+            let check = (!forget).then_some(("Keep its work chats", &mut keep));
+            let also = Some(("Also delete its notes, history and files", &mut forget));
+            let confirm = crate::menu::Confirm { title: &title, body: &body, action: "Delete", check, also };
             let choice = confirm.show(ctx, t, egui::Id::unique("companion-delete"));
             match choice {
                 crate::menu::Choice::Confirm => {
                     self.confirm_delete = None;
-                    self.out.push(ClientMsg::DeleteCompanion { id: id.clone(), keep_chats: keep });
+                    self.out.push(ClientMsg::DeleteCompanion { id: id.clone(), keep_chats: keep && !forget, forget });
                     if self.view == View::Companion(id) {
                         self.show_list();
                     }
                 }
                 crate::menu::Choice::Cancel => self.confirm_delete = None,
-                crate::menu::Choice::Waiting => self.confirm_delete = Some((id, name, keep)),
+                crate::menu::Choice::Waiting => self.confirm_delete = Some((id, name, keep, forget)),
             }
         }
         if let Some((id, name)) = self.confirm_room_delete.clone() {
-            let body = format!("{name} goes; its chat stays, as an ordinary chat.");
+            let body = format!("{name} and its chat are deleted for good. The {} in it stay. This can't be undone.", words::MANY);
             let title = format!("Delete this {}?", words::ROOM);
-            let confirm = crate::menu::Confirm { title: &title, body: &body, action: "Delete", check: None };
+            let confirm = crate::menu::Confirm { title: &title, body: &body, action: "Delete", check: None, also: None };
             match confirm.show(ctx, t, egui::Id::unique("room-delete")) {
                 crate::menu::Choice::Confirm => {
                     self.confirm_room_delete = None;
@@ -412,33 +407,8 @@ impl Companions {
         }
     }
 
-    /// What to send the engine. `routines` (the engine's list): a new companion's Check-in
-    /// watch, once listed, moves to the time the New flow asked for.
-    pub fn take(&mut self, routines: &[byob_protocol::routines::RoutineView]) -> Vec<ClientMsg> {
-        if self.pending_check_in.as_ref().is_some_and(|(_, _, since)| since.elapsed() >= CHECK_IN_WAIT) {
-            self.pending_check_in = None;
-        }
-        if let Some((id, (h, m), _)) = self.pending_check_in.clone()
-            && let Some(v) = routines.iter().find(|v| {
-                v.routine.companion.as_deref() == Some(id.as_str())
-                    && v.routine.when.iter().any(|t| matches!(t, byob_protocol::routines::Trigger::Schedule { .. }))
-            })
-        {
-            self.pending_check_in = None;
-            let mut r = v.routine.clone();
-            let at = format!("{h:02}:{m:02}");
-            let mut changed = false;
-            if let Some(byob_protocol::routines::Trigger::Schedule { at: a, .. }) =
-                r.when.iter_mut().find(|t| matches!(t, byob_protocol::routines::Trigger::Schedule { .. }))
-                && *a != at
-            {
-                *a = at;
-                changed = true;
-            }
-            if changed {
-                self.out.push(ClientMsg::SaveRoutine { routine: r });
-            }
-        }
+    /// What to send the engine.
+    pub fn take(&mut self) -> Vec<ClientMsg> {
         std::mem::take(&mut self.out)
     }
 
@@ -564,6 +534,15 @@ impl Companions {
             self.toast = None;
         }
         out
+    }
+}
+
+/// What deleting companion `name` does, in words (`forget`: nothing of it stays).
+fn delete_words(name: &str, forget: bool) -> String {
+    if forget {
+        format!("{name} stops working for you, and nothing of it stays: its notes, history, files and chats are deleted. This can't be undone.")
+    } else {
+        format!("{name} stops working for you. Its files stay, and its project becomes an ordinary one. Its home chat stays as an ordinary chat.")
     }
 }
 
@@ -767,32 +746,22 @@ mod tests {
         assert_eq!(c.toast.as_ref().map(|t| t.text.as_str()), Some("Club work day"));
     }
 
+    /// The New flow's check-in time goes with the companion (the engine moves its Check-in
+    /// watch); nothing waits for the watch to turn up and moves it afterwards.
     #[test]
-    fn a_new_companion_opens_and_its_check_in_moves() {
-        use byob_protocol::routines::{Routine, RoutineView, Trigger};
+    fn a_new_companion_opens_with_its_check_in_time() {
         let mut c = Companions::default();
         c.save(Companion { name: "Wren".into(), ..Companion::default() }, Some((7, 30)));
-        assert!(matches!(c.take(&[]).as_slice(), [ClientMsg::SaveCompanion { .. }]));
+        let sent = c.take();
+        let [ClientMsg::SaveCompanion { companion }] = sent.as_slice() else { panic!("{sent:?}") };
+        assert_eq!(companion.extra.get(byob_protocol::companions::CHECK_IN_FIELD).and_then(|v| v.as_str()), Some("07:30"));
         c.apply(&ServerMsg::Companions { items: vec![view("wren", CompanionState::default())], rooms: vec![] }, false);
         assert_eq!(c.view, View::Companion("wren".into()));
         assert_eq!(c.offer_check_in.as_deref(), Some("wren"));
-        let check_in = RoutineView {
-            routine: Routine {
-                id: "wren-check-in".into(),
-                name: "Check-in".into(),
-                companion: Some("wren".into()),
-                when: vec![Trigger::Schedule { rule: "FREQ=DAILY".into(), at: "08:00".into(), zone: None, start: None }],
-                ..Routine::default()
-            },
-            ..RoutineView::default()
-        };
-        let sent = c.take(&[check_in]);
-        let saved = sent.iter().find_map(|m| match m {
-            ClientMsg::SaveRoutine { routine } => Some(routine.clone()),
-            _ => None,
-        });
-        assert!(matches!(saved.and_then(|r| r.when.first().cloned()), Some(Trigger::Schedule { at, .. }) if at == "07:30"));
-        assert!(c.take(&[]).is_empty(), "once");
+        assert!(c.take().iter().all(|m| !matches!(m, ClientMsg::SaveRoutine { .. })));
+        // Settings saves leave it alone.
+        c.save(Companion { id: "wren".into(), name: "Wren".into(), ..Companion::default() }, None);
+        assert!(matches!(c.take().as_slice(), [ClientMsg::SaveCompanion { companion }] if companion.extra.is_empty()));
     }
 
     fn waiting_event(step: u64, what: &str) -> ServerMsg {
@@ -845,34 +814,9 @@ mod tests {
         assert_eq!(c.activity("wren").len(), 3);
         // It reported: the tab asks again from the newest, and that answer replaces the list.
         c.apply(&waiting_event(9, "Send"), false);
-        assert!(c.take(&[]).iter().any(|m| matches!(m, ClientMsg::ListCompanionActivity { before: None, .. })));
+        assert!(c.take().iter().any(|m| matches!(m, ClientMsg::ListCompanionActivity { before: None, .. })));
         c.apply(&ServerMsg::CompanionActivity { companion: "wren".into(), items: vec![item(40), item(30), item(20)] }, false);
         assert_eq!(c.activity("wren").iter().map(|i| i.at).collect::<Vec<_>>(), [40, 30, 20]);
-    }
-
-    #[test]
-    fn a_watch_added_later_keeps_its_own_time() {
-        use byob_protocol::routines::{Routine, RoutineView, Trigger};
-        let mut c = Companions::default();
-        c.save(Companion { name: "Wren".into(), ..Companion::default() }, Some((8, 0)));
-        c.apply(&ServerMsg::Companions { items: vec![view("wren", CompanionState::default())], rooms: vec![] }, false);
-        // No check-in routine came with it (the engine wakes it itself).
-        assert!(c.take(&[]).iter().all(|m| !matches!(m, ClientMsg::SaveRoutine { .. })));
-        if let Some(p) = &mut c.pending_check_in {
-            p.2 = web_time::Instant::now().checked_sub(CHECK_IN_WAIT + std::time::Duration::from_secs(1)).unwrap();
-        }
-        // Later you add a watch at 17:00: it stays at 17:00.
-        let watch = RoutineView {
-            routine: Routine {
-                id: "wren-tests".into(),
-                name: "Overnight tests".into(),
-                companion: Some("wren".into()),
-                when: vec![Trigger::Schedule { rule: "FREQ=DAILY".into(), at: "17:00".into(), zone: None, start: None }],
-                ..Routine::default()
-            },
-            ..RoutineView::default()
-        };
-        assert!(c.take(&[watch]).iter().all(|m| !matches!(m, ClientMsg::SaveRoutine { .. })), "your watch's time isn't moved");
     }
 
     #[test]

@@ -23,6 +23,7 @@ fn entry(id: u64, role: byob_protocol::EntryRole, content: &str) -> byob_protoco
         undoable: false,
         undone: false,
         attachments: vec![],
+        feedback: None,
     }
 }
 
@@ -43,6 +44,7 @@ fn screenshot_step() -> byob_protocol::Step {
         delegation: None,
         ask: None,
         views: vec![],
+        always_for: None,
     }
 }
 

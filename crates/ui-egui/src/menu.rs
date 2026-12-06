@@ -66,13 +66,15 @@ fn fit_with(ctx: &egui::Context, style: &egui::Style, items: &[(&str, Option<&st
 }
 
 /// What a destructive action asks before it runs: a dialog with a title, what will happen,
-/// an optional checkbox, Cancel and the action in red. Esc or a click outside cancels;
+/// optional checkboxes, Cancel and the action in red. Esc or a click outside cancels;
 /// Enter confirms.
 pub struct Confirm<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub action: &'a str,
     pub check: Option<(&'a str, &'a mut bool)>,
+    /// A second checkbox, under the first.
+    pub also: Option<(&'a str, &'a mut bool)>,
 }
 
 /// What the person chose in a [`Confirm`] dialog this frame.
@@ -85,14 +87,14 @@ pub enum Choice {
 
 impl Confirm<'_> {
     pub fn show(self, ctx: &egui::Context, t: &Tokens, id: egui::Id) -> Choice {
-        let Confirm { title, body, action, check } = self;
+        let Confirm { title, body, action, check, also } = self;
         let mut choice = Choice::Waiting;
         let resp = egui::Modal::new(id).frame(frame(t).inner_margin(Margin::same(18))).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(egui::RichText::new(title).strong().size(t.text_size(16.0)).color(t.text_strong));
             ui.add_space(6.0);
             ui.add(egui::Label::new(egui::RichText::new(body).color(t.text_dim)).wrap());
-            if let Some((label, value)) = check {
+            for (label, value) in check.into_iter().chain(also) {
                 ui.add_space(8.0);
                 ui.checkbox(value, egui::RichText::new(label).color(t.text));
             }

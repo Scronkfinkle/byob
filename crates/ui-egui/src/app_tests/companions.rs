@@ -120,6 +120,7 @@ fn reply(id: u64, content: &str, actor: Option<&str>) -> Entry {
         undone: false,
         attachments: vec![],
         actor: actor.map(str::to_owned),
+        feedback: None,
     }
 }
 
@@ -463,5 +464,68 @@ fn on_a_phone_the_page_is_full_screen() {
     let card = page.iter().find(|(t, _)| t == "Check in now").map(|(_, r)| *r);
     assert!(card.is_some_and(|r| r.right() <= 400.0), "inside the screen: {card:?}");
     click_text(&ctx, &mut app, 400.0, "← Chat");
+    assert_eq!(app.page, Page::Chat);
+}
+
+/// Regression: a paused companion's card and page still offered Check in now (it looked
+/// pressable and did nothing).
+#[test]
+fn a_paused_companion_offers_no_check_in_now() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    let mut paused = wren();
+    paused.companion.awake = false;
+    fake.inbox.lock().unwrap().push(ServerMsg::Companions { items: vec![paused, robin()], rooms: vec![] });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(app.open_panel("companions"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert_eq!(page.iter().filter(|(t, _)| t == "Check in now").count(), 1, "only Robin's: {:?}", names(&page));
+    app.open_companions(Some("wren"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "Wake") && !page.iter().any(|(t, _)| t == "Check in now"), "{:?}", names(&page));
+}
+
+/// Deleting a companion can take everything of it (notes, history, files and chats); then
+/// there are no work chats to keep.
+#[test]
+fn deleting_a_companion_can_forget_it() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    app.open_companions(Some("wren"));
+    app.companions.ask_delete("wren");
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let dialog = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&dialog, "Keep its work chats") && has(&dialog, "Its files stay"), "{:?}", names(&dialog));
+    let dialog = click_text(&ctx, &mut app, 1100.0, "Also delete its notes, history and files");
+    assert!(!has(&dialog, "Keep its work chats") && has(&dialog, "nothing of it stays"), "{:?}", names(&dialog));
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Delete");
+    assert!(
+        sent(&fake).iter().any(|m| matches!(m, ClientMsg::DeleteCompanion { id, keep_chats: false, forget: true } if id == "wren")),
+        "it asks for all of it to go"
+    );
+}
+
+/// Regression: a `ChatOpened` this window never asked for (another client connecting, a chat
+/// deleted elsewhere) took it off the Companions page to the chat.
+#[test]
+fn a_chat_opened_it_didnt_ask_for_leaves_the_page_alone() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    // The answer to its hello.
+    fake.inbox.lock().unwrap().push(ServerMsg::ChatOpened { chat: None, workspace: None });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(app.open_panel("companions"));
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert_eq!(app.page, Page::Companions);
+    fake.inbox.lock().unwrap().push(ServerMsg::ChatOpened { chat: None, workspace: None });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert_eq!(app.page, Page::Companions, "nothing here asked for a chat");
+    // Talk asks for its home chat: that one takes the space.
+    app.talk_to("wren");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "home-wren")));
+    fake.inbox.lock().unwrap().push(ServerMsg::ChatOpened { chat: Some(summary("home-wren", "Wren", Some("companion:wren"))), workspace: None });
+    texts(&ctx, &mut app, 1100.0, vec![]);
     assert_eq!(app.page, Page::Chat);
 }

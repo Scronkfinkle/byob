@@ -81,6 +81,8 @@ pub fn update_card(ui: &mut Ui, t: &Tokens, entry: &Entry, cache: &mut crate::ma
 #[derive(Debug, Clone, Default)]
 struct FeedbackUi {
     sent: Option<String>,
+    /// The thumb the engine last said it keeps (`Entry::feedback`), taken in once.
+    kept: Option<String>,
     why_open: bool,
     why: String,
     why_sent: bool,
@@ -91,6 +93,11 @@ pub fn feedback_row(ui: &mut Ui, t: &Tokens, entry: &Entry, known: &Known) {
     let Some(chat) = known.chat.clone().filter(|_| known.feedback && entry.done && entry.error.is_none()) else { return };
     let id = egui::Id::unique(("companion-feedback", entry.id));
     let mut st: FeedbackUi = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    // The thumb kept with the message (after a restart, or given in another window) shows.
+    if entry.feedback.is_some() && entry.feedback != st.kept {
+        st.kept.clone_from(&entry.feedback);
+        st.sent.clone_from(&entry.feedback);
+    }
     let mut send = None;
     ui.add_space(2.0);
     ui.horizontal(|ui| {
@@ -218,7 +225,27 @@ mod tests {
             undone: false,
             attachments: vec![],
             actor: None,
+            feedback: None,
         }
+    }
+
+    /// Regression: a thumb lived only in the window that gave it; after a restart (or in
+    /// another window) it was gone.
+    #[test]
+    fn a_kept_thumb_shows() {
+        let ctx = egui::Context::default();
+        let known = Known { chat: Some("c".into()), feedback: true, ..Known::default() };
+        let mut e = entry(EntryRole::Assistant);
+        e.feedback = Some("down".into());
+        let sent = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<FeedbackUi>(egui::Id::unique(("companion-feedback", 1_u64)))).and_then(|s| s.sent);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| feedback_row(ui, &Tokens::dark(), &e, &known));
+        out.textures_delta.clear();
+        assert_eq!(sent(&ctx).as_deref(), Some("down"));
+        // Turned up in another window.
+        e.feedback = Some("up".into());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| feedback_row(ui, &Tokens::dark(), &e, &known));
+        out.textures_delta.clear();
+        assert_eq!(sent(&ctx).as_deref(), Some("up"));
     }
 
     #[test]

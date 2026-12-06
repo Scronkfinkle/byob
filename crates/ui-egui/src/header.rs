@@ -738,7 +738,7 @@ impl ByobApp {
             }
             ChatEdit::Delete { id, title } => {
                 let body = format!("“{title}” and its messages are deleted; what was made in it stays in your Library. This can't be undone.");
-                let choice = crate::menu::Confirm { title: "Delete this chat?", body: &body, action: "Delete", check: None }.show(
+                let choice = crate::menu::Confirm { title: "Delete this chat?", body: &body, action: "Delete", check: None, also: None }.show(
                     ctx,
                     &t,
                     egui::Id::unique("delete-chat"),

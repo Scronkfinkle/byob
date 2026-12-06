@@ -344,6 +344,7 @@ fn done_step(tool: &str, detail: &str) -> byob_protocol::Step {
         delegation: None,
         ask: None,
         views: vec![],
+        always_for: None,
     }
 }
 
@@ -362,6 +363,7 @@ fn reply(steps: Vec<byob_protocol::Step>) -> Entry {
         undoable: false,
         undone: false,
         attachments: vec![],
+        feedback: None,
     }
 }
 

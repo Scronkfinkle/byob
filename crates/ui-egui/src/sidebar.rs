@@ -981,6 +981,8 @@ impl Sidebar {
     /// start), else where the engine puts new chats.
     pub fn new_chat_msg(&self) -> ClientMsg {
         match self.current_workspace() {
+            // A companion's computer is its own: your new chat goes to the default project.
+            Some(w) if w.companion.is_some() => ClientMsg::NewChat { workspace: None },
             Some(w) => ClientMsg::NewChat { workspace: Some(w.id.clone()) },
             // Not in a project: a chat of its own, when the engine can.
             None if self.unattached => ClientMsg::NewUnattachedChat,
@@ -2159,6 +2161,7 @@ impl Sidebar {
                 body: &format!("\u{201c}{title}\u{201d} and its messages are deleted; what was made in it stays in your Library. This can't be undone."),
                 action: "Delete",
                 check: None,
+                also: None,
             }
             .show(ctx, t, id),
             Pending::RemoveWorkspace { name, chats, clean, .. } => menu::Confirm {
@@ -2170,6 +2173,7 @@ impl Sidebar {
                 },
                 action: "Remove",
                 check: Some(("Also delete what byob keeps for it elsewhere: installed packages, its container", clean)),
+                also: None,
             }
             .show(ctx, t, id),
         };
@@ -3397,6 +3401,21 @@ mod tests {
         });
         s.apply(&ServerMsg::ChatOpened { chat: Some(in_ws("a", 30, "w1")), workspace: Some("w1".into()) });
         s
+    }
+
+    /// Regression: New chat while a companion's chat was in view started your chat in its
+    /// computer.
+    #[test]
+    fn a_new_chat_never_starts_in_a_companions_computer() {
+        let mut s = Sidebar::default();
+        let wren = WorkspaceSummary { companion: Some("wren".into()), ..ws("wren-pc", 5, 1) };
+        workspaces(&mut s, vec![ws("w1", 5, 2), wren], Some("wren-pc"));
+        s.apply(&ServerMsg::ChatOpened {
+            chat: Some(ChatSummary { origin: Some("companion:wren".into()), ..in_ws("h", 30, "wren-pc") }),
+            workspace: Some("wren-pc".into()),
+        });
+        s.unattached = true;
+        assert_eq!(s.new_chat_msg(), ClientMsg::NewChat { workspace: None }, "where the engine puts new chats, not its computer");
     }
 
     #[test]

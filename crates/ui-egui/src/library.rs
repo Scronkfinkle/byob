@@ -329,8 +329,11 @@ impl Library {
         } else {
             format!("\u{201c}{title}\u{201d} and all its versions are deleted. This can't be undone.")
         };
-        let choice =
-            crate::menu::Confirm { title: "Delete it for good?", body: &body, action: "Delete", check: None }.show(ctx, t, egui::Id::unique("library-delete"));
+        let choice = crate::menu::Confirm { title: "Delete it for good?", body: &body, action: "Delete", check: None, also: None }.show(
+            ctx,
+            t,
+            egui::Id::unique("library-delete"),
+        );
         match choice {
             crate::menu::Choice::Waiting => {}
             crate::menu::Choice::Cancel => self.deleting = None,

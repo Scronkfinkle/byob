@@ -36,6 +36,7 @@ fn chat(fake: &Fake, rewind: bool) {
         undoable: false,
         undone: false,
         attachments: vec![],
+        feedback: None,
     };
     let reply = byob_protocol::Entry { id: 2, role: byob_protocol::EntryRole::Assistant, content: "Seven.".into(), ..user.clone() };
     let mut welcome = byob_protocol::Welcome::current();
@@ -138,6 +139,7 @@ fn a_touch_on_your_message_shows_edit() {
         undoable: false,
         undone: false,
         attachments: vec![],
+        feedback: None,
     };
     let reply = byob_protocol::Entry { id: 2, role: byob_protocol::EntryRole::Assistant, content: "Seven.".into(), ..user.clone() };
     // The default layout: Edit while the pointer is on the message.

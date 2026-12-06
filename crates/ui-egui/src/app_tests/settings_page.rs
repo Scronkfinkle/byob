@@ -210,6 +210,7 @@ fn long_chat(fake: &Fake) {
             undoable: false,
             undone: false,
             attachments: vec![],
+            feedback: None,
         })
         .collect();
     fake.inbox.lock().unwrap().push(ServerMsg::Transcript { entries });

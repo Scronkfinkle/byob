@@ -619,12 +619,22 @@ fn approval_card(ui: &mut egui::Ui, t: &Tokens, step: &Step, agent: Option<&str>
                 answer = Some(ApprovalAnswer::Allow);
             }
             // Questions are remembered by the tool; must-confirm calls are never granted.
-            if step.ask.is_none() {
-                if ui.button(format!("Always allow {}", step.tool)).on_hover_text("Don't ask again for this tool in this chat").clicked() {
-                    answer = Some(ApprovalAnswer::Always);
+            // "Always" in a companion's or a routine's own work is for it alone: one button
+            // that says so, none for every chat.
+            match (&step.ask, &step.always_for) {
+                (Some(_), _) => {}
+                (None, Some(whom)) => {
+                    if ui.button(format!("Always for {whom}")).on_hover_text(format!("Don't ask again for {} in {whom}'s own work", step.tool)).clicked() {
+                        answer = Some(ApprovalAnswer::Always);
+                    }
                 }
-                if ui.button("…in every chat").on_hover_text(format!("Don't ask again for {} in any chat", step.tool)).clicked() {
-                    answer = Some(ApprovalAnswer::AlwaysEverywhere);
+                (None, None) => {
+                    if ui.button(format!("Always allow {}", step.tool)).on_hover_text("Don't ask again for this tool in this chat").clicked() {
+                        answer = Some(ApprovalAnswer::Always);
+                    }
+                    if ui.button("…in every chat").on_hover_text(format!("Don't ask again for {} in any chat", step.tool)).clicked() {
+                        answer = Some(ApprovalAnswer::AlwaysEverywhere);
+                    }
                 }
             }
             // A tool's own "Not now" isn't alarming; plain Deny is red.
@@ -871,6 +881,7 @@ mod tests {
             undoable: false,
             undone: false,
             attachments: vec![],
+            feedback: None,
         }
     }
 
@@ -890,6 +901,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            always_for: None,
         }
     }
 
@@ -1042,6 +1054,29 @@ mod tests {
             let r = texts.iter().find(|(s, _)| s == label).unwrap_or_else(|| panic!("no {label:?} in {texts:?}")).1;
             assert!(screen.contains_rect(r), "{label:?} at {r:?} is off the {screen:?}");
         }
+    }
+
+    /// Regression: in a companion's own work the card offered "Always allow X (in this chat)"
+    /// and "…in every chat", but the engine grants "Always" to the companion alone.
+    #[test]
+    fn a_companions_card_says_always_for_it_and_offers_no_every_chat() {
+        let ctx = egui::Context::default();
+        let mut waiting = step(3, StepStatus::Waiting);
+        waiting.tool = "write_file".into();
+        waiting.always_for = Some("Wren".into());
+        let e = entry(vec![waiting]);
+        let mut cache = markdown::Cache::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                body(ui, &Tokens::dark(), &e, false, &mut cache, &mut |_, _| {});
+            });
+            out.textures_delta.clear();
+            texts = crate::plugins::tests::texts_of(&out);
+        }
+        let labels: Vec<&str> = texts.iter().map(|(s, _)| s.as_str()).collect();
+        assert!(labels.contains(&"Always for Wren"), "{labels:?}");
+        assert!(!labels.iter().any(|l| l.contains("every chat") || l.starts_with("Always allow")), "{labels:?}");
     }
 
     #[test]

@@ -254,9 +254,10 @@ impl Companions {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(buttons).layout(layout).id_salt(("companion-card", &id)));
         child.spacing_mut().item_spacing.x = 8.0;
         let (first, second) = if compact { ("Talk", "Check in now") } else { ("Check in now", "Talk") };
-        for label in [first, second] {
+        // Paused, it doesn't check in: no Check in now (its page has Wake).
+        for label in [first, second].into_iter().filter(|l| *l == "Talk" || v.companion.awake) {
             let primary = label == "Talk";
-            let b = crate::workspace::dialog_button(&mut child, t, label, primary, label == "Talk" || v.companion.awake, 32.0);
+            let b = crate::workspace::dialog_button(&mut child, t, label, primary, true, 32.0);
             if b.clicked() {
                 if label == "Talk" {
                     action = Some(Action::Talk(id.clone()));
@@ -349,9 +350,10 @@ impl Companions {
                 if crate::workspace::dialog_button(ui, t, "Talk", true, true, 34.0).on_hover_text("Its home chat").clicked() {
                     action = Some(Action::Talk(v.companion.id.clone()));
                 }
-                if crate::workspace::dialog_button(ui, t, "Check in now", false, v.companion.awake, 34.0)
-                    .on_hover_text("It works on its own now, in a new chat under it")
-                    .clicked()
+                if v.companion.awake
+                    && crate::workspace::dialog_button(ui, t, "Check in now", false, true, 34.0)
+                        .on_hover_text("It works on its own now, in a new chat under it")
+                        .clicked()
                 {
                     this.wake(&v.companion.id);
                 }
@@ -363,7 +365,7 @@ impl Companions {
             });
         };
         head(ui, self);
-        if self.offer_check_in.as_deref() == Some(id) {
+        if self.offer_check_in.as_deref() == Some(id) && v.companion.awake {
             ui.add_space(10.0);
             egui::Frame::new().fill(crate::form::soft(t)).corner_radius(t.round(crate::form::CONTROL_R)).inner_margin(egui::Margin::symmetric(12, 8)).show(
                 ui,
