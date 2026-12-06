@@ -639,6 +639,10 @@ pub(crate) fn make_room(e: &mut Engine, id: &str) {
 /// Tokens a turn used: counted against its companion's day when it's its own work.
 pub(crate) fn usage(e: &mut Engine, entry: u64, tokens: u64) {
     let Some(id) = e.companions.wakes.work_of(entry) else { return };
+    // (Deleted while it ran: nothing of it is kept again.)
+    if e.companion(&id).is_none() {
+        return;
+    }
     let now = e.now_ms();
     let w = worker(e, &id);
     w.file.tokens.push((now, tokens));
@@ -682,6 +686,10 @@ pub(crate) fn on_turn_finished(e: &mut Engine, outcome: &WakeOutcome) {
     let now = e.now_ms();
     let told = e.companions.work.posts.remove(&outcome.chat);
     e.companions.work.tried.remove(&outcome.chat);
+    // Deleted while it ran: its work file and activity went with it and aren't made again.
+    if e.companion(&id).is_none() {
+        return;
+    }
     let name = e.companion(&id).map(|c| c.name.clone()).unwrap_or_default();
     let (run, title) = {
         let w = worker(e, &id);

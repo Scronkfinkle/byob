@@ -554,6 +554,33 @@ fn a_run_that_read_a_deleted_chat_goes_once_it_stops() {
     assert!(w.store().chat(&planning).unwrap().is_none());
 }
 
+/// Deleting everything of a companion while its own work runs: the run that ends afterwards
+/// doesn't write its work file (or its activity) back into the folder that went.
+#[test]
+fn deleting_everything_while_it_works_leaves_no_work_file_behind() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.hire(wren());
+    w.seed("Compare kits");
+    w.model.answers(|_| Answer::text("comparing kits ".repeat(300)).slowly(Duration::from_millis(20)));
+    time.set("2026-11-24 10:02");
+    w.until(|items| items[0].state.status == CompanionStatus::Working);
+    w.asked(1);
+    let data = w.home.path().join("companions").join("wren");
+    assert!(data.join("work.json").exists());
+    w.tell(ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: false, forget: true });
+    w.companions_where(<[byob_protocol::companions::CompanionView]>::is_empty);
+    let deadline = Instant::now() + PATIENCE;
+    while w.engine.probe(|e| !e.turns.is_empty()) {
+        assert!(Instant::now() < deadline, "its run never stopped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    w.settle();
+    assert!(!data.join("work.json").exists(), "its work file came back");
+    assert!(!data.join("activity.jsonl").exists(), "its activity came back");
+    assert!(w.engine.probe(|e| e.companions.work.agenda("wren").is_empty()));
+}
+
 /// Live: a companion with a goal and two chats of yours works on its own against a real model
 /// for `BYOB_LIVE_MINUTES` (default 10) and the run is printed (what it planned, did, held and
 /// posted). Needs `BYOB_LIVE_URL` (a free local endpoint, it works back to back) and
