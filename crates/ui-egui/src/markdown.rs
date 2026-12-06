@@ -172,9 +172,73 @@ pub fn tex_delimiters(src: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// Prices aren't math: a `$` before a digit ("$1,180") is escaped when nothing later on its
+/// line can close a formula. A closer is a lone `$` not after a space and not before a digit
+/// (Pandoc's rule), so "($1,180) or ($1,320 + $140)" stays prices while "$2x$" is math.
+/// Code fences and inline code are left alone.
+pub fn price_dollars(src: &str) -> std::borrow::Cow<'_, str> {
+    let b = src.as_bytes();
+    let lone = |i: usize| b.get(i) == Some(&b'$') && b.get(i + 1) != Some(&b'$') && (i == 0 || b[i - 1] != b'$');
+    let mut escape = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    let mut start = 0;
+    for line in src.split_inclusive('\n') {
+        let after = next_fence(fence, line);
+        if fence.is_some() || after.is_some() {
+            fence = after;
+            start += line.len();
+            continue;
+        }
+        let end = start + line.len();
+        let mut code: Option<usize> = None;
+        let mut i = start;
+        while i < end {
+            match b[i] {
+                b'`' => {
+                    let run = b[i..end].iter().take_while(|&&x| x == b'`').count();
+                    code = match code {
+                        None => Some(run),
+                        Some(open) if open == run => None,
+                        other => other,
+                    };
+                    i += run;
+                    continue;
+                }
+                b'\\' if code.is_none() => {
+                    i += 2;
+                    continue;
+                }
+                b'$' if code.is_none() && lone(i) && b.get(i + 1).is_some_and(u8::is_ascii_digit) => {
+                    let closes =
+                        (i + 2..end).any(|j| lone(j) && !b[j - 1].is_ascii_whitespace() && b[j - 1] != b'\\' && !b.get(j + 1).is_some_and(u8::is_ascii_digit));
+                    if !closes {
+                        escape.push(i);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        start = end;
+    }
+    if escape.is_empty() {
+        return std::borrow::Cow::Borrowed(src);
+    }
+    let mut out = String::with_capacity(src.len() + escape.len());
+    let mut from = 0;
+    for at in escape {
+        out.push_str(src.get(from..at).unwrap_or_default());
+        out.push('\\');
+        from = at;
+    }
+    out.push_str(src.get(from..).unwrap_or_default());
+    std::borrow::Cow::Owned(out)
+}
+
 /// Parse markdown into blocks.
 pub fn parse(src: &str) -> Vec<Block> {
     let src = tex_delimiters(src);
+    let src = price_dollars(&src);
     let mut it = Parser::new_ext(&src, options()).peekable();
     let mut out = Vec::new();
     // The root has no End event: `blocks` returns at EOF; loop in case of a stray End.
@@ -193,7 +257,8 @@ pub fn plain_text(src: &str) -> String {
             out.push(' ');
         }
     };
-    for ev in Parser::new_ext(src, options()) {
+    let src = price_dollars(src);
+    for ev in Parser::new_ext(&src, options()) {
         match ev {
             Event::Text(s) | Event::Code(s) | Event::InlineMath(s) | Event::DisplayMath(s) => out.push_str(&s),
             Event::SoftBreak | Event::HardBreak | Event::Rule | Event::Start(Tag::Item) => space(&mut out),
@@ -1141,6 +1206,15 @@ mod math_tests {
         assert_eq!(runs("$$\\int_0^1 x\\,dx$$"), [("\\int_0^1 x\\,dx".into(), Math::Display)]);
         assert_eq!(runs("$a$$b$")[..2], [("a".into(), Math::Inline), ("b".into(), Math::Inline)], "two formulas side by side stay two");
         assert!(runs("It costs $5 and $10.").iter().all(|(_, m)| *m == Math::None), "prices aren't math");
+        for src in [
+            "A gravel pad (~$50–150) is enough, so two kits come in under $1,500.",
+            "Lifetime 60371 ($1,180) or the Arrow ($1,320 + $140 floor kit).",
+            "Budget: $1,500 total; pad $50-$150; kit $1,180.",
+            "It was $1,180, now $1,099.",
+        ] {
+            let r = runs(src);
+            assert!(r.iter().all(|(_, m)| *m == Math::None), "{src:?} -> {r:?}");
+        }
     }
 
     #[test]
@@ -1193,6 +1267,15 @@ mod math_tests {
         assert_eq!(tex_delimiters(code), code, "code stays as written");
         assert_eq!(tex_delimiters("a \\\\(b) \\(c"), "a \\\\(b) \\(c", "an escaped backslash, and \\( without its \\)");
         assert_eq!(tex_delimiters("naïve \\(é\\)"), "naïve $é$");
+    }
+
+    #[test]
+    fn prices_are_escaped_and_formulas_kept() {
+        assert_eq!(price_dollars("($1,180) or ($1,320 + $140)"), "(\\$1,180) or (\\$1,320 + \\$140)");
+        assert_eq!(price_dollars("$2x$ and $x^2$"), "$2x$ and $x^2$", "formulas stay");
+        assert_eq!(price_dollars("`$1 $2` and\n```\n$5 ($6)\n```\n"), "`$1 $2` and\n```\n$5 ($6)\n```\n", "code stays");
+        assert_eq!(price_dollars("$$1+1$$"), "$$1+1$$", "display math stays");
+        assert_eq!(price_dollars("naïve $5 é"), "naïve \\$5 é");
         assert_eq!(runs("For \\(ax^2+bx+c=0\\), go")[1], ("ax^2+bx+c=0".into(), Math::Inline));
     }
 }
