@@ -63,17 +63,24 @@ pub struct TrayCompanion {
     pub status: CompanionStatus,
     /// Approvals it waits on, and questions it asked you that are open.
     pub waiting: u32,
+    /// It asked you a question that's still open (it needs you too).
+    pub asking: bool,
     /// What it works on now, if it works on an item of its own.
     pub doing: Option<String>,
 }
 
 impl TrayCompanion {
+    /// What needs you: its approvals, and its open question as one.
+    pub fn needs(&self) -> u32 {
+        self.waiting.saturating_add(u32::from(self.asking))
+    }
+
     /// Its submenu's label: its name, and how it's doing ("needs you", "working on …",
     /// "paused"; resting says nothing).
     pub fn label(&self) -> String {
         let how = match self.status {
-            _ if self.waiting > 1 => format!("{} ({})", words::NEEDS_YOU.to_lowercase(), self.waiting),
-            _ if self.waiting > 0 => words::NEEDS_YOU.to_lowercase(),
+            _ if self.needs() > 1 => format!("{} ({})", words::NEEDS_YOU.to_lowercase(), self.needs()),
+            _ if self.needs() > 0 => words::NEEDS_YOU.to_lowercase(),
             CompanionStatus::Working => match &self.doing {
                 Some(d) => format!("{} {}", words::WORKING_ON.to_lowercase(), short_words(d, 40)),
                 None => words::WORKING.to_lowercase(),
@@ -102,9 +109,9 @@ fn short_words(s: &str, max: usize) -> String {
 }
 
 impl Menu {
-    /// Approvals companions wait on, all together.
+    /// Approvals companions wait on and questions they asked, all together.
     pub fn waiting(&self) -> u32 {
-        self.companions.iter().map(|c| c.waiting).fold(0, u32::saturating_add)
+        self.companions.iter().map(TrayCompanion::needs).fold(0, u32::saturating_add)
     }
 
     /// "N waiting for you", when something waits.
@@ -533,7 +540,7 @@ mod tests {
     /// wait, all together.
     #[test]
     fn the_menu_lists_companions_and_the_waiting_count() {
-        let c = |id: &str, status, waiting| TrayCompanion { id: id.into(), name: id.to_uppercase(), status, waiting, doing: None };
+        let c = |id: &str, status, waiting| TrayCompanion { id: id.into(), name: id.to_uppercase(), status, waiting, asking: false, doing: None };
         let mut working = c("ada", CompanionStatus::Working, 0);
         working.doing = Some("Compare two shed kits that fit the slab by the fence".into());
         let menu = Menu {

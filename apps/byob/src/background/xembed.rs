@@ -526,6 +526,7 @@ mod tests {
             name: "Wren".into(),
             status: byob_protocol::CompanionStatus::Waiting,
             waiting: 1,
+            asking: false,
             doing: None,
         };
         let (rows, events) = menu_rows(&Menu { companions: vec![wren], ..Default::default() });
@@ -541,6 +542,7 @@ mod tests {
             name: "Robin".into(),
             status: byob_protocol::CompanionStatus::Asleep,
             waiting: 0,
+            asking: false,
             doing: None,
         };
         let (_, events) = menu_rows(&Menu { companions: vec![robin], ..Default::default() });

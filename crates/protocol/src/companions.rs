@@ -220,15 +220,12 @@ pub enum CompanionEventKind {
     Other,
 }
 
-/// How long a question a companion asked stays open for the user to answer (ms): three days.
-pub const QUESTION_OPEN_MS: i64 = 3 * 24 * 3_600_000;
-
 /// Whether `item` (of a [`crate::ServerMsg::CompanionFound`]) is a question the companion
-/// asked the user lately that the user hasn't answered in its chat (the engine says
-/// `status: "answered"` once they wrote there after it). Clients show it as needing the user,
-/// like an approval.
+/// asked the user lately ([`QUESTION_OPEN_MS`]) that the user hasn't answered in its chat
+/// (the engine says `status: "answered"` once they wrote there after it) or set aside with
+/// "Not now" (`status: "dismissed"`). Clients show it as needing the user, like an approval.
 pub fn open_question(item: &ActivityItem, now_ms: i64) -> bool {
-    item.kind == "question" && item.status.as_deref() != Some("answered") && now_ms.saturating_sub(item.at) < QUESTION_OPEN_MS
+    item.kind == "question" && !matches!(item.status.as_deref(), Some("answered" | "dismissed")) && now_ms.saturating_sub(item.at) < QUESTION_OPEN_MS
 }
 
 /// A posted update's text: the title in bold, the body, and the chat it came from.

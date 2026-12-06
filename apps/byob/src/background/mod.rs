@@ -213,6 +213,16 @@ struct EngineLink {
     /// The engine's Pause routines.
     paused: bool,
     companions: Vec<CompanionView>,
+    /// The engine keeps what companions found apart (cap `companion_found`): their open
+    /// questions need the user like approvals.
+    found_cap: bool,
+    /// The engine counts open questions itself (cap `companion_questions`, 13.28+), knowing
+    /// those set aside with "Not now"; then `found` only says which chat to open.
+    questions_cap: bool,
+    /// What each companion found (its questions among them), and those asked for since it
+    /// last may have changed.
+    found: BTreeMap<String, Vec<byob_protocol::companions::ActivityItem>>,
+    found_asked: std::collections::BTreeSet<String>,
 }
 
 /// The window's colors as the tray menu's.
@@ -330,7 +340,12 @@ impl Background {
             return;
         }
         let ClientMsg::Hello { protocol, minor, .. } = ClientMsg::hello("background") else { return };
-        let caps = vec![byob_protocol::routines::CAP_ROUTINES.to_owned(), byob_protocol::companions::CAP_COMPANIONS.to_owned()];
+        let caps = vec![
+            byob_protocol::routines::CAP_ROUTINES.to_owned(),
+            byob_protocol::companions::CAP_COMPANIONS.to_owned(),
+            byob_protocol::companions::CAP_COMPANION_FOUND.to_owned(),
+            byob_protocol::companions::CAP_COMPANION_QUESTIONS.to_owned(),
+        ];
         conn.send(ClientMsg::Hello { protocol, minor, client: "background".into(), caps });
         conn.send(ClientMsg::NewChat { workspace: None });
         self.engine.conn = Some(conn);
@@ -340,6 +355,12 @@ impl Background {
     /// The companion `id`, as the engine last said.
     fn companion(&self, id: &str) -> Option<&CompanionView> {
         self.engine.companions.iter().find(|v| v.companion.id == id)
+    }
+
+    /// The newest question companion `id` asked that's still open, if the engine said.
+    fn asking(&self, id: &str) -> Option<&byob_protocol::companions::ActivityItem> {
+        let now = (self.clock)().timestamp_millis();
+        self.engine.found.get(id)?.iter().find(|i| byob_protocol::companions::open_question(i, now))
     }
 
     /// Whether any companion is awake (it may wake on its own while byob runs).
@@ -354,21 +375,46 @@ impl Background {
         let mut events = Vec::new();
         while let Some(msg) = conn.try_recv() {
             match msg {
+                ServerMsg::Welcome(w) => {
+                    self.engine.found_cap = w.caps.iter().any(|c| c == byob_protocol::companions::CAP_COMPANION_FOUND);
+                    self.engine.questions_cap = w.caps.iter().any(|c| c == byob_protocol::companions::CAP_COMPANION_QUESTIONS);
+                }
                 ServerMsg::State(s) => self.engine.paused = s.routines_paused.unwrap_or(false),
                 ServerMsg::Routines { items } => {
                     self.bus.set_routines(&items);
                     self.engine.routines = items;
                 }
                 ServerMsg::Companions { items, .. } => {
+                    // One that started or ended a reply may have asked something, or had its
+                    // question answered: what it found is asked for again.
+                    for v in &items {
+                        let was = self.engine.companions.iter().find(|o| o.companion.id == v.companion.id).map(|o| (o.state.status, o.state.chat.clone()));
+                        if was.is_some_and(|w| w != (v.state.status, v.state.chat.clone())) {
+                            self.engine.found_asked.remove(&v.companion.id);
+                        }
+                    }
+                    self.engine.found.retain(|id, _| items.iter().any(|v| v.companion.id == *id));
                     self.bus.set_companions(&items);
                     self.engine.companions = items;
                 }
+                ServerMsg::CompanionFound { companion, items } => {
+                    self.engine.found.insert(companion, items);
+                }
                 ServerMsg::RoutineEvent { routine, name, chat, kind, title, body } => events.push((routine, name, chat, kind, title, body)),
                 ServerMsg::CompanionEvent { companion, name, chat, kind, title, body, step } => {
+                    self.engine.found_asked.remove(&companion);
                     let Some(note) = companion_note(kind, &name, &title, &body, chat.as_deref(), step) else { continue };
                     notes.push((Some((companion, kind)), note));
                 }
                 _ => {}
+            }
+        }
+        // What each found (its questions), where not asked for yet or it may have changed.
+        if self.engine.found_cap {
+            let ids: Vec<String> = self.engine.companions.iter().map(|v| v.companion.id.clone()).filter(|id| !self.engine.found_asked.contains(id)).collect();
+            for id in ids {
+                self.engine.found_asked.insert(id.clone());
+                conn.send(ClientMsg::ListCompanionFound { id });
             }
         }
         for (routine, name, chat, kind, title, body) in events {
@@ -477,13 +523,15 @@ impl Background {
                 id: v.companion.id.clone(),
                 name: v.companion.name.clone(),
                 status: if v.companion.awake { v.state.status } else { CompanionStatus::Asleep },
-                // Approvals and the questions it asked you alike.
+                // Approvals and the questions it asked you alike: the engine counts them
+                // (cap `companion_questions`, which also knows "Not now"); before it, what it found.
                 waiting: v.state.waiting.saturating_add(v.state.questions),
+                asking: !self.engine.questions_cap && self.asking(&v.companion.id).is_some(),
                 doing: v.work.as_ref().and_then(|w| w.doing.clone()),
             })
             .collect();
         let attention = self.engine.routines.iter().any(|v| v.last_run.as_ref().is_some_and(|r| r.status == RunStatus::Waiting))
-            || companions.iter().any(|c| c.waiting > 0)
+            || companions.iter().any(|c| c.waiting > 0 || c.asking)
             || !self.held.is_empty();
         tray::Menu { routines, paused: self.engine.paused, attention, companions, look: self.look }
     }
@@ -606,13 +654,14 @@ impl Background {
                 None
             }
             Event::OpenWaiting => {
-                // A step waiting in its chat; else a question it asked you, in its home chat.
+                // A step to allow first; else the chat a question was asked in (its home chat
+                // when what it found hasn't come yet).
                 let companions = &self.engine.companions;
-                self.open_chat = companions
-                    .iter()
-                    .filter(|v| v.state.waiting > 0)
-                    .find_map(|v| v.state.chat.clone())
-                    .or_else(|| companions.iter().filter(|v| v.state.questions > 0).find_map(|v| v.companion.home.clone()));
+                self.open_chat = companions.iter().filter(|v| v.state.waiting > 0).find_map(|v| v.state.chat.clone()).or_else(|| {
+                    companions.iter().filter(|v| v.state.questions > 0 || self.asking(&v.companion.id).is_some()).find_map(|v| {
+                        self.asking(&v.companion.id).and_then(|q| q.chat.clone()).or_else(|| v.companion.home.clone())
+                    })
+                });
                 Some(Action::Show)
             }
             Event::Tick => {
@@ -953,7 +1002,10 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut bg, bus, engine, shown) = linked("2026-11-24 12:00");
         let hello = engine.sent.lock().unwrap().clone();
-        assert!(matches!(&hello[0], ClientMsg::Hello { caps, .. } if caps == &["routines".to_owned(), "companions".to_owned()]), "{hello:?}");
+        assert!(
+            matches!(&hello[0], ClientMsg::Hello { caps, .. } if caps == &["routines".to_owned(), "companions".to_owned(), "companion_found".to_owned(), "companion_questions".to_owned()]),
+            "{hello:?}"
+        );
         engine.inbox.lock().unwrap().extend([
             ServerMsg::Companions { items: vec![wren(1, None)], rooms: Vec::new() },
             waiting_event(42),
@@ -984,7 +1036,7 @@ mod tests {
         let menu = bg.menu();
         assert_eq!(
             menu.companions,
-            vec![tray::TrayCompanion { id: "wren".into(), name: "Wren".into(), status: CompanionStatus::Waiting, waiting: 1, doing: None }]
+            vec![tray::TrayCompanion { id: "wren".into(), name: "Wren".into(), status: CompanionStatus::Waiting, waiting: 1, asking: false, doing: None }]
         );
         assert_eq!(menu.waiting_label().as_deref(), Some("1 waiting for you"));
         assert!(menu.attention);
@@ -1008,6 +1060,56 @@ mod tests {
         assert_eq!(bg.menu().companions[0].status, CompanionStatus::Asleep, "paused: the menu offers Wake");
         assert_eq!(bus.find_companion("WREN"), Some("wren".into()));
         assert_eq!(bus.find_companion("robin"), None);
+    }
+
+    /// Regression: a question a companion asked you showed only on its page; the tray said
+    /// nothing waited. Now it needs you like an approval: its label, "1 waiting for you"
+    /// (opening the chat it asked in) and the dot, until the engine says you answered.
+    #[test]
+    fn an_open_question_needs_you_in_the_tray() {
+        let ctx = egui::Context::default();
+        let (mut bg, bus, engine, _shown) = linked("2026-11-24 12:00");
+        let now = chrono::NaiveDateTime::parse_from_str("2026-11-24 12:00", "%Y-%m-%d %H:%M").unwrap().and_utc().timestamp_millis();
+        let mut welcome = byob_protocol::Welcome::current();
+        welcome.caps = vec![byob_protocol::companions::CAP_COMPANIONS.into(), byob_protocol::companions::CAP_COMPANION_FOUND.into()];
+        engine.inbox.lock().unwrap().extend([ServerMsg::Welcome(welcome), ServerMsg::Companions { items: vec![wren(0, None)], rooms: Vec::new() }]);
+        bus.send(Event::Engine);
+        let window = Fake::default();
+        let mut ui = app_on(KeepRunning::Always, false, window.clone());
+        pass(&ctx, &mut bg, &mut ui, false);
+        assert!(engine.sent.lock().unwrap().contains(&ClientMsg::ListCompanionFound { id: "wren".into() }), "what it found is asked for");
+        assert!(!bg.menu().attention, "nothing yet");
+        let question = byob_protocol::companions::ActivityItem {
+            at: now - 60_000,
+            kind: "question".into(),
+            title: "Which spot for the shed?".into(),
+            chat: Some("home-1".into()),
+            ..Default::default()
+        };
+        engine.inbox.lock().unwrap().push(ServerMsg::CompanionFound { companion: "wren".into(), items: vec![question.clone()] });
+        bus.send(Event::Engine);
+        pass(&ctx, &mut bg, &mut ui, false);
+        let menu = bg.menu();
+        assert!(menu.attention && menu.companions[0].asking);
+        assert_eq!(menu.companions[0].label(), "Wren · needs you");
+        assert_eq!(menu.waiting_label().as_deref(), Some("1 waiting for you"));
+        window.sent.lock().unwrap().clear();
+        bus.send(Event::OpenWaiting);
+        pass(&ctx, &mut bg, &mut ui, false);
+        assert!(window.sent.lock().unwrap().contains(&ClientMsg::OpenChat { id: "home-1".into() }), "the chat it asked in");
+        // You answered in its chat: it replied (its state moved), so it's asked again.
+        engine.sent.lock().unwrap().clear();
+        let mut busy = wren(0, None);
+        busy.state.status = CompanionStatus::Working;
+        engine.inbox.lock().unwrap().push(ServerMsg::Companions { items: vec![busy], rooms: Vec::new() });
+        bus.send(Event::Engine);
+        pass(&ctx, &mut bg, &mut ui, false);
+        assert!(engine.sent.lock().unwrap().contains(&ClientMsg::ListCompanionFound { id: "wren".into() }));
+        let answered = byob_protocol::companions::ActivityItem { status: Some("answered".into()), ..question };
+        engine.inbox.lock().unwrap().push(ServerMsg::CompanionFound { companion: "wren".into(), items: vec![answered] });
+        bus.send(Event::Engine);
+        pass(&ctx, &mut bg, &mut ui, false);
+        assert!(!bg.menu().attention && bg.menu().waiting_label().is_none());
     }
 
     /// In its quiet hours a companion's digests and approvals are held (the tray's dot says
@@ -1157,7 +1259,7 @@ mod tests {
         bg.connect(Box::new(engine.clone()));
         let hello = engine.sent.lock().unwrap().clone();
         assert!(
-            matches!(&hello[..], [ClientMsg::Hello { caps, .. }, ClientMsg::NewChat { workspace: None }] if caps == &["routines".to_owned(), "companions".to_owned()]),
+            matches!(&hello[..], [ClientMsg::Hello { caps, .. }, ClientMsg::NewChat { workspace: None }] if caps == &["routines".to_owned(), "companions".to_owned(), "companion_found".to_owned(), "companion_questions".to_owned()]),
             "{hello:?}"
         );
         engine.inbox.lock().unwrap().extend([
