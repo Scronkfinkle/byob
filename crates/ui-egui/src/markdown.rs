@@ -195,7 +195,9 @@ pub fn plain_text(src: &str) -> String {
     };
     for ev in Parser::new_ext(src, options()) {
         match ev {
-            Event::Text(s) | Event::Code(s) | Event::InlineMath(s) | Event::DisplayMath(s) => out.push_str(&s),
+            Event::Text(s) | Event::Code(s) | Event::DisplayMath(s) => out.push_str(&s),
+            // Its dollars stay: "$1,180 … $140" in a sentence is prices, not math to drop them from.
+            Event::InlineMath(s) => out.push_str(&format!("${s}$")),
             Event::SoftBreak | Event::HardBreak | Event::Rule | Event::Start(Tag::Item) => space(&mut out),
             Event::End(tag) if !is_inline_end(tag) => space(&mut out),
             _ => {}
@@ -934,6 +936,8 @@ mod tests {
         );
         assert_eq!(plain_text("## Heading\nText"), "Heading Text");
         assert_eq!(plain_text(""), "");
+        // Regression: prices lost their dollars ("needs a 140 floor kit").
+        assert_eq!(plain_text("The Arrow ($1,180, needs a $140 floor kit)"), "The Arrow ($1,180, needs a $140 floor kit)");
     }
 
     #[test]
