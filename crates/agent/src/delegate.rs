@@ -584,6 +584,7 @@ pub fn launch_job(env: &Env, job: Job, l: Launch) -> std::io::Result<Receiver<St
             state: DelegationState::Queued,
             ..Default::default()
         })),
+        always_for: None,
     };
     emit_step(&l, &step);
     let (slots, leases, opts) = (Arc::clone(&env.slots), Arc::clone(&env.leases), env.opts);

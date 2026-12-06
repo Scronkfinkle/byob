@@ -107,6 +107,16 @@ impl World {
     fn give_feedback(&mut self, chat: &str, entry: u64, signal: &str, text: &str) {
         self.tell(ClientMsg::Feedback { chat: chat.into(), entry, signal: signal.into(), text: text.into() });
     }
+
+    /// `n` more replies in the chat in view (feedback on each is a line of its own).
+    fn more_replies(&mut self, n: usize) -> Vec<u64> {
+        (0..n)
+            .map(|i| {
+                self.model.says(&format!("Reply {i}."));
+                self.send(&format!("And {i}?")).reply.id
+            })
+            .collect()
+    }
 }
 
 /// Thumbs down with a why on Wren's message: a line in its feedback log (with what the message
@@ -250,6 +260,9 @@ fn five_lines_of_feedback_make_it_reflect_and_learn() {
     w.open_chat(&home);
     w.model.says("Club work day Sat 9:00. 2 books on your list are on sale.");
     let reply = w.send("Anything new?").reply;
+    // Feedback on five messages (more on one message folds into one line).
+    let mut on = vec![reply.id];
+    on.extend(w.more_replies(4));
 
     w.model.answers(|r| {
         let text = r.user_texts().join("\n");
@@ -264,8 +277,10 @@ fn five_lines_of_feedback_make_it_reflect_and_learn() {
         Answer::call("remember", json!({"text": "Keep digests to three lines (from feedback, Dec 5)", "scope": "companion"}))
     });
     w.model.says("Kept two notes.");
-    for (signal, text) in [("down", "skip the book sales"), ("note", "shorter please"), ("up", ""), ("down", "too long"), ("up", "the work day was useful")] {
-        w.give_feedback(&home, reply.id, signal, text);
+    for (entry, (signal, text)) in
+        on.into_iter().zip([("down", "skip the book sales"), ("note", "shorter please"), ("up", ""), ("down", "too long"), ("up", "the work day was useful")])
+    {
+        w.give_feedback(&home, entry, signal, text);
     }
     let (chat, title, body, _) = w.learning_event(CompanionEventKind::Learned);
     assert_eq!(title, "Wren learned 2 things");
@@ -310,9 +325,11 @@ fn reflection_keeps_to_quiet_hours_and_the_days_wakes() {
     w.open_chat(&home);
     w.model.says("Two books on sale.");
     let reply = w.send("Anything new?").reply;
+    let mut on = vec![reply.id];
+    on.extend(w.more_replies(4));
     let asked = w.model.requests().len();
-    for _ in 0..5 {
-        w.give_feedback(&home, reply.id, "down", "no book sales");
+    for &entry in &on {
+        w.give_feedback(&home, entry, "down", "no book sales");
     }
     w.learning_lines("wren", 5);
     w.settle();
@@ -329,8 +346,9 @@ fn reflection_keeps_to_quiet_hours_and_the_days_wakes() {
     assert_eq!(w.model.unused(), 0);
 
     // Five more lines the same day: no wakes left, so it waits (quietly) for tomorrow.
-    for _ in 0..5 {
-        w.give_feedback(&home, reply.id, "up", "");
+    // (Lines it reflected on stay as they were: these are new ones.)
+    for &entry in &on {
+        w.give_feedback(&home, entry, "up", "");
     }
     w.learning_lines("wren", 10);
     w.settle();
@@ -362,7 +380,7 @@ fn a_new_companion_never_inherits_a_deleted_ones_notes() {
     let path = w.home.path().join("companions/wren/memory.md");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "# Memory\n\n- Read the old Wren's mail first\n").unwrap();
-    w.tell(ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: false });
+    w.tell(ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: false, forget: false });
     w.wait(|m| match m {
         ServerMsg::Companions { items, .. } if items.is_empty() => Some(()),
         _ => None,
@@ -378,4 +396,37 @@ fn a_new_companion_never_inherits_a_deleted_ones_notes() {
     assert_eq!(w.send("hi").error, None);
     assert!(std::fs::read_to_string(&path).unwrap().contains("old Wren's mail"), "the old notes stay");
     w.model.check();
+}
+
+/// Regression: a thumb and then its why were two pieces of feedback (the window sends the
+/// thumb, then the why; the phone the same), so one opinion counted twice toward a reflection,
+/// and the thumb lived only in the window that gave it. Now the why folds into the thumb (the
+/// latest thumb wins, one line), and the thumb is kept with the message: every window hears it,
+/// and it's there after a restart.
+#[test]
+fn a_thumb_and_its_why_are_one_line_and_the_thumb_stays() {
+    let time = Time::new("2026-12-05 12:00");
+    let spy = Spy::default();
+    let mut w = world(&time, &spy);
+    let home = w.learning_save(wren()).companion.home.unwrap();
+    w.open_chat(&home);
+    w.model.says("Two books on sale.");
+    let reply = w.send("Anything new?").reply;
+    let thumb = |want: &'static str| {
+        move |m: &ServerMsg| matches!(m, ServerMsg::EntryFeedback { id, feedback } if *id == reply.id && feedback.as_deref() == Some(want)).then_some(())
+    };
+    w.give_feedback(&home, reply.id, "down", "");
+    w.wait(thumb("down"));
+    w.give_feedback(&home, reply.id, "down", "skip the book sales");
+    w.give_feedback(&home, reply.id, "up", "");
+    w.wait(thumb("up"));
+    let lines = w.learning_lines("wren", 1);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!((lines[0]["signal"].as_str(), lines[0]["text"].as_str()), (Some("up"), Some("skip the book sales")));
+    let items = w.learning_activity("wren");
+    assert_eq!(items.iter().filter(|i| i.kind == "feedback").count(), 2, "thumbs down, then up: {items:?}");
+    w.restart();
+    w.open_chat(&home);
+    let kept = w.seen.entries.iter().find(|e| e.id == reply.id).and_then(|e| e.feedback.clone());
+    assert_eq!(kept.as_deref(), Some("up"));
 }

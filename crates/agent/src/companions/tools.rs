@@ -19,6 +19,7 @@ use byob_types::config::Approvals;
 use serde_json::{Value, json};
 
 use super::Op;
+use super::schedule::{CHECK_IN_AT, CHECK_IN_FIELD};
 use crate::Input;
 
 /// How long a tool waits for the engine.
@@ -29,8 +30,6 @@ pub const UPDATE: &str = "update_companion";
 pub const DELETE: &str = "delete_companion";
 pub const LIST: &str = "list_companions";
 pub const UPDATE_GOAL: &str = "update_goal";
-/// Where a companion's check-in time rides until the heartbeat reads it (`extra`).
-pub const CHECK_IN_FIELD: &str = "check_in";
 
 pub(crate) fn request(inbox: &Sender<Input>, chat: Option<&str>, op: Op, cancel: &AtomicBool) -> Result<String, String> {
     let (reply, answer) = channel();
@@ -269,7 +268,7 @@ impl Tool for CreateCompanion {
             Err(e) => return ToolOutput::err(e),
         };
         // A check-in every morning unless it said otherwise.
-        c.extra.entry(CHECK_IN_FIELD.to_owned()).or_insert_with(|| Value::String("08:00".into()));
+        c.extra.entry(CHECK_IN_FIELD.to_owned()).or_insert_with(|| Value::String(CHECK_IN_AT.into()));
         output(request(&self.inbox, ctx.chat(), Op::Create { companion: Box::new(c) }, ctx.cancel_flag()))
     }
 }

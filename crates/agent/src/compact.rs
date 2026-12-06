@@ -746,6 +746,7 @@ mod tests {
             undoable: false,
             undone: false,
             attachments: vec![],
+            feedback: None,
         }
     }
 
@@ -782,6 +783,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            always_for: None,
         };
         stopped.steps = vec![step("Read notes.md", StepStatus::Done), step("Ran `make`", StepStatus::Failed)];
         // Stopped before it wrote or did anything: still there, still saying so.
@@ -835,6 +837,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            always_for: None,
         }
     }
 
@@ -1016,6 +1019,7 @@ mod tests {
             attachments: vec![],
             model_content: None,
             steps: vec![],
+            feedback: None,
         };
         let stats = byob_store::MessageStats { prompt_tokens: 100, completion_tokens: 10, elapsed_ms: 1000, model_calls: 3, context_tokens: 0 };
         let old = byob_store::MessageStats { model_calls: 0, ..stats };

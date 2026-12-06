@@ -5,7 +5,8 @@
 //!
 //! - `approval_waiting {entry, step, tool, title}`: an approval card waits for a person.
 //! - `approval_answered {entry, step, tool, answer, reason?}`: it was answered (`allow`,
-//!   `always`, `always_everywhere`, `deny`), or denied without one (`answer: "deny"` with
+//!   `always`, `always_everywhere`, `deny`; `replied` for a question card the user answered),
+//!   or denied without one (`answer: "deny"` with
 //!   `reason` `timeout`, nobody answered an unattended run's or companion wake's card in
 //!   time, or `stopped`).
 //! - `message_rewound {entry, old_text, new_text, removed_answer}`: the user went back to
@@ -28,6 +29,9 @@ pub(crate) const MAX_REMOVED_ANSWER_CHARS: usize = 4000;
 pub(crate) const REASON_TIMEOUT: &str = "timeout";
 /// `approval_answered`'s `reason` for a card whose turn was stopped.
 pub(crate) const REASON_STOPPED: &str = "stopped";
+
+/// `approval_answered`'s `answer` for a question card the user answered.
+pub(crate) const ANSWER_REPLIED: &str = "replied";
 
 /// An answer in the events' words.
 pub(crate) fn answer_word(a: ApprovalAnswer) -> &'static str {
@@ -108,6 +112,7 @@ mod tests {
             undone: false,
             attachments: vec![],
             actor: None,
+            feedback: None,
         }
     }
 

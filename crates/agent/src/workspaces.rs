@@ -285,20 +285,28 @@ impl Engine {
     }
 
     /// `ClientMsg::NewChat`: a new chat in `workspace`, else in the workspace of the chat
-    /// in view (or, for a chat without one, another chat without one), else in the default.
+    /// in view (or, for a chat without one, another chat without one), else in the default;
+    /// never in a companion's computer.
     pub(crate) fn new_chat(&mut self, client: ClientId, workspace: Option<String>) {
         let in_view_unattached = workspace.is_none() && self.client_chat(client).and_then(|c| self.chat_folder(&c)).is_some_and(|f| self.is_unattached(&f));
         if in_view_unattached {
             self.new_unattached_chat(client);
             return;
         }
+        // A companion's computer is its own: a new chat of yours never starts there (the
+        // default project instead), whether asked for or the one in view.
+        let theirs = |id: &str| self.workspaces.get(id).is_some_and(|w| w.extra.get(crate::companions::COMPUTER_FIELD).is_some_and(|v| !v.is_null()));
         let ws = match workspace {
             Some(id) if self.workspaces.get(&id).is_none() => {
                 self.notice(client, "that project no longer exists".into());
                 return;
             }
-            Some(id) => Some(id),
-            None => self.client_chat(client).and_then(|c| self.chat_folder(&c)).and_then(|f| self.workspaces.by_folder(&f).map(|w| w.id.clone())),
+            Some(id) => Some(id).filter(|id| !theirs(id)),
+            None => self
+                .client_chat(client)
+                .and_then(|c| self.chat_folder(&c))
+                .and_then(|f| self.workspaces.by_folder(&f).map(|w| w.id.clone()))
+                .filter(|id| !theirs(id)),
         };
         if let Some(c) = self.clients.get_mut(&client) {
             c.new_in = ws;
@@ -407,6 +415,23 @@ impl Engine {
             chat: chat_key.is_some(),
         };
         let levels = Levels { global: Some(&global), workspace: ws.as_ref().map(|w| &w.config), chat: own.as_ref() };
+        self.settle(levels, ws.as_ref().map(|w| w.id.as_str()), chat_key.as_deref(), keys)
+    }
+
+    /// [`Self::chat_settings`] of `chat` with its own model `profile` (a room's turn of a
+    /// companion with a model of its own).
+    pub(crate) fn chat_settings_with_profile(&self, chat: &str, profile: &str) -> ChatSettings {
+        let global = self.global_layer();
+        let ws = self.chat_folder(chat).and_then(|f| self.workspaces.by_folder(&f).cloned());
+        let mut own = self.workspaces.chat_config(chat).cloned().unwrap_or_default();
+        own.profile = Some(profile.to_owned());
+        let chat_key = self.scoped_key(&format!("chat:{chat}")).cloned();
+        let keys = Keys {
+            global: self.config.api_key.is_some(),
+            workspace: ws.as_ref().is_some_and(|w| self.scoped_key(&format!("workspace:{}", w.id)).is_some()),
+            chat: chat_key.is_some(),
+        };
+        let levels = Levels { global: Some(&global), workspace: ws.as_ref().map(|w| &w.config), chat: Some(&own) };
         self.settle(levels, ws.as_ref().map(|w| w.id.as_str()), chat_key.as_deref(), keys)
     }
 

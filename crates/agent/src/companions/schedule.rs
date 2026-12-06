@@ -77,31 +77,75 @@ pub(crate) fn clamp(r: &mut Routine, c: &Companion) {
     r.channels.retain(|ch| c.channels.contains(ch));
 }
 
+/// What a save says about a companion's check-in (`extra.check_in`, from a client or
+/// `create_companion`/`update_companion`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CheckIn {
+    /// Nothing: a new companion checks in at [`CHECK_IN_AT`]; an existing one keeps its own.
+    Keep,
+    /// Daily at this `HH:MM`.
+    At(String),
+    /// No check-in.
+    Off,
+}
+
+impl CheckIn {
+    /// Take the check-in a save asks for out of `extra` (it isn't kept there: its routine
+    /// is where it lives). `old`: what the saved companion's `extra` still says (a copy an
+    /// older byob kept), which a client sending it back doesn't ask for again.
+    pub(crate) fn take(extra: &mut serde_json::Map<String, serde_json::Value>, old: Option<&serde_json::Value>) -> Self {
+        let Some(v) = extra.remove(CHECK_IN_FIELD) else { return Self::Keep };
+        if old == Some(&v) {
+            return Self::Keep;
+        }
+        match v {
+            serde_json::Value::Null => Self::Off,
+            serde_json::Value::String(s) if companion::hh_mm(&s).is_some() => Self::At(s.trim().to_owned()),
+            _ => Self::Keep,
+        }
+    }
+}
+
+pub use byob_types::companion::CHECK_IN_FIELD;
+
 /// Companion `c` was saved (`created`: it's new), paused or woken: a new one gets its
-/// check-in; otherwise its routines are kept within it.
-pub(crate) fn on_saved(e: &mut Engine, c: &Companion, created: bool) {
+/// check-in (at `check_in`'s time, or none when it's off); a save that names a time moves
+/// its check-in there (made again if it was gone), one that turns it off deletes it; its
+/// routines are kept within it.
+pub(crate) fn on_saved(e: &mut Engine, c: &Companion, created: bool, check_in: &CheckIn) {
+    let id = check_in_id(&c.id);
+    // Never in place of a routine that isn't its own.
+    if e.routines.list.get(&id).is_some_and(|r| r.companion.as_deref() != Some(c.id.as_str())) {
+        log::warn!("companion {}: the routine {id} isn't its own; its check-in isn't touched", c.id);
+    } else {
+        match (check_in, e.routines.list.get(&id).cloned()) {
+            (CheckIn::Off, Some(_)) => {
+                if let Err(err) = e.delete_routine(&id) {
+                    log::warn!("companion {}: couldn't delete its check-in: {err}", c.id);
+                }
+            }
+            (CheckIn::At(at), Some(mut r)) => {
+                let mut moved = false;
+                for t in &mut r.when {
+                    if let Trigger::Schedule { at: a, .. } = t {
+                        at.clone_into(a);
+                        moved = true;
+                    }
+                }
+                if !moved {
+                    r.when.push(daily(c, at));
+                }
+                r.enabled = true;
+                if let Err(err) = e.save_routine(r, None) {
+                    log::warn!("companion {}: couldn't move its check-in: {err}", c.id);
+                }
+            }
+            (CheckIn::At(at), None) => make_check_in(e, c, at),
+            (CheckIn::Keep, None) if created => make_check_in(e, c, CHECK_IN_AT),
+            _ => {}
+        }
+    }
     if created {
-        let id = check_in_id(&c.id);
-        // Never in place of a routine that isn't its own.
-        if e.routines.list.get(&id).is_some_and(|r| r.companion.as_deref() != Some(c.id.as_str())) {
-            log::warn!("companion {}: the routine {id} isn't its own; no check-in made", c.id);
-            return;
-        }
-        let zone = c.quiet.as_ref().and_then(|q| q.zone.clone());
-        let r = Routine {
-            id,
-            name: CHECK_IN_NAME.into(),
-            instructions: CHECK_IN.into(),
-            when: vec![Trigger::Schedule { rule: "FREQ=DAILY".into(), at: CHECK_IN_AT.into(), zone, start: None }],
-            project: c.project.clone(),
-            tell: Tell::Found,
-            missed: Missed::Once,
-            companion: Some(c.id.clone()),
-            ..Routine::default()
-        };
-        if let Err(err) = e.save_routine(r, None) {
-            log::warn!("companion {}: couldn't make its check-in: {err}", c.id);
-        }
         return;
     }
     let owned: Vec<Routine> = e.routines.list.items().iter().filter(|r| r.companion.as_deref() == Some(c.id.as_str())).cloned().collect();
@@ -121,6 +165,30 @@ pub(crate) fn on_saved(e: &mut Engine, c: &Companion, created: bool) {
     }
 }
 
+/// A daily schedule at `at` in companion `c`'s zone.
+fn daily(c: &Companion, at: &str) -> Trigger {
+    let zone = c.quiet.as_ref().and_then(|q| q.zone.clone());
+    Trigger::Schedule { rule: "FREQ=DAILY".into(), at: at.to_owned(), zone, start: None }
+}
+
+/// Make companion `c`'s check-in, daily at `at`.
+fn make_check_in(e: &mut Engine, c: &Companion, at: &str) {
+    let r = Routine {
+        id: check_in_id(&c.id),
+        name: CHECK_IN_NAME.into(),
+        instructions: CHECK_IN.into(),
+        when: vec![daily(c, at)],
+        project: c.project.clone(),
+        tell: Tell::Found,
+        missed: Missed::Once,
+        companion: Some(c.id.clone()),
+        ..Routine::default()
+    };
+    if let Err(err) = e.save_routine(r, None) {
+        log::warn!("companion {}: couldn't make its check-in: {err}", c.id);
+    }
+}
+
 /// Companion `id` was deleted: its check-in and watches go (their chats stay).
 pub(crate) fn on_deleted(e: &mut Engine, id: &str) {
     let owned: Vec<String> = e.routines.list.items().iter().filter(|r| r.companion.as_deref() == Some(id)).map(|r| r.id.clone()).collect();
@@ -135,6 +203,14 @@ pub(crate) fn on_deleted(e: &mut Engine, id: &str) {
 /// The engine's tick: forget routine runs whose wake will never start (its companion was
 /// paused or ran out of wakes while it waited), and post digests a busy home chat held.
 pub(crate) fn tick(e: &mut Engine, now_ms: i64) {
+    // Quiet hours began or ended: clients hold (or let go of) its notifications by what the
+    // engine says (`CompanionState::quiet_until`), so they hear it.
+    let quiet: std::collections::BTreeSet<String> =
+        e.companions.list.companions.iter().filter(|c| e.companion_quiet(&c.id, now_ms)).map(|c| c.id.clone()).collect();
+    if quiet != e.companions.quiet {
+        e.companions.quiet = quiet;
+        e.broadcast_companions();
+    }
     if !e.routines.waking.is_empty() {
         let gone: Vec<String> =
             e.routines.waking.iter().filter(|(_, w)| w.wake.is_some_and(|wid| !e.companions.wakes.is_queued(wid))).map(|(id, _)| id.clone()).collect();

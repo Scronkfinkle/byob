@@ -427,9 +427,11 @@ impl Engine {
 
     /// Engine event `event` in `chat`: to the backends that subscribed.
     pub(crate) fn emit(&mut self, chat: &str, event: &str, data: Value) {
+        // Which companion it's about, if any (asked once).
+        let actor = if self.companions.list.companions.is_empty() { None } else { self.actor_of_event(chat, &data) };
         // What happens in a companion's chats may count as feedback (see `companions::learn`).
-        if !self.companions.list.companions.is_empty() && self.actor_of_chat(chat).is_some() {
-            crate::companions::learn::observe(self, chat, event, &data);
+        if let Some(a) = &actor {
+            crate::companions::learn::observe(self, a, chat, event, &data);
         }
         if self.ext.as_ref().is_none_or(|e| e.backends.is_empty()) {
             return;
@@ -446,8 +448,9 @@ impl Engine {
         if let (Some(o), Value::Object(d)) = (msg.as_object_mut(), data) {
             o.extend(d);
         }
-        // In a companion's chat (or its turn): which companion (13.25+).
-        if let (Some(actor), Some(o)) = (self.actor_of_chat(chat), msg.as_object_mut()) {
+        // In a companion's chat (or its turn, or about its message in a room): which
+        // companion (13.25+).
+        if let (Some(actor), Some(o)) = (actor, msg.as_object_mut()) {
             o.entry("actor").or_insert(Value::String(actor));
         }
         for b in subs {

@@ -851,6 +851,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            always_for: None,
         };
         let entry = Entry {
             actor: None,
@@ -865,6 +866,7 @@ mod tests {
             undoable: false,
             undone: false,
             attachments: vec![],
+            feedback: None,
         };
         let t = vec![entry];
         assert_eq!(answer(&t, ws, "charts/c.chart.json"), MediaContent::Chart { spec });
@@ -952,6 +954,7 @@ mod tests {
             undoable: false,
             undone: false,
             attachments: vec![],
+            feedback: None,
         }
     }
 

@@ -508,7 +508,7 @@ fn deleting_a_companion_keeps_its_files_and_home_chat() {
     let work = w.activity("wren").iter().find(|i| i.kind == "woke").and_then(|i| i.chat.clone()).unwrap();
     let files = w.home.path().join("companions").join("wren").join("files");
     std::fs::write(files.join("keep.md"), "mine").unwrap();
-    w.tell(ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: false });
+    w.tell(ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: false, forget: false });
     w.wait(|m| matches!(m, ServerMsg::ChatDeleted { id } if *id == work).then_some(()));
     w.companions_where(<[CompanionView]>::is_empty);
     assert_eq!(w.store().chat(&home).unwrap().unwrap().origin, None, "an ordinary chat now");

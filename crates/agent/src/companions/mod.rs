@@ -84,8 +84,6 @@ impl ActorTurn {
 }
 
 /// A message from a companion appended to a chat without a turn ([`Engine::post_update`]).
-// A seam: the heartbeat, rooms and learning (wave 2) use what this doesn't yet.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Update {
     /// The companion it's from.
@@ -142,6 +140,8 @@ pub(crate) struct Companions {
     pub(crate) learning: learn::Learning,
     /// Who speaks next in rooms, open hand-offs ([`rooms`]).
     pub(crate) rooms: rooms::Rooms,
+    /// Those in their quiet hours at the last tick (clients hear when that changes).
+    pub(crate) quiet: std::collections::BTreeSet<String>,
 }
 
 impl Companions {
@@ -159,6 +159,7 @@ impl Companions {
             last_active: BTreeMap::new(),
             learning: learn::Learning::default(),
             rooms: rooms::Rooms::default(),
+            quiet: std::collections::BTreeSet::new(),
         };
         // Wakes in the last day count toward the budget after a restart too.
         let ids: Vec<String> = c.list.companions.iter().map(|x| x.id.clone()).collect();
@@ -227,6 +228,25 @@ impl Engine {
             (None, None) => return None,
         };
         self.companion(&id).is_some().then_some(id)
+    }
+
+    /// The companion an engine event in `chat` (with `data`) is about: the chat's (see
+    /// [`Self::actor_of_chat`]), else, in a room's chat, the one whose message its `entry` is
+    /// (or, for the user's message, the one that answered it).
+    pub(crate) fn actor_of_event(&self, chat: &str, data: &Value) -> Option<String> {
+        if let Some(a) = self.actor_of_chat(chat) {
+            return Some(a);
+        }
+        let entry = data.get("entry").and_then(Value::as_u64)?;
+        let live = self.live.get(chat)?;
+        let at = live.entries.iter().position(|x| x.id == entry)?;
+        let after = live.entries.get(at..)?;
+        let first = after.first()?;
+        let who = match first.role {
+            byob_protocol::EntryRole::User => after.iter().skip(1).take_while(|x| x.role != byob_protocol::EntryRole::User).find_map(|x| x.actor.clone()),
+            _ => first.actor.clone(),
+        }?;
+        self.companion(&who).is_some().then_some(who)
     }
 
     /// The running turn `entry`'s companion turn, if it is one.
@@ -309,6 +329,7 @@ impl Engine {
             next_wake: schedule::next_wake(self, &c.id),
             last_active: self.companions.last_active.get(&c.id).copied(),
             wakes_today: self.companions.wakes.today(&c.id, now),
+            quiet_until: schedule::quiet_until(self, &c.id, now),
         };
         let routines = self.routines.list.items().iter().filter(|r| r.companion.as_deref() == Some(c.id.as_str())).map(|r| r.id.clone()).collect();
         CompanionView { companion: c.clone(), state, routines }
@@ -392,6 +413,8 @@ impl Engine {
         let now = self.now_ms();
         let existing = (!c.id.is_empty()).then(|| self.companion(&c.id).cloned()).flatten();
         let created = existing.is_none();
+        // Its check-in time lives in its routine, not with it.
+        let check_in = schedule::CheckIn::take(&mut c.extra, existing.as_ref().and_then(|o| o.extra.get(schedule::CHECK_IN_FIELD)));
         match &existing {
             None => {
                 if self.companions.list.companions.len() >= MAX_COMPANIONS {
@@ -456,7 +479,7 @@ impl Engine {
             }
         }
         let saved = self.companion(&c.id).cloned().unwrap_or(c);
-        schedule::on_saved(self, &saved, created);
+        schedule::on_saved(self, &saved, created, &check_in);
         self.broadcast_companions();
         self.broadcast_workspaces();
         Ok(saved)
@@ -604,8 +627,10 @@ impl Engine {
 
     /// Delete companion `id`. Its files and memory stay; its computer becomes an ordinary
     /// project; its chats become ordinary chats (`keep_chats`), or its work chats are deleted
-    /// and its home chat stays as an ordinary chat.
-    pub(crate) fn delete_companion(&mut self, id: &str, keep_chats: bool) -> Result<String, String> {
+    /// and its home chat stays as an ordinary chat. `forget`: nothing of it stays: its notes,
+    /// activity and feedback, its computer (project and files) and all its chats go too (a
+    /// chat still stopping stays, as an ordinary chat).
+    pub(crate) fn delete_companion(&mut self, id: &str, keep_chats: bool, forget: bool) -> Result<String, String> {
         let c = self.companion(id).cloned().ok_or_else(|| format!("there's no {} {id:?}", words::ONE))?;
         // Its own work stops; queued wakes go.
         self.companions.wakes.forget(id);
@@ -613,9 +638,14 @@ impl Engine {
         for chat in &running {
             self.stop_chat(chat);
         }
+        // All of it goes: its home chat isn't made again once deleted.
+        if forget && let Some(slot) = self.companions.list.companion_mut(id) {
+            slot.home = None;
+        }
         for chat in self.companion_chats(id) {
             let home = c.home.as_deref() == Some(chat.id.as_str());
-            if keep_chats || home || self.chat_busy(&chat.id) || chat.pinned_at.is_some() {
+            let keep = !forget && (keep_chats || home || chat.pinned_at.is_some());
+            if keep || self.chat_busy(&chat.id) {
                 match self.store.set_chat_origin(&chat.id, None) {
                     Ok(()) => self.chat_changed(&chat.id),
                     Err(e) => log::warn!("companion {id}: couldn't free its chat {}: {e}", chat.id),
@@ -624,12 +654,19 @@ impl Engine {
                 log::warn!("companion {id}: couldn't delete its chat {}: {e}", chat.id);
             }
         }
-        if let Some(p) = c.project.as_deref()
-            && self.workspaces.get(p).is_some_and(|w| w.extra.get(COMPUTER_FIELD).and_then(Value::as_str) == Some(id))
-            && let Err(e) = self.workspaces.set_extra(p, COMPUTER_FIELD, None)
-        {
-            log::warn!("companion {id}: couldn't free its computer: {e}");
+        let own_computer =
+            c.project.as_deref().filter(|p| self.workspaces.get(p).is_some_and(|w| w.extra.get(COMPUTER_FIELD).and_then(Value::as_str) == Some(id)));
+        if let Some(p) = own_computer.map(str::to_owned) {
+            if forget {
+                self.forget_computer(&p);
+            } else if let Err(e) = self.workspaces.set_extra(&p, COMPUTER_FIELD, None) {
+                log::warn!("companion {id}: couldn't free its computer: {e}");
+            }
         }
+        if forget {
+            self.forget_companion_data(id);
+        }
+        rooms::companion_deleted(self, id);
         self.companions.list.companions.retain(|x| x.id != id);
         for r in &mut self.companions.list.rooms {
             r.members.retain(|m| m != id);
@@ -643,7 +680,57 @@ impl Engine {
         self.refresh_folder_stats();
         self.broadcast_companions();
         self.broadcast_workspaces();
+        if forget {
+            return Ok(format!("Deleted the {} {:?} with its notes, history, files and chats.", words::ONE, c.name));
+        }
         Ok(format!("Deleted the {} {:?} (its files and chats stay).", words::ONE, c.name))
+    }
+
+    /// A deleted companion's computer `project` goes: the project (its chats are gone
+    /// already) and its folder.
+    fn forget_computer(&mut self, project: &str) {
+        let row = match self.workspaces.remove(project) {
+            Ok(row) => row,
+            Err(e) => {
+                log::warn!("couldn't remove a deleted {}'s computer {project}: {e}", words::ONE);
+                return;
+            }
+        };
+        self.set_scoped_key(&format!("workspace:{project}"), None);
+        byob_tools::sandbox::set_linked(&row.folder, &[]);
+        for c in self.clients.values_mut().filter(|c| c.new_in.as_deref() == Some(project)) {
+            c.new_in = None;
+        }
+        // Only a folder byob made for it, under its data folder.
+        let ours = self.companions.data.as_ref().unwrap_or(&self.companions.scratch).clone();
+        let folder = row.folder.canonicalize().unwrap_or(row.folder);
+        if folder.starts_with(ours.canonicalize().unwrap_or(ours))
+            && let Err(e) = std::fs::remove_dir_all(&folder)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("couldn't delete {}: {e}", folder.display());
+        }
+    }
+
+    /// What byob keeps of companion `id` besides its computer goes: its activity, feedback
+    /// and what it learned (`<data>/companions/<id>`), and its notes (`<config>/companions/<id>`).
+    fn forget_companion_data(&mut self, id: &str) {
+        if !companion::id_ok(id) {
+            return;
+        }
+        self.companions.logs.remove(id);
+        learn::forget(self, id);
+        let mut dirs = vec![self.companions.data.as_ref().unwrap_or(&self.companions.scratch).join(id)];
+        if let Some(p) = &self.paths {
+            dirs.push(p.config_dir.join("companions").join(id));
+        }
+        for d in dirs {
+            if let Err(e) = std::fs::remove_dir_all(&d)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("couldn't delete {}: {e}", d.display());
+            }
+        }
     }
 
     pub(crate) fn set_companion_awake(&mut self, id: &str, awake: bool) -> Result<(), String> {
@@ -655,9 +742,13 @@ impl Engine {
         let saved = c.clone();
         self.companions.list.save().map_err(|e| format!("couldn't save the {}: {e}", words::ONE))?;
         if !awake {
+            // Paused: what it does on its own stops now, and nothing waits to start.
             self.companions.wakes.forget(id);
+            for chat in self.companions.wakes.chats_of(id) {
+                self.stop_chat(&chat);
+            }
         }
-        schedule::on_saved(self, &saved, false);
+        schedule::on_saved(self, &saved, false, &schedule::CheckIn::Keep);
         self.broadcast_companions();
         Ok(())
     }
@@ -666,7 +757,7 @@ impl Engine {
     pub(crate) fn companion_client_msg(&mut self, client: ClientId, msg: ClientMsg) {
         let result = match msg {
             ClientMsg::SaveCompanion { companion } => self.save_companion(companion).map(|_| ()),
-            ClientMsg::DeleteCompanion { id, keep_chats } => self.delete_companion(&id, keep_chats).map(|_| ()),
+            ClientMsg::DeleteCompanion { id, keep_chats, forget } => self.delete_companion(&id, keep_chats, forget).map(|_| ()),
             ClientMsg::SetCompanionAwake { id, awake } => self.set_companion_awake(&id, awake),
             ClientMsg::WakeCompanion { id, text } => {
                 let wake = Wake::new(WakeCause::Manual { text: text.trim().to_owned() }, WakeChat::NewRun);
@@ -706,7 +797,7 @@ impl Engine {
                 let c = self.save_companion(apply(current)?)?;
                 Ok(format!("Updated the {} {:?}.", words::ONE, c.name))
             }
-            Op::Delete { id } => self.delete_companion(&id, true),
+            Op::Delete { id } => self.delete_companion(&id, true, false),
             Op::List => Ok(self.companions_text()),
             Op::UpdateGoal { goal, status, progress } => {
                 let chat = chat.ok_or("update_goal only works in a companion's own chat")?;
@@ -787,6 +878,21 @@ impl Engine {
         Some(ActorTurn { companion: id, attendance: Attendance::Attended, wake: None })
     }
 
+    /// The settings of a turn of `actor` in `chat`: the chat's, but in a room the speaking
+    /// companion's own model (its saved model, else its computer's).
+    pub(crate) fn turn_settings(&self, chat: &str, actor: Option<&ActorTurn>) -> crate::workspaces::ChatSettings {
+        let profile = actor.filter(|_| rooms::is_room_chat(self, chat)).and_then(|a| self.companion(&a.companion)).and_then(|c| {
+            c.model
+                .clone()
+                .or_else(|| c.project.as_deref().and_then(|p| self.workspaces.get(p)).and_then(|w| w.config.profile.clone()))
+                .filter(|m| self.profiles.contains_key(m))
+        });
+        match profile {
+            Some(p) => self.chat_settings_with_profile(chat, &p),
+            None => self.chat_settings(Some(chat), None),
+        }
+    }
+
     /// Fill the companion parts of a prompt's inputs (its persona) for a turn of `actor`.
     pub(crate) fn fill_actor(&self, inputs: &mut crate::hooks::PromptInputs, actor: Option<&str>) {
         inputs.actor = actor.map(str::to_owned);
@@ -831,6 +937,8 @@ impl Engine {
             step.title.clone(),
             Some(step.id),
         );
+        // A wake that waits for the user leaves its slot to one that would work.
+        self.start_queued_wakes();
         self.broadcast_companions();
     }
 
@@ -895,6 +1003,9 @@ impl Engine {
                         None,
                     );
                 }
+                // A reflection or a hand-off that didn't report did its work all the same
+                // (what it learned, its result in the chat it came from): not "nothing new".
+                WakeStatus::Quiet if matches!(outcome.cause, WakeCause::Reflect | WakeCause::HandOff { .. }) => {}
                 other => {
                     let word = other.word();
                     self.activity(
@@ -926,7 +1037,6 @@ impl Engine {
     /// Append a message from a companion to `chat` without a turn (a digest, a hand-off's
     /// result), saved and shown; later turns see it as context. Refused while a reply runs
     /// there (it would land inside that reply's turn).
-    #[allow(dead_code)] // a seam: digests and hand-offs (wave 2) post with it
     pub(crate) fn post_update(&mut self, chat: &str, update: Update) -> Result<u64, String> {
         if self.store.chat(chat).ok().flatten().is_none() {
             return Err("that chat no longer exists".into());

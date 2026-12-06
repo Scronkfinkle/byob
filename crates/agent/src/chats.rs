@@ -121,6 +121,7 @@ pub fn entry(m: StoredMessage, step_ids: &AtomicU64) -> Option<Entry> {
         // Step media isn't stored (see `restore_step_files`); attachments are.
         attachments: m.attachments.into_iter().map(|a| MediaRef::new(a.path, a.size)).collect(),
         actor: m.actor,
+        feedback: m.feedback,
     })
 }
 
@@ -156,6 +157,7 @@ fn step(s: byob_store::Step, step_ids: &AtomicU64) -> Step {
         delegation: None,
         ask: None,
         views,
+        always_for: None,
     }
 }
 
@@ -430,6 +432,7 @@ mod tests {
                 // A plugin's view this build has no renderer for: kept as it is.
                 View { kind: "sheets.grid".into(), v: 3, data: json!({"rows": [[1, 2]]}), fallback: "a grid".into(), owner: None },
             ],
+            always_for: None,
         };
         let new = new_step(&live);
         let stored = byob_store::Step {
@@ -490,6 +493,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            always_for: None,
         };
         let new = new_step(&s);
         let stored = byob_store::Step {

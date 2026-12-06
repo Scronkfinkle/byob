@@ -126,6 +126,8 @@ pub use routines::{Clock, system_clock};
 pub const FLUSH_EVERY: Duration = Duration::from_millis(250);
 /// Chats in the first page of the list sent to a client when it says hello.
 const FIRST_PAGE: usize = 50;
+/// [`Step::always_for`] on a routine run's card.
+pub const ALWAYS_FOR_ROUTINE: &str = "this routine";
 
 /// Everything the engine starts with.
 #[derive(Clone)]
@@ -1909,7 +1911,13 @@ impl Engine {
             return;
         }
         let Some(Pending { entry, mut step, reply, child, .. }) = self.pending.remove(&step_id) else { return };
+        // As for an approval: a companion's wake works again (its time counts, its slot,
+        // "Waiting for you" lets go of it), and plugins hear it was answered.
+        self.companion_answered(entry);
         self.routine_answered(entry);
+        if let Some(c) = self.turns.get(&entry).map(|t| t.chat.clone()) {
+            plugin_events::approval_answered(self, &c, entry, step_id, &step.tool, plugin_events::ANSWER_REPLIED, None);
+        }
         let text = limits::prefix(text, byob_protocol::MAX_ANSWER_CHARS).to_owned();
         if let Some(c) = step.ask.as_mut().and_then(|a| a.choice.as_mut()) {
             c.answer = Some(text.clone());
@@ -1956,8 +1964,15 @@ impl Engine {
         // answer those, not ones made in ordinary chats ("Always, everywhere"). A companion's
         // own work likewise: its grants (and a watch's routine's), or a stored one where its
         // unattended mode wouldn't refuse.
+        // A task another companion handed it: never its own "Always" grants (they were given
+        // for its own work), and a stored one only where both companions would take it.
         let unattended = run.actor.as_ref().filter(|a| a.unattended()).map(|a| a.companion.clone());
+        let handed = self.companions.wakes.handed_off(entry);
         let granted = match (unattended.as_deref(), run.routine.as_deref()) {
+            (Some(c), _) if handed => {
+                let by = companions::rooms::handed_by(self, entry);
+                stored && self.companion_takes_grants(c, step.access) && by.is_none_or(|b| self.companion_takes_grants(&b, step.access))
+            }
             (Some(c), r) => {
                 self.companion_grants(c, &step.tool)
                     || r.is_some_and(|r| self.routine_grants(r, &step.tool))
@@ -1967,6 +1982,12 @@ impl Engine {
             (None, None) => stored,
         };
         let always = step.ask.as_ref().map(|a| a.always);
+        // Where "Always" would land, for the card's words.
+        let always_for = match (&unattended, &run.routine) {
+            (Some(c), _) => self.companion(c).map(|c| c.name.clone()),
+            (None, Some(_)) => Some(ALWAYS_FOR_ROUTINE.to_owned()),
+            (None, None) => None,
+        };
         match permissions::decide_ask(&run.policy, granted, step.access, always) {
             permissions::Gate::Allow => {
                 let _ = reply.send(turn::Verdict::Allow);
@@ -1976,6 +1997,7 @@ impl Engine {
             }
             permissions::Gate::Ask => {
                 step.status = StepStatus::Waiting;
+                step.always_for = always_for;
                 self.settle_step(entry, child, step.clone());
                 let title = step.title.clone();
                 let asked_at = self.now_ms();
@@ -2075,6 +2097,7 @@ impl Engine {
             undone: false,
             attachments,
             actor: m.actor.clone(),
+            feedback: None,
         };
         if let Some(live) = self.live.get_mut(chat) {
             live.entries.push(entry.clone());
@@ -2164,8 +2187,9 @@ impl Engine {
         let actor = self.resolve_actor(&chat, &text, run.as_ref());
         // A turn freezes the user's drafts: the model sees them as they are.
         self.drafts.retain(|(c, _), _| *c != chat);
-        // The chat's settings: global, then its workspace's, then its own.
-        let settings = self.chat_settings(Some(&chat), None);
+        // The chat's settings: global, then its workspace's, then its own (in a room, the
+        // speaking companion's model).
+        let settings = self.turn_settings(&chat, actor.as_ref());
         let llm = self.llm_for(&settings.inference).map_err(|e| format!("inference URL is invalid: {e}"))?;
         let eff = &settings.effective;
         let mut plan = self.endpoints.plan_with(&settings.inference, eff.tool_mode.value);

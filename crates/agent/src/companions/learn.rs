@@ -148,6 +148,11 @@ fn learner<'a>(e: &'a mut Engine, id: &str) -> &'a mut Learner {
     e.companions.learning.by.entry(id.to_owned()).or_insert_with(|| Learner::open(dir))
 }
 
+/// Companion `id` is gone with everything of it: what byob read of its feedback goes too.
+pub(crate) fn forget(e: &mut Engine, id: &str) {
+    e.companions.learning.by.remove(id);
+}
+
 /// Companion `id`'s memory file (the memory plugin's companion scope).
 fn memory_file(e: &Engine, id: &str) -> Option<PathBuf> {
     let config = e.paths.as_ref().map(|p| p.config_dir.clone())?;
@@ -249,15 +254,90 @@ pub(crate) fn feedback(e: &mut Engine, chat: &str, entry: u64, signal: &str, tex
         .or_else(|| e.actor_of_chat(chat))
         .ok_or_else(|| format!("feedback is for a {}'s messages, and this chat isn't one's", companion::words::ONE))?;
     let excerpt = if found.role == EntryRole::Assistant { found.content.clone() } else { String::new() };
-    record(e, &id, chat, entry, signal, text, &excerpt)?;
+    // A thumb and then why (or a second thumb) on the same message is one piece of feedback.
+    let signal = match fold(e, &id, chat, entry, signal, text)? {
+        Some(folded) => folded,
+        None => {
+            record(e, &id, chat, entry, signal, text, &excerpt)?;
+            signal.to_owned()
+        }
+    };
+    if THUMBS.contains(&signal.as_str()) && found.feedback.as_deref() != Some(signal.as_str()) {
+        keep_thumb(e, chat, entry, &signal);
+    }
     e.emit(chat, "feedback", json!({"entry": entry, "signal": signal, "text": text.trim(), "actor": id}));
     Ok(())
 }
 
-/// Engine event `event` (with `data`) in companion chat `chat`: a message the user went back
+/// The signals that are a thumb on a message.
+const THUMBS: [&str; 2] = ["up", "down"];
+/// The signals the user gives on a message (a thumb, a note), which later ones fold into.
+const GIVEN: [&str; 3] = ["up", "down", "note"];
+
+/// Fold feedback (`signal`, `text`) on entry `entry` of `chat` into companion `id`'s latest
+/// line about the same message, if one is still to be reflected on: the latest thumb wins
+/// (a note keeps the thumb), and a why fills in or replaces the text. Returns the line's
+/// signal, or `None` when there's nothing to fold into.
+fn fold(e: &mut Engine, id: &str, chat: &str, entry: u64, signal: &str, text: &str) -> Result<Option<String>, String> {
+    if !GIVEN.contains(&signal) {
+        return Ok(None);
+    }
+    let at = e.now_ms();
+    let l = learner(e, id);
+    // Lines a reflection has (or is being given) stay as they were.
+    let given = l.reflecting.as_ref().map_or(l.cursor.reflected, |r| r.upto.max(l.cursor.reflected));
+    let same = |v: &Value| {
+        v["chat"].as_str() == Some(chat)
+            && v["entry"].as_u64() == Some(entry)
+            && v["signal"].as_str().is_some_and(|s| GIVEN.contains(&s))
+            && v["n"].as_u64().is_some_and(|n| n > given)
+    };
+    let Some(mut line) = l.log.all().into_iter().rev().find(|v| same(v)) else { return Ok(None) };
+    let old_signal = line["signal"].as_str().unwrap_or_default().to_owned();
+    let new_signal = if signal == "note" && THUMBS.contains(&old_signal.as_str()) { old_signal.clone() } else { signal.to_owned() };
+    line["signal"] = json!(new_signal);
+    if !text.trim().is_empty() {
+        line["text"] = json!(cut(text.trim(), MAX_TEXT_CHARS));
+    }
+    line["at"] = json!(at);
+    let n = line["n"].as_u64();
+    if !l.log.replace_last(|v| v["n"].as_u64() == n && same(v), &line).map_err(|err| format!("couldn't keep the feedback: {err}"))? {
+        return Ok(None);
+    }
+    // The activity says it again only when the thumb turned.
+    if new_signal != old_signal {
+        let body = line["text"].as_str().unwrap_or_default().to_owned();
+        e.activity(
+            id,
+            ActivityItem {
+                at,
+                kind: "feedback".into(),
+                title: signal_label(&new_signal),
+                body: cut(&body, 300),
+                chat: Some(chat.to_owned()),
+                status: Some(new_signal.clone()),
+            },
+        );
+    }
+    Ok(Some(new_signal))
+}
+
+/// Keep `signal` as the latest thumb on entry `entry` of `chat` (saved with it; every window
+/// showing the chat hears).
+fn keep_thumb(e: &mut Engine, chat: &str, entry: u64, signal: &str) {
+    if let Err(err) = e.store.set_message_feedback(crate::chats::message_id(entry), Some(signal)) {
+        log::warn!("couldn't keep the thumb on a message of {chat}: {err}");
+    }
+    if let Some(x) = e.live.get_mut(chat).and_then(|l| l.entries.iter_mut().rev().find(|x| x.id == entry)) {
+        x.feedback = Some(signal.to_owned());
+    }
+    e.send_viewers(chat, byob_protocol::ServerMsg::EntryFeedback { id: entry, feedback: Some(signal.to_owned()) });
+}
+
+/// Engine event `event` (with `data`) about companion `id` in `chat`: a message the user went back
 /// and rewrote, a reply whose changes they undid, a step they denied (not one nobody answered,
 /// nor one of a stopped turn) count as feedback.
-pub(crate) fn observe(e: &mut Engine, chat: &str, event: &str, data: &Value) {
+pub(crate) fn observe(e: &mut Engine, id: &str, chat: &str, event: &str, data: &Value) {
     let s = |k: &str| data.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
     let entry = data.get("entry").and_then(Value::as_u64).unwrap_or(0);
     let (signal, text, excerpt) = match event {
@@ -270,8 +350,7 @@ pub(crate) fn observe(e: &mut Engine, chat: &str, event: &str, data: &Value) {
         }
         _ => return,
     };
-    let Some(id) = e.actor_of_chat(chat) else { return };
-    if let Err(err) = record(e, &id, chat, entry, signal, &text, &excerpt) {
+    if let Err(err) = record(e, id, chat, entry, signal, &text, &excerpt) {
         log::warn!("companion {id}: {err}");
     }
 }

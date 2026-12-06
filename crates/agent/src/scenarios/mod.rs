@@ -28,6 +28,7 @@
 
 mod channels;
 mod chats;
+mod companion_fixes;
 mod companion_heartbeat;
 mod companion_learning;
 mod companion_phone;

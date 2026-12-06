@@ -126,6 +126,11 @@ fn room_of<'a>(e: &'a Engine, chat: &str) -> Option<&'a Room> {
     e.companions.list.rooms.iter().find(|r| r.chat.as_deref() == Some(chat))
 }
 
+/// Whether `chat` is a room's.
+pub(crate) fn is_room_chat(e: &Engine, chat: &str) -> bool {
+    room_of(e, chat).is_some()
+}
+
 /// A companion's name (its id if it's gone).
 fn name_of(e: &Engine, id: &str) -> String {
     e.companion(id).map_or_else(|| id.to_owned(), |c| c.name.clone())
@@ -202,20 +207,62 @@ fn make_room_chat(e: &mut Engine, room: &Room) -> Result<String, String> {
     Ok(chat)
 }
 
-/// `ClientMsg::DeleteRoom`: the room goes; its chat stays as an ordinary chat.
+/// `ClientMsg::DeleteRoom`: the room goes for good, with its chat and what waited to go there
+/// (companions still to answer, hand-off results not posted yet). Refused while a reply runs
+/// in it.
 pub(crate) fn delete_room(e: &mut Engine, id: &str) -> Result<(), String> {
     let room = e.companions.list.room(id).cloned().ok_or_else(|| format!("there's no {} {id:?}", words::ROOM))?;
+    if room.chat.as_deref().is_some_and(|c| e.chat_busy(c)) {
+        return Err(format!("a reply is running in the {}; stop it first", words::ROOM));
+    }
     e.companions.list.rooms.retain(|r| r.id != id);
     e.companions.list.save().map_err(|err| format!("couldn't delete the {}: {err}", words::ROOM))?;
     if let Some(chat) = room.chat.as_deref() {
-        e.companions.rooms.pending.remove(chat);
-        match e.store.set_chat_origin(chat, None) {
-            Ok(()) => e.chat_changed(chat),
-            Err(err) => log::warn!("room {id}: couldn't free its chat: {err}"),
+        forget_chat(e, chat);
+        if e.store.chat(chat).ok().flatten().is_some()
+            && let Err(err) = e.remove_chat(chat)
+        {
+            log::warn!("room {id}: couldn't delete its chat: {err}");
         }
+        e.refresh_folder_stats();
+        e.broadcast_workspaces();
     }
     e.broadcast_companions();
     Ok(())
+}
+
+/// What rooms keep for `chat` goes: companions still to answer there, results held for it, and
+/// hand-offs from it no longer report back.
+fn forget_chat(e: &mut Engine, chat: &str) {
+    let r = &mut e.companions.rooms;
+    r.pending.remove(chat);
+    r.held.retain(|(c, _)| c != chat);
+    r.sent.remove(chat);
+    for h in r.handoffs.values_mut().filter(|h| h.origin_chat == chat) {
+        h.report_back = false;
+    }
+}
+
+/// Companion `gone` was deleted: rooms left with no member go too (a room needs one).
+pub(crate) fn companion_deleted(e: &mut Engine, gone: &str) {
+    let empty: Vec<String> = e.companions.list.rooms.iter().filter(|r| r.members.iter().all(|m| m == gone)).map(|r| r.id.clone()).collect();
+    for id in empty {
+        if let Some(chat) = e.companions.list.room(&id).and_then(|r| r.chat.clone()) {
+            e.stop_chat(&chat);
+            // A reply still running there: the room goes, its chat stays as an ordinary one.
+            if e.chat_busy(&chat) {
+                forget_chat(e, &chat);
+                e.companions.list.rooms.retain(|r| r.id != id);
+                if e.store.set_chat_origin(&chat, None).is_ok() {
+                    e.chat_changed(&chat);
+                }
+                continue;
+            }
+        }
+        if let Err(err) = delete_room(e, &id) {
+            log::warn!("room {id}: couldn't delete it with its last member: {err}");
+        }
+    }
 }
 
 /// The companions `text` @mentions among `members` (ids, with their names), in the order
@@ -402,9 +449,19 @@ pub(crate) fn persona_extra(e: &Engine, chat: &str, actor: &str) -> Option<Strin
 }
 
 /// Tools companion `actor`'s turns in `chat` get: `hand_off`, while there's another companion
-/// to hand to.
-pub(crate) fn actor_tools(e: &mut Engine, actor: &str, _chat: &str) -> Vec<Arc<dyn byob_tools::Tool>> {
-    if e.companions.list.companions.iter().any(|c| c.id != actor) { vec![Arc::new(HandOffTool { inbox: e.inbox.clone() })] } else { Vec::new() }
+/// to hand to (in a room, another member).
+pub(crate) fn actor_tools(e: &mut Engine, actor: &str, chat: &str) -> Vec<Arc<dyn byob_tools::Tool>> {
+    let others = match room_of(e, chat) {
+        Some(r) => r.members.iter().any(|m| m != actor && e.companion(m).is_some()),
+        None => e.companions.list.companions.iter().any(|c| c.id != actor),
+    };
+    if others { vec![Arc::new(HandOffTool { inbox: e.inbox.clone() })] } else { Vec::new() }
+}
+
+/// Who handed the task turn `entry` works on (a companion's id), if it's a hand-off.
+pub(crate) fn handed_by(e: &Engine, entry: u64) -> Option<String> {
+    let wake = e.actor_of_turn(entry)?.wake?;
+    e.companions.rooms.handoffs.get(&wake).map(|h| h.from.clone())
 }
 
 /// A companion's turn ended: a hand-off's result goes back where it came from, results held
@@ -554,10 +611,24 @@ pub(crate) fn hand_off(e: &mut Engine, chat: Option<&str>, to: &str, task: &str,
     let from = actor.companion.clone();
     let from_name = name_of(e, &from);
     let want = to.trim().trim_start_matches('@').trim();
-    let target = e.companions.list.companions.iter().find(|c| c.id == want || c.name.eq_ignore_ascii_case(want)).map(|c| (c.id.clone(), c.name.clone()));
+    // In a room, only to its other members.
+    let members = room_of(e, chat).map(|r| r.members.clone());
+    let may_take = |id: &str| id != from && members.as_ref().is_none_or(|m| m.iter().any(|x| x == id));
+    let target = e
+        .companions
+        .list
+        .companions
+        .iter()
+        .filter(|c| c.id == from || may_take(&c.id))
+        .find(|c| c.id == want || c.name.eq_ignore_ascii_case(want))
+        .map(|c| (c.id.clone(), c.name.clone()));
     let Some((target, target_name)) = target else {
-        let others: Vec<String> = e.companions.list.companions.iter().filter(|c| c.id != from).map(|c| c.name.clone()).collect();
-        return Err(format!("there's no {} called {:?}; you can hand tasks to: {}", words::ONE, cut(want, 60), others.join(", ")));
+        let others: Vec<String> = e.companions.list.companions.iter().filter(|c| may_take(&c.id)).map(|c| c.name.clone()).collect();
+        let place = if members.is_some() { format!(" in this {}", words::ROOM) } else { String::new() };
+        if others.is_empty() {
+            return Err(format!("there's no {} called {:?}{place}, and nobody else to hand tasks to", words::ONE, cut(want, 60)));
+        }
+        return Err(format!("there's no {} called {:?}{place}; you can hand tasks to: {}", words::ONE, cut(want, 60), others.join(", ")));
     };
     if target == from {
         return Err("you can't hand a task to yourself: do it, or hand it to someone else".into());
@@ -580,6 +651,12 @@ pub(crate) fn hand_off(e: &mut Engine, chat: Option<&str>, to: &str, task: &str,
     e.companions.rooms.may_send(chat, now)?;
     let mut wake = Wake::new(WakeCause::HandOff { from: from_name.clone(), origin_chat: chat.to_owned(), depth }, WakeChat::NewRun);
     wake.text = task_message(&from_name, task, report_back);
+    // A task can't do more than the one who handed it may do on its own: the stricter of the
+    // two companions' rules (and, see `Engine::gate`, never the taker's "Always" grants).
+    wake.cap = e.companion(&from).map(|c| {
+        let eff = e.chat_settings(Some(chat), None).effective;
+        e.companion_policy(c, super::Attendance::Unattended, &eff)
+    });
     let ticket = e.wake_companion(&target, wake)?;
     e.companions.rooms.sent_now(chat, now);
     e.companions.rooms.remember(

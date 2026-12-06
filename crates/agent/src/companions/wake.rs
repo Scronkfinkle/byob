@@ -1,13 +1,14 @@
 //! Wakes: a companion works on its own, in an unattended turn not tied to a routine ("Check
 //! in now", its morning check-in, a plugin's trigger, a hand-off from another companion).
 //!
-//! - **Where.** A new work chat under it (titled `Wren · Check-in · Fri 8:00 AM`), its home
-//!   chat, or a given chat ([`WakeChat`]). The turn has its persona, its unattended policy,
+//! - **Where.** A new work chat under it (titled `Wren · Check-in · Fri 8:00 AM`,
+//!   [`WakeChat`]). The turn has its persona, its unattended policy,
 //!   a note that nobody is watching ([`super::persona::unattended_note`]), and `report`,
 //!   `text_me` and `update_goal` besides what the caller adds.
-//! - **How many.** One wake per companion at a time and at most [`MAX_WAKES_RUNNING`] over all
-//!   companions (apart from routines' runs, so neither starves the other); the others wait in
-//!   order, at most [`MAX_QUEUED`] per companion. A wake whose chat is busy waits too.
+//! - **How many.** One wake per companion at a time and at most [`MAX_WAKES_RUNNING`] working
+//!   over all companions (apart from routines' runs, so neither starves the other; one waiting
+//!   for the user doesn't count); the others wait in order, at most [`MAX_QUEUED`] per
+//!   companion. A wake whose chat is busy waits too.
 //! - **Budget.** At most `budget.wakes_per_day` in any 24 hours: beyond it a wake is skipped
 //!   and noted in its activity. A wake that works longer than `budget.run_minutes` (time
 //!   waiting for an approval left out) is stopped and ends "ran too long". An approval of a
@@ -42,8 +43,6 @@ pub const RAN_TOO_LONG: &str = "it was still working past its time budget, so by
 pub const NOBODY_ANSWERED: &str = "nobody answered within 12 hours (you were working on your own), so it didn't run. Don't try it again now: carry on without it, and if the user needs to do it themselves, say so with report.";
 
 /// What woke a companion.
-// A seam: the heartbeat, rooms and learning (wave 2) use what this doesn't yet.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WakeCause {
     /// "Check in now", with what the user asked (empty: a check-in).
@@ -102,16 +101,10 @@ impl WakeCause {
 }
 
 /// Where a wake works.
-// A seam: the heartbeat, rooms and learning (wave 2) use what this doesn't yet.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WakeChat {
     /// A new work chat under the companion.
     NewRun,
-    /// Its home chat.
-    Home,
-    /// This chat.
-    Chat(String),
 }
 
 /// A wake to start.
@@ -124,6 +117,8 @@ pub(crate) struct Wake {
     pub(crate) routine: Option<String>,
     /// Tools the caller adds for this wake.
     pub(crate) tools: Vec<Arc<dyn byob_tools::Tool>>,
+    /// Rules it works within besides its companion's (a hand-off: the handing one's).
+    pub(crate) cap: Option<crate::permissions::Policy>,
 }
 
 impl Wake {
@@ -134,7 +129,7 @@ impl Wake {
             WakeCause::Reflect => "Look back at the feedback since your last reflection and keep what you learn in your memory.".to_owned(),
             _ => "Check in: look at your goals and watches, see whether anything needs doing or telling, and do it.".to_owned(),
         };
-        Self { cause, text, chat, routine: None, tools: Vec::new() }
+        Self { cause, text, chat, routine: None, tools: Vec::new(), cap: None }
     }
 }
 
@@ -149,8 +144,6 @@ pub(crate) struct WakeTicket {
 }
 
 /// How a companion's turn ended.
-// A seam: the heartbeat, rooms and learning (wave 2) use what this doesn't yet.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WakeStatus {
     Reported,
@@ -259,6 +252,11 @@ impl Wakes {
         }
     }
 
+    /// Wakes going now that work (not waiting for the user): what takes a slot.
+    pub(crate) fn working(&self) -> usize {
+        self.active.values().filter(|a| a.waiting == 0).count()
+    }
+
     pub(crate) fn running(&self, id: &str) -> bool {
         self.active.values().any(|a| a.companion == id)
     }
@@ -267,9 +265,19 @@ impl Wakes {
         self.queue.iter().filter(|q| q.companion == id).count()
     }
 
+    /// Whether turn `entry` is a wake doing a task another companion handed it.
+    pub(crate) fn handed_off(&self, entry: u64) -> bool {
+        self.active.get(&entry).is_some_and(|a| matches!(a.cause, WakeCause::HandOff { .. }))
+    }
+
     /// Wake `wid` waits for a slot still.
     pub(crate) fn is_queued(&self, wid: u64) -> bool {
         self.queue.iter().any(|q| q.id == wid)
+    }
+
+    /// The chats companion `id`'s wakes work in now.
+    pub(crate) fn chats_of(&self, id: &str) -> Vec<String> {
+        self.active.values().filter(|a| a.companion == id).map(|a| a.chat.clone()).collect()
     }
 
     /// Drop companion `id`'s waiting wakes.
@@ -361,13 +369,11 @@ impl Engine {
 
     /// A slot is free for companion `id`'s `wake`.
     fn can_start(&self, id: &str, wake: &Wake) -> bool {
-        if self.companions.wakes.running(id) || self.companions.wakes.active.len() >= MAX_WAKES_RUNNING {
+        if self.companions.wakes.running(id) || self.companions.wakes.working() >= MAX_WAKES_RUNNING {
             return false;
         }
         match &wake.chat {
             WakeChat::NewRun => true,
-            WakeChat::Home => self.companion(id).and_then(|c| c.home.as_deref()).is_none_or(|h| !self.chat_busy(h)),
-            WakeChat::Chat(c) => !self.chat_busy(c),
         }
     }
 
@@ -378,11 +384,6 @@ impl Engine {
         let zone = c.quiet.as_ref().and_then(|q| q.zone.clone());
         let chat = match &wake.chat {
             WakeChat::NewRun => self.new_companion_chat(id, &run_title(&c.name, &wake.cause, zone.as_deref(), now)),
-            WakeChat::Home => self.companion_home(id),
-            WakeChat::Chat(chat) => match self.store.chat(chat).ok().flatten() {
-                Some(_) => Ok(chat.clone()),
-                None => Err("that chat no longer exists".to_owned()),
-            },
         };
         let chat = match chat {
             Ok(c) => c,
@@ -399,6 +400,9 @@ impl Engine {
         let mut policy = self.companion_policy(&c, Attendance::Unattended, &eff);
         if let Some(r) = wake.routine.as_deref().and_then(|r| self.routines.list.get(r)) {
             policy = policy.tighter(crate::routines::run_policy(r.allowed));
+        }
+        if let Some(cap) = wake.cap {
+            policy = policy.tighter(cap);
         }
         let setup = crate::RunSetup {
             routine: wake.routine.clone(),
@@ -467,7 +471,7 @@ impl Engine {
     pub(crate) fn start_queued_wakes(&mut self) {
         let mut i = 0;
         while i < self.companions.wakes.queue.len() {
-            if self.companions.wakes.active.len() >= MAX_WAKES_RUNNING {
+            if self.companions.wakes.working() >= MAX_WAKES_RUNNING {
                 return;
             }
             let Some(q) = self.companions.wakes.queue.get(i) else { return };

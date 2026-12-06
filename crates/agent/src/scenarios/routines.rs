@@ -355,8 +355,10 @@ fn always_on_a_runs_card_lets_the_routines_later_runs_go_on() {
     let chat = chat.unwrap();
     // The person opens the run (the notification would) and answers its card.
     w.open_chat(&chat);
-    let card =
-        w.seen.entries.iter().flat_map(|e| &e.steps).find(|s| s.tool == "write_file" && s.status == StepStatus::Waiting).map(|s| s.id).expect("the card");
+    let card = w.seen.entries.iter().flat_map(|e| &e.steps).find(|s| s.tool == "write_file" && s.status == StepStatus::Waiting).expect("the card");
+    // Its card says where "Always" lands (not "in this chat").
+    assert_eq!(card.always_for.as_deref(), Some(crate::ALWAYS_FOR_ROUTINE));
+    let card = card.id;
     w.tell(ClientMsg::Approve { step: card, answer: ApprovalAnswer::Always });
     let runs = w.finished(&r.id);
     assert_eq!(runs[0].status, RunStatus::Quiet);
