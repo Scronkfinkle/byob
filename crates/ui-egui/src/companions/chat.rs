@@ -152,6 +152,44 @@ pub fn feedback_row(ui: &mut Ui, t: &Tokens, entry: &Entry, known: &Known) {
     }
 }
 
+/// What its home chat shows before anything was said: its avatar, name and what it's for,
+/// what it's doing, and a few things to ask. Returns the prompt picked.
+pub fn home_intro(ui: &mut Ui, t: &Tokens, v: &byob_protocol::companions::CompanionView) -> Option<String> {
+    let c = &v.companion;
+    let mut picked = None;
+    let now = crate::sidebar::now_ms();
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.25).max(t.pad(12.0)));
+        avatar::avatar(ui, &c.look, &c.name, 64.0, Some(super::shown_status(v)));
+        ui.add_space(t.pad(8.0));
+        ui.label(RichText::new(&c.name).heading().color(t.text_strong));
+        if !c.about.is_empty() {
+            ui.add_space(t.pad(4.0));
+            ui.set_max_width(ui.available_width().min(520.0));
+            ui.label(RichText::new(&c.about).color(t.text_dim));
+        }
+        let status = super::status_line(v, now, None);
+        if !status.is_empty() {
+            ui.add_space(t.pad(4.0));
+            ui.label(RichText::new(status).small().color(t.text_faint));
+        }
+        ui.add_space(t.pad(14.0));
+        ui.label(RichText::new(format!("This is your chat with {}. Say hi, or try:", c.name)).color(t.text_dim));
+        ui.add_space(t.pad(6.0));
+        for prompt in HOME_STARTERS {
+            let button = egui::Button::new(RichText::new(prompt).color(t.text)).corner_radius(t.round(8.0));
+            if ui.add(button).clicked() {
+                picked = Some(prompt.to_owned());
+            }
+            ui.add_space(t.pad(4.0));
+        }
+    });
+    picked
+}
+
+/// The things to ask in an empty home chat.
+pub const HOME_STARTERS: [&str; 2] = ["What are you working on?", "What have you found for me so far?"];
+
 #[cfg(test)]
 mod tests {
     use super::*;

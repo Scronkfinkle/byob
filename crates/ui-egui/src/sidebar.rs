@@ -2354,7 +2354,7 @@ impl Sidebar {
     }
 
     /// The companions, above the chats: an avatar each with its status ring, its name, and
-    /// what it's doing; a click opens its home chat. At most [`ROSTER_MAX`], then "All
+    /// what it's doing; a click opens its page (Talk there opens its home chat). At most [`ROSTER_MAX`], then "All
     /// companions". Folds like the other sections.
     fn roster_section(&mut self, ui: &mut Ui, t: &Tokens, narrow: bool) {
         use byob_protocol::companions::{CompanionStatus, words};
@@ -2400,7 +2400,7 @@ impl Sidebar {
                     ui.painter().circle_filled(pos2(av.right(), av.top() + 1.0), 3.0, t.accent);
                 }
             }
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Talk to {}", c.name));
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{}'s page", c.name));
             if resp.clicked() {
                 self.requests.push(Request::OpenCompanion(c.id.clone()));
                 self.after_pick(narrow);

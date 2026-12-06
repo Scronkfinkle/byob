@@ -485,6 +485,11 @@ impl Companions {
             .collect()
     }
 
+    /// The companion whose home chat `chat` is.
+    pub fn home_of(&self, chat: &str) -> Option<&CompanionView> {
+        self.items.iter().find(|v| v.companion.home.as_deref() == Some(chat))
+    }
+
     /// Chat `chat` was opened: its companion's news counts as seen.
     pub fn seen_chat(&mut self, chat: &str) {
         let ids: Vec<String> = self

@@ -129,7 +129,8 @@ fn open_chat(fake: &Fake, chat: ChatSummary, entries: Vec<Entry>) {
 }
 
 /// Without the engine's cap there's no Companions row; with it, the row and a roster of
-/// avatars and names, and a roster row opens that companion's home chat.
+/// avatars and names, and a roster row opens that companion's page (not a chat: a new
+/// companion's home chat is still empty).
 #[test]
 fn the_nav_row_and_roster_follow_the_cap() {
     let ctx = egui::Context::default();
@@ -144,8 +145,31 @@ fn the_nav_row_and_roster_follow_the_cap() {
     assert!(has(&drawn, "Wren") && has(&drawn, "Robin"), "{:?}", names(&drawn));
     assert!(has(&drawn, "working"), "Robin's status in the roster");
     sent(&fake);
-    click_text(&ctx, &mut app, 1100.0, "Wren");
-    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "home-wren")), "its home chat");
+    let page = click_text(&ctx, &mut app, 1100.0, "Wren");
+    assert!(!sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { .. })), "no chat opens");
+    assert_eq!(app.page, Page::Companions);
+    assert!(has(&page, "Talk") && has(&page, "Goals"), "its page: {:?}", names(&page));
+}
+
+/// A home chat with nothing said yet introduces its companion and offers things to ask,
+/// instead of a blank chat; a click sends one.
+#[test]
+fn an_empty_home_chat_introduces_its_companion() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    open_chat(&fake, summary("home-wren", "Wren", Some("companion:wren")), vec![]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&drawn, "Keeps an eye on the garden club mail."), "what it's for: {:?}", names(&drawn));
+    assert!(has(&drawn, "This is your chat with Wren"), "{:?}", names(&drawn));
+    assert!(!has(&drawn, "Ask anything to get started"), "not the blank chat");
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, crate::companions::chat::HOME_STARTERS[0]);
+    assert!(
+        sent(&fake).iter().any(|m| matches!(m, ClientMsg::SendMessage { text, .. } if text == crate::companions::chat::HOME_STARTERS[0])),
+        "the starter is sent"
+    );
 }
 
 /// The engine's list fills the page: a card each with its status line, Talk and Check in

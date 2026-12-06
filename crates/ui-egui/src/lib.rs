@@ -1759,7 +1759,7 @@ impl ByobApp {
                 }
                 sidebar::Request::Routines => self.open_routines(None),
                 sidebar::Request::Companions => self.open_companions(None),
-                sidebar::Request::OpenCompanion(id) => self.talk_to(&id),
+                sidebar::Request::OpenCompanion(id) => self.open_companions(Some(&id)),
                 sidebar::Request::LeavePage => self.page = Page::Chat,
                 sidebar::Request::Help => self.begin_chat_with("How do I ".to_owned()),
                 sidebar::Request::Feedback => ctx.open_url(egui::OpenUrl::new_tab("https://github.com/Scronkfinkle/byob/issues")),
@@ -1963,6 +1963,15 @@ impl ByobApp {
     /// endpoint stopped answering, else an invitation.
     fn empty_chat(&mut self, ui: &mut egui::Ui) {
         let t = self.tokens;
+        // A companion's home chat before anything was said: who it is and what to ask, not
+        // a blank chat.
+        let home = self.sidebar.current().and_then(|c| self.companions.home_of(&c.id)).cloned();
+        if let Some(v) = home {
+            if let Some(prompt) = companions::chat::home_intro(ui, &t, &v) {
+                self.start_with(prompt);
+            }
+            return;
+        }
         let view = connect::empty_view(self.state.as_ref());
         let Some(state) = self.state.as_ref() else {
             ui.centered_and_justified(|ui| theme::spinner(ui, &t, None));
