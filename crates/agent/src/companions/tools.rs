@@ -89,6 +89,9 @@ pub(crate) fn apply(mut c: Companion, args: &Value) -> Result<Companion, String>
     if let Some(a) = args.get("about").and_then(Value::as_str) {
         a.clone_into(&mut c.about);
     }
+    if let Some(a) = args.get("tagline").and_then(Value::as_str) {
+        a.clone_into(&mut c.tagline);
+    }
     if let Some(goals) = args.get("goals") {
         let Some(list) = goals.as_array() else { return Err("goals is a list of short sentences".into()) };
         let mut out = Vec::new();
@@ -171,6 +174,10 @@ fn card(c: &Companion) -> Vec<(String, String)> {
         look.push_str(&format!(", \u{201c}{}\u{201d}", c.look.glyph));
     }
     let mut fields = vec![(words::TITLE_ONE.to_owned(), c.name.trim().to_owned()), ("Looks".to_owned(), look)];
+    let line = c.line();
+    if !line.is_empty() {
+        fields.push(("In a line".to_owned(), line));
+    }
     if !c.about.trim().is_empty() {
         fields.push(("What it's for".to_owned(), c.about.trim().to_owned()));
     }
@@ -198,6 +205,7 @@ fn params(create: bool) -> Value {
     let mut props = json!({
         "name": {"type": "string", "description": "Its name, short and friendly (\"Wren\"); at most 40 characters, not one another companion has."},
         "about": {"type": "string", "description": "Who it is and what it's for, in a few sentences: what to keep an eye on, how to talk. Written as a description of it (\"You keep an eye on…\")."},
+        "tagline": {"type": "string", "description": "What it's for in one plain line, said of it (\"Watches the club mail\"); no ids."},
         "goals": {"type": "array", "items": {"type": "string"}, "description": "Its goals, each a short sentence (at most 12): what it keeps working toward."},
         "icon": {"type": "string", "description": "A Phosphor icon name for its avatar (bird, leaf, books, flower, coffee, robot, sparkle, …)."},
         "color": {"type": "string", "description": "Its color, #rrggbb; omit for one made from its name."},
@@ -209,7 +217,7 @@ fn params(create: bool) -> Value {
         "model": {"type": "string", "description": "A saved model's id; omit for the default model."},
     });
     if create {
-        json!({"type": "object", "properties": props, "required": ["name", "about"]})
+        json!({"type": "object", "properties": props, "required": ["name", "tagline", "about"]})
     } else {
         props["id"] = json!({"type": "string", "description": "The companion's id (list_companions shows them)."});
         json!({"type": "object", "properties": props, "required": ["id"]})
@@ -304,6 +312,7 @@ impl Tool for UpdateCompanion {
             .filter(|(k, _)| match k.as_str() {
                 k if k == words::TITLE_ONE => true,
                 "Looks" => has("icon") || has("color") || has("shape") || has("glyph"),
+                "In a line" => has("tagline"),
                 "What it's for" => has("about"),
                 "Goals" => has("goals"),
                 "On its own it can" | "It can't" => has("may_do_alone"),
@@ -474,8 +483,8 @@ mod tests {
         assert!(c.reaches(CHANNEL_PHONE) && c.reaches(CHANNEL_DESKTOP));
         let fields = card(&c);
         let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, ["Companion", "Looks", "What it's for", "Goals", "On its own it can", "It can't", "Reaches you"]);
-        assert!(fields[5].1.contains("asks you first"), "{:?}", fields[5]);
+        assert_eq!(keys, ["Companion", "Looks", "In a line", "What it's for", "Goals", "On its own it can", "It can't", "Reaches you"]);
+        assert!(fields[6].1.contains("asks you first"), "{:?}", fields[6]);
         assert!(apply(Companion::default(), &json!({"may_do_alone": "yolo"})).is_err());
         assert!(apply(Companion::default(), &json!({"check_in": "25:00"})).is_err());
         assert!(apply(Companion::default(), &json!({"goals": "one"})).is_err());
@@ -485,5 +494,21 @@ mod tests {
         let after = apply(c, &json!({"goals": ["watch the club mail", "Find a shed"]})).unwrap().validated().unwrap();
         assert_eq!((after.goals[0].id.as_str(), after.goals[0].progress.as_str()), ("g1", "read 3 mails"));
         assert_eq!(after.goals[1].text, "Find a shed");
+    }
+
+    /// A companion made in a chat takes a short plain line for under its name; the persona
+    /// the model writes ("You help with…") stays its `about`.
+    #[test]
+    fn create_takes_a_tagline() {
+        let params = params(true);
+        assert!(params["properties"]["tagline"].is_object());
+        assert!(params["required"].as_array().is_some_and(|r| r.iter().any(|v| v == "tagline")));
+        let args = json!({"name": "Juniper", "tagline": "Shed kits and my knee plan", "about": "You help with the user's home projects and fitness."});
+        let c = apply(Companion::default(), &args).unwrap().validated().unwrap();
+        assert_eq!((c.tagline.as_str(), c.line().as_str()), ("Shed kits and my knee plan", "Shed kits and my knee plan"));
+        assert!(card(&c).iter().any(|(k, v)| k == "In a line" && v == "Shed kits and my knee plan"));
+        // Without one, a line said of it, not to it.
+        let c = apply(Companion::default(), &json!({"name": "Juniper", "about": "You help with the user's home projects."})).unwrap().validated().unwrap();
+        assert_eq!(c.line(), "Helps with your home projects.");
     }
 }

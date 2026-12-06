@@ -1374,7 +1374,7 @@ impl Tool for UpdateAgenda {
                     "op": {"type": "string", "enum": ["add", "update", "done", "drop", "list"]},
                     "id": {"type": "string", "description": "The item's id (like a1), except for add and list."},
                     "title": {"type": "string", "description": "What to do, in a short line."},
-                    "why": {"type": "string", "description": "Why it helps the user: the goal, note or chat it comes from."},
+                    "why": {"type": "string", "description": "Why it helps the user, in plain words: name a goal or chat by its words, never its id."},
                     "chat": {"type": "string", "description": "The id of the user's chat it came from, if it did."},
                     "findings": {"type": "string", "description": "What you found so far (at most 2000 characters)."},
                     "status": {"type": "string", "enum": ["open", "doing", "done", "dropped"]}

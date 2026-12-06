@@ -76,7 +76,8 @@ pub const PROTOCOL_MINOR: u32 = 28;
 // 27 — what companions found for you: `ClientMsg::ListCompanionFound`, `ServerMsg::CompanionFound`
 // (cap `companion_found`), `ActivityItem::{entry, feedback}`.
 // 28 — companions' open questions wait for you: `CompanionState::questions`,
-// `ClientMsg::DismissCompanionQuestion` (cap `companion_questions`); `AgendaItem::last_run`.
+// `ClientMsg::DismissCompanionQuestion` (cap `companion_questions`); `AgendaItem::last_run`;
+// `Companion::tagline` (a line under its name), `companions::open_question`.
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";

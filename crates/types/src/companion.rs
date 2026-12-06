@@ -26,6 +26,8 @@ pub mod words {
     pub const WORKING: &str = "Working";
     pub const WAITING: &str = "Waiting for you";
     pub const NEEDS_YOU: &str = "Needs you";
+    /// It asked the user a question that's still open.
+    pub const ASKS: &str = "Asks you";
     pub const RESTING: &str = "Resting";
     pub const PAUSED: &str = "Paused";
     pub const QUIET: &str = "Quiet hours";
@@ -46,6 +48,8 @@ pub const CHECK_IN_FIELD: &str = "check_in";
 pub const MAX_GOALS: usize = 12;
 /// Longest `about` (bytes).
 pub const MAX_ABOUT_BYTES: usize = 4096;
+/// Longest tagline (characters); a longer one is cut.
+pub const MAX_TAGLINE_CHARS: usize = 100;
 /// Most rooms.
 pub const MAX_ROOMS: usize = 32;
 /// Most companions in one room.
@@ -126,6 +130,11 @@ pub struct Companion {
     /// Who it is, what it's for and how it talks (the persona), at most [`MAX_ABOUT_BYTES`].
     #[serde(default)]
     pub about: String,
+    /// What it's for in one short line, for the user to read under its name ("Keeps an eye
+    /// on the garden club mail"), at most [`MAX_TAGLINE_CHARS`]; empty: one made from
+    /// `about` ([`Companion::line`]). The persona stays in `about`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tagline: String,
     #[serde(default)]
     pub goals: Vec<Goal>,
     /// Its computer: the project (workspace id) it works in; the engine makes one when
@@ -182,6 +191,7 @@ impl Default for Companion {
             name: String::new(),
             look: Look::default(),
             about: String::new(),
+            tagline: String::new(),
             goals: Vec::new(),
             project: None,
             home: None,
@@ -500,12 +510,91 @@ pub fn new_id(name: &str, fallback: &str, taken: impl Fn(&str) -> bool) -> Strin
     (2..10_000u32).map(|n| format!("{base}-{n}")).find(|id| !taken(id)).unwrap_or_else(|| format!("{base}-{}", name.len()))
 }
 
-/// A color for a companion that didn't pick one: one of a few calm tones, by its name.
+/// The colors a companion may pick (the Spaces' own, and a few more).
+pub const COLORS: [&str; 10] = ["#3b82f6", "#16a34a", "#d97706", "#9333ea", "#e11d48", "#0891b2", "#64748b", "#c2410c", "#4d7c0f", "#db2777"];
+
+/// The calm tones a companion that didn't pick a color gets, by its name: no red, orange,
+/// amber or pink, which read as a warning or an error beside its status.
+pub const NAME_COLORS: [&str; 6] = ["#3b82f6", "#16a34a", "#9333ea", "#0891b2", "#64748b", "#4d7c0f"];
+
+/// A color for a companion that didn't pick one: one of [`NAME_COLORS`], by its name (case
+/// and spaces around it aside).
 pub fn derived_color(name: &str) -> String {
-    const TONES: [&str; 8] = ["#4f7cac", "#5a9e6f", "#b5754c", "#8a6bb8", "#c0566b", "#3f9a9a", "#a68a3d", "#6b7a8f"];
-    let h = name.to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
-    let i = usize::try_from(h).unwrap_or(0) % TONES.len();
-    TONES.get(i).copied().unwrap_or("#6b7a8f").to_owned()
+    let h = name.trim().to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
+    let i = usize::try_from(h).unwrap_or(0) % NAME_COLORS.len();
+    NAME_COLORS.get(i).copied().unwrap_or("#64748b").to_owned()
+}
+
+/// `s` on one line (runs of white space as one space), cut at a word to at most `max`
+/// characters with an ellipsis.
+pub fn one_line(s: &str, max: usize) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() <= max {
+        return s;
+    }
+    let cut: String = s.chars().take(max.saturating_sub(1)).collect();
+    let at_word = match cut.rfind(' ') {
+        Some(i) if i > cut.len() / 2 => cut.get(..i).unwrap_or(&cut),
+        _ => cut.as_str(),
+    };
+    format!("{}…", at_word.trim_end_matches([' ', ',', ';', ':', '-']))
+}
+
+/// The first sentence of `about`, said about the companion rather than to it, if it can be:
+/// "Wren keeps my reading list." is "Keeps my reading list."; "You help with the user's
+/// garden." is "Helps with your garden."; "You are a …" and other instructions aren't.
+fn about_line(about: &str, name: &str) -> Option<String> {
+    let first = about.lines().map(str::trim).find(|l| !l.is_empty())?;
+    // The first sentence: up to a full stop, question or exclamation mark followed by a space.
+    let end = first.char_indices().find(|&(i, c)| matches!(c, '.' | '!' | '?') && first.get(i + 1..).is_some_and(|r| r.is_empty() || r.starts_with(' ')));
+    let sentence = end.and_then(|(i, _)| first.get(..=i)).unwrap_or(first).trim();
+    let (lead, rest) = sentence.split_once(' ')?;
+    let lead_bare = lead.trim_end_matches([',', ':']);
+    let said = if lead_bare.eq_ignore_ascii_case("you") {
+        // "You help with …": its verb, said of it.
+        let (verb, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+        let verb = third_person(verb)?;
+        format!("{verb} {rest}")
+    } else if !name.trim().is_empty() && lead_bare.eq_ignore_ascii_case(name.trim()) && rest.starts_with(|c: char| c.is_lowercase()) {
+        rest.to_owned()
+    } else if matches!(lead_bare.to_ascii_lowercase().as_str(), "your" | "you're" | "as" | "act" | "be" | "always" | "never" | "do" | "don't" | "please") {
+        return None;
+    } else {
+        sentence.to_owned()
+    };
+    let said = to_you(&said);
+    let mut chars = said.trim().chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect())
+}
+
+/// Words a model wrote about "the user", said to the user: "the user's plan" is "your plan",
+/// "the user" is "you".
+pub fn to_you(s: &str) -> String {
+    s.replace("the user's", "your").replace("The user's", "Your").replace("the user", "you").replace("The user", "You")
+}
+
+/// "help" said of someone else: "helps" ("watch": "watches", "carry": "carries"); `None` for
+/// what isn't an action ("are", "will", "should", …).
+fn third_person(verb: &str) -> Option<String> {
+    let v = verb.to_lowercase();
+    if v.is_empty() || !v.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    if matches!(v.as_str(), "are" | "were" | "will" | "would" | "should" | "must" | "can" | "could" | "may" | "might" | "shall" | "need" | "do" | "don't") {
+        return None;
+    }
+    let said = if v == "have" {
+        "has".to_owned()
+    } else if v.ends_with('s') || v.ends_with("sh") || v.ends_with("ch") || v.ends_with('x') || v.ends_with('z') || v.ends_with('o') {
+        format!("{v}es")
+    } else if let Some(stem) = v.strip_suffix('y').filter(|s| !s.ends_with(['a', 'e', 'i', 'o', 'u'])) {
+        format!("{stem}ies")
+    } else {
+        format!("{v}s")
+    };
+    let mut c = said.chars();
+    Some(c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default())
 }
 
 fn color_ok(c: &str) -> bool {
@@ -571,6 +660,7 @@ impl Companion {
         self.id = self.id.trim().to_owned();
         self.name = self.name.split_whitespace().collect::<Vec<_>>().join(" ");
         self.about = self.about.trim().to_owned();
+        self.tagline = one_line(&self.tagline, MAX_TAGLINE_CHARS);
         if !self.id.is_empty() && !id_ok(&self.id) {
             return Err(format!("{:?} isn't a companion id", self.id.chars().take(80).collect::<String>()));
         }
@@ -670,6 +760,20 @@ impl Companion {
     /// Its color: its own, or one made from its name.
     pub fn color(&self) -> String {
         if self.look.color.is_empty() { derived_color(&self.name) } else { self.look.color.clone() }
+    }
+
+    /// What it's for in one short line, as the user reads it under its name: its tagline,
+    /// else the first sentence of `about` said about it ("You help with the user's garden"
+    /// reads "Helps with your garden"), else its first active goal; empty when there's none.
+    pub fn line(&self) -> String {
+        let tagline = one_line(&self.tagline, MAX_TAGLINE_CHARS);
+        if !tagline.is_empty() {
+            return tagline;
+        }
+        if let Some(said) = about_line(&self.about, &self.name) {
+            return one_line(&said, MAX_TAGLINE_CHARS);
+        }
+        self.active_goals().next().map(|g| one_line(&g.text, MAX_TAGLINE_CHARS)).unwrap_or_default()
     }
 
     /// It reaches the user on `channel`.
@@ -870,6 +974,45 @@ mod tests {
         let many = Room { members: (0..=MAX_ROOM_MEMBERS).map(|i| format!("c{i}")).collect(), ..r };
         let known: Vec<String> = (0..=MAX_ROOM_MEMBERS).map(|i| format!("c{i}")).collect();
         assert!(many.validated(&known.iter().map(String::as_str).collect::<Vec<_>>()).is_err());
+    }
+
+    /// Regression: the line under its name was the first line of its persona, which models
+    /// write as instructions ("You help with the user's home projects…").
+    #[test]
+    fn its_line_is_a_short_description_not_its_instructions() {
+        let c = |about: &str, tagline: &str| Companion { name: "Juniper".into(), about: about.into(), tagline: tagline.into(), ..Companion::default() };
+        let long = "You help with the user's home projects and fitness. You keep an eye out for good 8x10 garden shed kits.";
+        assert_eq!(c(long, "").line(), "Helps with your home projects and fitness.");
+        assert_eq!(c(long, "Shed kits and my knee").line(), "Shed kits and my knee", "its tagline first");
+        assert_eq!(c("Juniper keeps my reading list and suggests what to read next.", "").line(), "Keeps my reading list and suggests what to read next.");
+        assert_eq!(c("Keeps an eye on the garden club mail.", "").line(), "Keeps an eye on the garden club mail.");
+        assert_eq!(c("You watch the club mail", "").line(), "Watches the club mail");
+        assert_eq!(c("You carry my lists.", "").line(), "Carries my lists.");
+        // Instructions it can't say of it: its first goal, else nothing.
+        let mut odd = c("You are a friendly helper. Be brief.", "");
+        assert_eq!(odd.line(), "");
+        odd.goals = vec![Goal { text: "Find two good shed kits under $1,500".into(), ..Goal::default() }];
+        assert_eq!(odd.line(), "Find two good shed kits under $1,500");
+        assert_eq!(c("Your job: watch the mail.", "").line(), "");
+        // A goal a model wrote about "the user" reads as said to you on its page.
+        assert_eq!(to_you("Keep the user's running plan on track for the user"), "Keep your running plan on track for you");
+        // One short line, however it's written.
+        let t =
+            Companion { name: "A".into(), tagline: format!("  Keeps\nan eye {}", "on everything ".repeat(20)), ..Companion::default() }.validated().unwrap();
+        assert!(t.tagline.chars().count() <= MAX_TAGLINE_CHARS && !t.tagline.contains('\n') && t.tagline.ends_with('…'), "{:?}", t.tagline);
+        assert!(t.tagline.starts_with("Keeps an eye on"));
+    }
+
+    /// Regression: Juniper got red from its name, so "Resting" looked like an error.
+    #[test]
+    fn colors_from_names_are_never_warning_colors() {
+        for name in ["Juniper", "Wren", "Ada", "Robin", "Finch", "Sage", "Ivy", "Otto", "Pip", "Moss", "Hazel", "Fern"] {
+            let c = derived_color(name);
+            assert!(NAME_COLORS.contains(&c.as_str()), "{name}: {c}");
+            assert!(!["#e11d48", "#c2410c", "#d97706", "#db2777"].contains(&c.as_str()), "{name}: {c}");
+        }
+        assert!(NAME_COLORS.iter().all(|c| COLORS.contains(c)), "each one the New flow offers too");
+        assert_eq!(derived_color(" wren "), derived_color("Wren"));
     }
 
     #[test]

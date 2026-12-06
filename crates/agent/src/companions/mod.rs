@@ -1203,6 +1203,9 @@ impl Engine {
         let mut out = format!("{} (names, about and goals are the user's own words):\n", words::TITLE_MANY);
         for c in list {
             out.push_str(&format!("- {} ({}): {}\n", c.id, c.name, if c.awake { "awake" } else { "paused" }));
+            if !c.tagline.is_empty() {
+                out.push_str(&format!("  In a line: {}\n", cut(&c.tagline, 120)));
+            }
             if !c.about.is_empty() {
                 out.push_str(&format!("  About: {}\n", cut(&c.about, 300)));
             }
