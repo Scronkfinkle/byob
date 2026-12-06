@@ -165,6 +165,29 @@ pub(crate) struct Companions {
     pub(crate) quiet: std::collections::BTreeSet<String>,
     /// Their own work: agendas, runs, budgets ([`work`]).
     pub(crate) work: work::Work,
+    /// The questions each asked the user that may still be open (from `found.jsonl`).
+    questions: BTreeMap<String, Vec<Question>>,
+    /// Companions deleted with everything of them while a run of theirs was still stopping:
+    /// what's left of them goes once it has (`<data>/companions/leaving.json`, so a restart
+    /// finishes it).
+    pub(crate) leaving: Vec<Leaving>,
+}
+
+/// A question a companion posted for the user ([`Companions::questions`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Question {
+    at: i64,
+    chat: Option<String>,
+    entry: Option<u64>,
+}
+
+/// A companion deleted with everything of it, whose chats were still busy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Leaving {
+    id: String,
+    /// Its computer (a project), to go with it unless a chat of yours works there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
 }
 
 impl Companions {
@@ -185,16 +208,56 @@ impl Companions {
             rooms: rooms::Rooms::default(),
             quiet: std::collections::BTreeSet::new(),
             work: work::Work::default(),
+            questions: BTreeMap::new(),
+            leaving: Vec::new(),
         };
+        c.leaving = c.leaving_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         // Wakes in the last day count toward the budget after a restart too.
         let ids: Vec<String> = c.list.companions.iter().map(|x| x.id.clone()).collect();
         for id in ids {
-            let starts: Vec<i64> = c.log(&id).read_last(ACTIVITY_LINES, None).iter().filter(|v| v["kind"] == "woke").filter_map(|v| v["at"].as_i64()).collect();
+            // (Its own work's runs have a budget of their own.)
+            let starts: Vec<i64> =
+                c.log(&id).read_last(ACTIVITY_LINES, None).iter().filter(|v| wake::counts_as_wake(v)).filter_map(|v| v["at"].as_i64()).collect();
             c.wakes.restore_starts(&id, starts);
             let work = c.data.as_ref().filter(|_| companion::id_ok(&id)).map(|d| d.join(&id).join("work.json"));
             c.work.load(&id, work);
+            c.read_questions(&id);
         }
         c
+    }
+
+    /// Where the companions deleted while their run stopped are kept.
+    fn leaving_path(&self) -> Option<PathBuf> {
+        self.data.as_ref().map(|d| d.join("leaving.json"))
+    }
+
+    fn save_leaving(&self) {
+        let Some(path) = self.leaving_path() else { return };
+        let saved = if self.leaving.is_empty() {
+            std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        } else {
+            let text = serde_json::to_string_pretty(&self.leaving).unwrap_or_default();
+            path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text))
+        };
+        if let Err(e) = saved {
+            log::warn!("couldn't save {}: {e}", path.display());
+        }
+    }
+
+    /// Read again which questions companion `id` asked that may still be open.
+    fn read_questions(&mut self, id: &str) {
+        let items: Vec<Question> = self
+            .found_log(id)
+            .read_last(FOUND_LINES, None)
+            .iter()
+            .filter(|v| v["kind"] == "question" && !matches!(v["status"].as_str(), Some("dismissed" | "answered")))
+            .filter_map(|v| Some(Question { at: v["at"].as_i64()?, chat: v["chat"].as_str().map(str::to_owned), entry: v["entry"].as_u64() }))
+            .collect();
+        if items.is_empty() {
+            self.questions.remove(id);
+        } else {
+            self.questions.insert(id.to_owned(), items);
+        }
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<&Companion> {
@@ -355,10 +418,14 @@ impl Engine {
         let waiting = self.pending.values().filter(|p| turns.iter().any(|(e, _)| **e == p.entry)).count();
         let chat = turns.iter().find(|(_, t)| t.actor.as_ref().is_some_and(ActorTurn::unattended)).or(turns.first()).map(|(_, t)| t.chat.clone());
         let quiet = self.companion_quiet(&c.id, now);
+        let waiting = u32::try_from(waiting).unwrap_or(u32::MAX);
+        let questions = self.open_questions(&c.id, now);
         let state = CompanionState {
-            status: status_of(c, !turns.is_empty(), u32::try_from(waiting).unwrap_or(u32::MAX), quiet),
+            // A question it asked waits for you as an approval does.
+            status: status_of(c, !turns.is_empty(), waiting.saturating_add(questions), quiet),
             chat,
-            waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
+            waiting,
+            questions,
             next_wake: schedule::next_wake(self, &c.id),
             last_active: self.companions.last_active.get(&c.id).copied(),
             wakes_today: self.companions.wakes.today(&c.id, now),
@@ -366,6 +433,47 @@ impl Engine {
         };
         let routines = self.routines.list.items().iter().filter(|r| r.companion.as_deref() == Some(c.id.as_str())).map(|r| r.id.clone()).collect();
         CompanionView { companion: c.clone(), state, routines, agenda: work::agenda_view(self, &c.id), work: Some(work::state(self, c, now)) }
+    }
+
+    /// How many questions companion `id` asked are open at `now`: from the last few days,
+    /// still in its chat, not answered there and not set aside.
+    fn open_questions(&self, id: &str, now: i64) -> u32 {
+        let Some(list) = self.companions.questions.get(id) else { return 0 };
+        let open = list
+            .iter()
+            .filter(|q| now.saturating_sub(q.at) < byob_protocol::companions::QUESTION_OPEN_MS)
+            .filter(|q| {
+                let (Some(chat), Some(entry)) = (q.chat.as_deref(), q.entry) else { return true };
+                let msg = crate::chats::message_id(entry);
+                match self.store.message(msg) {
+                    Ok(Some(m)) if m.chat_id == chat => !self.store.user_wrote_after(chat, msg).unwrap_or(false),
+                    Ok(_) => false,
+                    Err(_) => true,
+                }
+            })
+            .count();
+        u32::try_from(open).unwrap_or(u32::MAX)
+    }
+
+    /// `ClientMsg::DismissCompanionQuestion`: "Not now" on the question companion `id` posted
+    /// at `at`. It stays in its chat and in what it found, set aside.
+    fn dismiss_question(&mut self, id: &str, at: i64) -> Result<(), String> {
+        if self.companion(id).is_none() {
+            return Err(format!("there's no {} {id:?}", words::ONE));
+        }
+        let is_it = |v: &Value| v["kind"] == "question" && v["at"].as_i64() == Some(at);
+        let found = self.companions.found_log(id).read_last(FOUND_LINES, None).into_iter().find(|v| is_it(v));
+        if let Some(mut v) = found {
+            v["status"] = Value::String("dismissed".into());
+            self.companions.found_log(id).replace_last(is_it, &v)?;
+        }
+        if let Some(list) = self.companions.questions.get_mut(id) {
+            list.retain(|q| q.at != at);
+        }
+        let items = self.found_page(id);
+        self.send_companion_clients(&ServerMsg::CompanionFound { companion: id.to_owned(), items });
+        self.broadcast_companions();
+        Ok(())
     }
 
     pub(crate) fn companions_msg(&self) -> ServerMsg {
@@ -498,6 +606,7 @@ impl Engine {
             match self.companions.found_log(&id).retain(|v| v.get("chat").and_then(Value::as_str) != Some(chat)) {
                 Ok(0) => {}
                 Ok(_) => {
+                    self.companions.read_questions(&id);
                     let items = self.found_page(&id);
                     self.send_companion_clients(&ServerMsg::CompanionFound { companion: id, items });
                 }
@@ -527,6 +636,7 @@ impl Engine {
                 let config = self.paths.as_ref().map(|p| p.config_dir.join("companions"));
                 let taken = |id: &str| {
                     self.companions.get(id).is_some()
+                        || self.companions.leaving.iter().any(|l| l.id == id)
                         || self.companions.data.as_ref().unwrap_or(&self.companions.scratch).join(id).exists()
                         || config.as_ref().is_some_and(|c| c.join(id).exists())
                 };
@@ -748,10 +858,15 @@ impl Engine {
         if forget && let Some(slot) = self.companions.list.companion_mut(id) {
             slot.home = None;
         }
+        // Everything goes: a chat of it still stopping goes once it has (with what's left of it).
+        let mut stopping = Vec::new();
         for chat in self.companion_chats(id) {
             let home = c.home.as_deref() == Some(chat.id.as_str());
             let keep = !forget && (keep_chats || home || chat.pinned_at.is_some());
-            if keep || self.chat_busy(&chat.id) {
+            let busy = self.chat_busy(&chat.id);
+            if forget && busy {
+                stopping.push(chat.id.clone());
+            } else if keep || busy {
                 match self.store.set_chat_origin(&chat.id, None) {
                     Ok(()) => self.chat_changed(&chat.id),
                     Err(e) => log::warn!("companion {id}: couldn't free its chat {}: {e}", chat.id),
@@ -762,19 +877,33 @@ impl Engine {
         }
         let own_computer =
             c.project.as_deref().filter(|p| self.workspaces.get(p).is_some_and(|w| w.extra.get(COMPUTER_FIELD).and_then(Value::as_str) == Some(id)));
-        // A chat still in its computer (one still stopping, or one of yours) keeps the project
-        // and its files, as an ordinary project.
+        // A chat of yours in its computer keeps the project and its files, as an ordinary
+        // project.
         let mut files_stay = false;
+        let leaving = forget && !stopping.is_empty();
         if let Some(p) = own_computer.map(str::to_owned) {
-            files_stay = forget && self.workspaces.get(&p).map(|w| w.folder.clone()).is_some_and(|f| self.chats_in(&f).map_or(true, |chats| !chats.is_empty()));
-            if forget && !files_stay {
+            files_stay = forget
+                && self
+                    .workspaces
+                    .get(&p)
+                    .map(|w| w.folder.clone())
+                    .is_some_and(|f| self.chats_in(&f).map_or(true, |chats| chats.iter().any(|x| !stopping.contains(x))));
+            if leaving && !files_stay {
+                // Its computer goes when its last run has stopped.
+            } else if forget && !files_stay {
                 self.forget_computer(&p);
             } else if let Err(e) = self.workspaces.set_extra(&p, COMPUTER_FIELD, None) {
                 log::warn!("companion {id}: couldn't free its computer: {e}");
             }
         }
         if forget {
-            self.forget_companion_data(id, files_stay);
+            self.forget_companion_data(id, files_stay || leaving);
+        }
+        if leaving {
+            let project = own_computer.filter(|_| !files_stay).map(str::to_owned);
+            self.companions.leaving.retain(|l| l.id != id);
+            self.companions.leaving.push(Leaving { id: id.to_owned(), project });
+            self.companions.save_leaving();
         }
         rooms::companion_deleted(self, id);
         self.companions.list.companions.retain(|x| x.id != id);
@@ -786,6 +915,7 @@ impl Engine {
         }
         self.companions.list.save().map_err(|e| format!("couldn't delete the {}: {e}", words::ONE))?;
         self.companions.last_active.remove(id);
+        self.companions.questions.remove(id);
         schedule::on_deleted(self, id);
         work::on_deleted(self, id);
         self.refresh_folder_stats();
@@ -798,10 +928,65 @@ impl Engine {
                 c.name
             ));
         }
+        if leaving {
+            return Ok(format!(
+                "Deleted the {} {:?} with its notes, history, files and chats (its last run is stopping; the rest goes once it has).",
+                words::ONE,
+                c.name
+            ));
+        }
         if forget {
             return Ok(format!("Deleted the {} {:?} with its notes, history, files and chats.", words::ONE, c.name));
         }
         Ok(format!("Deleted the {} {:?} (its files and chats stay).", words::ONE, c.name))
+    }
+
+    /// Finish deleting the companions deleted with everything of them while a run of theirs
+    /// was stopping: once none of their chats is busy, those chats, their computer and what's
+    /// left of their folders go.
+    fn finish_leaving(&mut self) {
+        if self.companions.leaving.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        for l in self.companions.leaving.clone() {
+            // (Taken again by a new companion of the same id: nothing of the old one is left.)
+            if self.companion(&l.id).is_some() {
+                done.push(l.id.clone());
+                continue;
+            }
+            let chats = self.companion_chats(&l.id);
+            if chats.iter().any(|c| self.chat_busy(&c.id)) {
+                continue;
+            }
+            for chat in &chats {
+                if let Err(e) = self.remove_chat(&chat.id) {
+                    log::warn!("deleted {} {}: couldn't delete its chat {}: {e}", words::ONE, l.id, chat.id);
+                }
+            }
+            let mut files_stay = false;
+            if let Some(p) = l.project.as_deref().filter(|p| self.workspaces.get(p).is_some()) {
+                // A chat of yours that works there since keeps it, as an ordinary project.
+                files_stay = self.workspaces.get(p).map(|w| w.folder.clone()).is_some_and(|f| self.chats_in(&f).map_or(true, |c| !c.is_empty()));
+                if files_stay {
+                    if let Err(e) = self.workspaces.set_extra(p, COMPUTER_FIELD, None) {
+                        log::warn!("deleted {} {}: couldn't free its computer: {e}", words::ONE, l.id);
+                    }
+                } else {
+                    self.forget_computer(p);
+                }
+            }
+            self.forget_companion_data(&l.id, files_stay);
+            log::info!("deleted {} {}: its last run stopped, and what was left of it went", words::ONE, l.id);
+            done.push(l.id.clone());
+        }
+        if done.is_empty() {
+            return;
+        }
+        self.companions.leaving.retain(|l| !done.contains(&l.id));
+        self.companions.save_leaving();
+        self.refresh_folder_stats();
+        self.broadcast_workspaces();
     }
 
     /// A deleted companion's computer `project` goes: the project (its chats are gone
@@ -914,6 +1099,7 @@ impl Engine {
             ClientMsg::SaveRoom { room } => rooms::save_room(self, room).map(|_| ()),
             ClientMsg::DeleteRoom { id } => rooms::delete_room(self, &id),
             ClientMsg::SetAgendaItem { companion, item, status } => work::set_item(self, &companion, &item, status),
+            ClientMsg::DismissCompanionQuestion { companion, at } => self.dismiss_question(&companion, at),
             _ => Ok(()),
         };
         if let Err(e) = result {
@@ -970,21 +1156,30 @@ impl Engine {
             .iter_mut()
             .find(|g| g.id == goal.trim() || g.text.to_lowercase() == want)
             .ok_or_else(|| format!("you have no goal {:?} (your goals are listed in your instructions by id)", cut(goal, 80)))?;
+        let status_changed = status.is_some_and(|s| s != g.status);
+        let progress = progress.map(|p| cut(p.trim(), companion::MAX_PROGRESS_CHARS)).filter(|p| *p != g.progress);
+        let (gid, text) = (g.id.clone(), g.text.clone());
+        if !status_changed && progress.is_none() {
+            // Nothing changed: nothing to save, and nothing for its history.
+            return Ok(format!("Your goal {gid} stays as it was ({}).", g.status.label()));
+        }
         if let Some(s) = status {
             g.status = s;
         }
-        if let Some(p) = progress {
-            g.progress = cut(p.trim(), companion::MAX_PROGRESS_CHARS);
+        if let Some(p) = &progress {
+            g.progress.clone_from(p);
         }
         g.updated_at = now;
-        let (gid, label, text) = (g.id.clone(), g.status.label(), g.text.clone());
+        let label = g.status.label();
         self.companions.list.save().map_err(|e| format!("couldn't save the goal: {e}"))?;
         self.broadcast_companions();
         let at = self.now_ms();
-        self.activity(
-            id,
-            ActivityItem { at, kind: "goal".into(), title: format!("Goal: {}", cut(&text, 80)), body: format!("Now {label}"), ..ActivityItem::default() },
-        );
+        let body = match &progress {
+            _ if status_changed => format!("Now {label}"),
+            Some(p) => format!("Progress: {}", cut(p, 300)),
+            None => String::new(),
+        };
+        self.activity(id, ActivityItem { at, kind: "goal".into(), title: format!("Goal: {}", cut(&text, 80)), body, ..ActivityItem::default() });
         Ok(format!("Updated your goal {gid} ({label})."))
     }
 
@@ -1224,6 +1419,9 @@ impl Engine {
                 if let Err(e) = self.companions.found_log(a).append(&v) {
                     log::warn!("companion {a}: couldn't keep what it found: {e}");
                 }
+                if update.kind == "question" {
+                    self.companions.questions.entry(a.clone()).or_default().push(Question { at, chat: Some(chat.to_owned()), entry: Some(id) });
+                }
                 let items = self.found_page(a);
                 self.send_companion_clients(&ServerMsg::CompanionFound { companion: a.clone(), items });
             }
@@ -1238,6 +1436,7 @@ impl Engine {
         let now = self.now_ms();
         self.expire_companion_waits(now);
         self.stop_long_wakes(now);
+        self.finish_leaving();
         self.start_queued_wakes();
         schedule::tick(self, now);
         learn::tick(self, now);

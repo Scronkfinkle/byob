@@ -255,11 +255,11 @@ fn deleting_a_companion_can_take_everything_of_it() {
     assert!(w.engine.probe(move |e| e.workspaces.get(&project).is_none()), "its computer went");
 }
 
-/// Regression: deleting everything of a companion while its wake still stopped deleted its
-/// computer's project and folder from under the chat that stays. Now a chat still in its
-/// computer keeps that project and its files (an ordinary project); its notes and history go.
+/// Regression: deleting everything of a companion while it worked (an always-working one
+/// nearly always is) left the chat it worked in, an empty project and its folder behind. Now
+/// what's left goes once its run has stopped: nothing of it stays, as when it was idle.
 #[test]
-fn deleting_everything_while_it_works_keeps_the_computer_its_chat_is_in() {
+fn deleting_everything_while_it_works_takes_all_of_it_once_its_run_stops() {
     let mut w = World::new();
     let v: CompanionView = w.save_companion(named("Wren"));
     let project = v.companion.project.clone().unwrap();
@@ -271,14 +271,42 @@ fn deleting_everything_while_it_works_keeps_the_computer_its_chat_is_in() {
     std::fs::write(data.join("memory.md"), "# Memory\n").unwrap();
     w.tell(ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: false, forget: true });
     w.companions_where(<[CompanionView]>::is_empty);
+    let deadline = Instant::now() + PATIENCE;
+    while w.engine.probe(|e| !e.turns.is_empty() || !e.companions.leaving.is_empty()) {
+        assert!(Instant::now() < deadline, "its deletion never finished");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     w.settle();
-    assert!(data.join("files").join("notes.md").exists(), "the chat still in it keeps its files");
-    assert!(!data.join("memory.md").exists() && !data.join("activity.jsonl").exists(), "its history goes");
-    let p = project.clone();
-    let row = w.engine.probe(move |e| e.workspaces.get(&p).cloned());
-    let row = row.expect("its computer stays, as an ordinary project");
-    assert!(row.extra.get(crate::companions::COMPUTER_FIELD).is_none_or(Value::is_null), "{:?}", row.extra);
+    assert!(!data.exists(), "nothing of it stays: {:?}", std::fs::read_dir(&data).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>()));
+    assert!(w.engine.probe(move |e| e.workspaces.get(&project).is_none()), "its computer went");
     let listed = w.store().list_chats(100, None).unwrap().chats;
-    assert_eq!(listed.len(), 1, "the work chat that was stopping: {listed:?}");
-    assert!(listed[0].origin.is_none());
+    assert!(listed.is_empty(), "the chat it worked in went too: {listed:?}");
+    assert!(!w.home.path().join("companions").join("leaving.json").exists());
+}
+
+/// A deletion of everything that byob couldn't finish before it quit (its run was still
+/// stopping) is finished when byob starts again.
+#[test]
+fn a_deletion_left_unfinished_is_finished_after_a_restart() {
+    let mut w = World::new();
+    let v: CompanionView = w.save_companion(named("Wren"));
+    let (home, project) = (v.companion.home.clone().unwrap(), v.companion.project.clone().unwrap());
+    let data = w.home.path().join("companions").join("wren");
+    assert!(data.join("files").exists());
+    // As byob left it: the companion gone from the list, the rest of it noted to go.
+    w.engine.probe(|e| {
+        e.companions.list.companions.clear();
+        e.companions.list.save().unwrap();
+    });
+    std::fs::write(w.home.path().join("companions").join("leaving.json"), json!([{"id": "wren", "project": project}]).to_string()).unwrap();
+    w.restart();
+    let deadline = Instant::now() + PATIENCE;
+    while data.exists() {
+        assert!(Instant::now() < deadline, "what was left of it stayed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    w.settle();
+    assert!(w.store().chat(&home).unwrap().is_none(), "its home chat went");
+    assert!(w.engine.probe(move |e| e.workspaces.get(&project).is_none()), "its computer went");
+    assert!(!w.home.path().join("companions").join("leaving.json").exists());
 }

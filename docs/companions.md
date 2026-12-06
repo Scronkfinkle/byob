@@ -43,8 +43,9 @@ Making one creates its computer and its home chat.
 **Deleting** a companion keeps its files (its project becomes an ordinary one) and its home
 chat (as an ordinary chat); you choose whether its work chats stay too. Tick **Also delete its
 notes, history and files** and nothing of it stays: its notes, activity and feedback, its
-computer and every chat of it go for good (a chat still stopping in its computer keeps that
-project and its files, as an ordinary project). A new companion with the same name starts
+computer and every chat of it go for good. If it was working, its run stops first and the rest
+goes as soon as it has (even if byob quits meanwhile: it finishes when it starts again). Only a
+chat of yours in its computer keeps that project and its files, as an ordinary project. A new companion with the same name starts
 fresh: it doesn't inherit the old one's notes, feedback or files.
 
 ## Its home chat and its computer
@@ -95,7 +96,12 @@ its quiet hours, whenever it has nothing else going it starts its next piece of 
   nothing open it plans: it looks at its goals, what it has learned and (see below) your recent
   chats, and adds up to 3 items worth doing, or none. Then it works on the open item it has
   worked on least. An item still open after 6 runs is set aside. The agenda keeps at most 24
-  items (8 open at once); the oldest finished ones go first. On its page, **Up next** shows
+  items (8 open at once); the oldest finished ones go first. A planning run only plans: it
+  may read the files in its computer and fill its agenda (up to 8 steps), and it is shown what
+  it did lately so it doesn't add the same work again; each item then gets runs of its own. An
+  item is "doing" only while a run works on it; when the run ends unfinished (stopped, failed,
+  or there was more to do) it waits again, with what it found and how that run ended, and the
+  next run carries on from there. On its page, **Up next** shows
   the agenda, with why each item is there and what it found so far: **Done** or **Not
   interested** (it drops the item) on any open one, and **Open again** on one done lately.
 - **Learn from my chats** (in Settings; on by default, and it stays on this computer). To
@@ -104,7 +110,9 @@ its quiet hours, whenever it has nothing else going it starts its next piece of 
   work. Deleting a chat makes it forget it: the items that came of it go, with the work chats
   about them. Switched off, it reads none and drops what came of your chats.
 - **Real work, in its own computer.** It searches and reads the web, writes and runs code and
-  hands bigger jobs to `delegate`. In this work, writing files in its own computer needs no
+  hands bigger jobs to `delegate`. A run on an item has at most 40 tool calls and a limit on
+  what they give back; byob tells it when it runs low, so it saves its work (a file in its
+  computer, its findings) before the run ends. In this work, writing files in its own computer needs no
   approval, whatever it may do alone: that computer is its sandbox. Running commands there
   needs none either when they can't reach past it: in its container, or on this computer
   when byob's sandbox confines them (Linux and macOS); elsewhere they wait for you.
@@ -114,7 +122,8 @@ its quiet hours, whenever it has nothing else going it starts its next piece of 
 - **Low noise.** It tells you something only when it's worth it: a finding, a warning in time
   to act, or a question only you can answer (once a run, whether it goes out or is held back:
   no rewording its way past). A second look first checks
-  each one against your goals, what it learned from your feedback and what it told you lately,
+  each one against the date and time, your goals, what it learned from your feedback and
+  everything it posted for you lately (digests, findings, questions),
   and holds back what assumes things you never told it, what you wouldn't care about, routine
   status updates and repeats. What passes is posted in its home chat and reaches you as its
   Reach me says, even if its run is stopped afterwards, and is listed under **Found for you**
@@ -251,7 +260,8 @@ seen) opens the page. Under it, each companion says how it is at a glance: needs
 working, resting, quiet or paused.
 
 - **Needs you** on top: each step that waits for your answer, with **Allow**, **Deny** and
-  Open.
+  Open. A question it asked you waits for you too (its status says so) until you write back
+  in its chat or press **Not now**, for up to three days.
 - A card for each companion: what it's doing now ("Working on: …", "Resting until 3:10 PM",
   "Waiting for you: …", "Paused") and what's next, and one action: **Talk**, **Review** when
   it waits for you, **Resume** when paused. A click anywhere else opens its page. Then your

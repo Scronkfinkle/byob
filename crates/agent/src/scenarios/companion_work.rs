@@ -106,14 +106,13 @@ fn it_plans_its_own_work_does_it_in_its_own_computer_and_rests_between_runs() {
     assert_eq!((s.pace, s.free, s.run_budget, s.note.as_str()), (Pace::Always, true, None, "Resting"));
     w.model.answers(|r| {
         let text = r.user_texts().join("\n");
-        assert!(text.contains("Working on: what to do next") && text.contains("your agenda has nothing open"), "{text}");
-        assert!(text.contains("writing files there needs no approval"), "{text}");
-        assert!(text.contains("running commands waits for the user: this machine can't confine them"), "no sandbox here: {text}");
+        assert!(text.contains("Planning: what to do next") && text.contains("plan, don't work") && text.contains("Don't start on them"), "{text}");
         assert!(!text.contains("recent chats"), "it has no chats of yours to read: {text}");
         assert!(r.system().contains("Build the garden shed"), "its goals: {}", r.system());
-        let tools = r.tools();
-        assert!(tools.contains(&"update_agenda".to_owned()) && tools.contains(&"tell_user".to_owned()), "{tools:?}");
-        assert!(!tools.contains(&"report".to_owned()) && !tools.contains(&"text_me".to_owned()), "only tell_user reaches you: {tools:?}");
+        // Planning plans: it reads and fills its agenda, and nothing more.
+        let mut tools = r.tools();
+        tools.sort();
+        assert_eq!(tools, ["list_files", "read_artifact", "read_file", "search_files", "update_agenda"], "{tools:?}");
         Answer::call("update_agenda", json!({"op": "add", "title": "Compare shed kit prices", "why": "Goal g1: the shed"}))
     });
     w.model.says("Planned one thing.");
@@ -122,7 +121,11 @@ fn it_plans_its_own_work_does_it_in_its_own_computer_and_rests_between_runs() {
     let item = items[0].agenda[0].clone();
     assert_eq!((item.id.as_str(), item.status, item.from.as_str(), item.why.as_str()), ("a1", AgendaStatus::Open, "self", "Goal g1: the shed"));
     let planned = w.wait_worked("worked", 1);
-    assert_eq!(planned[0].title, "Planned what to do next");
+    assert_eq!((planned[0].title.as_str(), planned[0].body.as_str()), ("Planned what to do next", "Added to its agenda: Compare shed kit prices"));
+    // Its message is byob's, not yours: the chat starts with its reply.
+    let chat = planned[0].chat.clone().unwrap();
+    let msgs = w.store().messages(&chat).unwrap();
+    assert!(msgs.iter().all(|m| m.role != byob_store::Role::User), "{msgs:?}");
     // It rests between runs.
     w.settle();
     assert_eq!(w.model.requests().len(), 2, "planning asked twice (the tool call, then its last word)");
@@ -131,7 +134,13 @@ fn it_plans_its_own_work_does_it_in_its_own_computer_and_rests_between_runs() {
     w.model.answers(|r| {
         let text = r.user_texts().join("\n");
         assert!(text.contains("Working on: Compare shed kit prices") && text.contains("Why: Goal g1: the shed"), "{text}");
+        assert!(text.contains("writing files there needs no approval"), "{text}");
+        assert!(text.contains("running commands waits for the user: this machine can't confine them"), "no sandbox here: {text}");
+        assert!(text.contains("at most 40 tool calls"), "{text}");
         assert!(r.system().contains("[a1] Compare shed kit prices (doing)"), "its agenda: {}", r.system());
+        let tools = r.tools();
+        assert!(tools.contains(&"update_agenda".to_owned()) && tools.contains(&"tell_user".to_owned()), "{tools:?}");
+        assert!(!tools.contains(&"report".to_owned()) && !tools.contains(&"text_me".to_owned()), "only tell_user reaches you: {tools:?}");
         Answer::call("write_file", json!({"path": "shed.md", "content": "Kit A: 400"}))
     });
     w.model.answers(|r| {
@@ -179,7 +188,9 @@ fn your_turn_and_its_check_in_come_before_its_own_work() {
     let paused = w.wait_worked("worked", 1);
     assert_eq!(paused[0].status.as_deref(), Some("paused"), "{paused:?}");
     let items = w.until(|items| items[0].state.status == CompanionStatus::Idle);
-    assert_eq!((items[0].agenda[0].status, items[0].agenda[0].runs), (AgendaStatus::Doing, 1), "the item stays");
+    // The item stays, waiting again (not "doing" with nothing going on), with how its run ended.
+    let item = &items[0].agenda[0];
+    assert_eq!((item.status, item.runs, item.last_run.as_str()), (AgendaStatus::Open, 1, "Stopped so your turn could go first; it picks this up again later."));
     // Not while you're around.
     time.set("2026-11-24 10:03");
     w.settle();
@@ -187,7 +198,8 @@ fn your_turn_and_its_check_in_come_before_its_own_work() {
     assert_eq!(w.work().note, "Your turn goes first");
     // Later it picks the item up again; then a check-in takes its place.
     w.model.answers(|r| {
-        assert!(r.user_texts().join("\n").contains("Working on: Compare shed kit prices"), "{:?}", r.user_texts());
+        let text = r.user_texts().join("\n");
+        assert!(text.contains("Working on: Compare shed kit prices") && text.contains("How your last run on it ended: Stopped so your turn"), "{text}");
         Answer::text("comparing again ".repeat(300)).slowly(Duration::from_millis(20))
     });
     time.set("2026-11-24 10:06");
@@ -201,6 +213,7 @@ fn your_turn_and_its_check_in_come_before_its_own_work() {
     w.activity_has("wren", "quiet");
     let worked = w.worked("worked");
     assert_eq!(worked.first().and_then(|i| i.status.as_deref()), Some("paused"));
+    assert_eq!(worked[0].body, "Stopped so a check-in, watch or hand-off could go first; it picks this up again later.");
     assert_eq!(w.model.unused(), 0);
     let items = w.companions_now();
     assert_eq!((items[0].agenda[0].runs, items[0].state.wakes_today), (2, 1), "its own work doesn't use its wakes");
@@ -579,6 +592,242 @@ fn deleting_everything_while_it_works_leaves_no_work_file_behind() {
     assert!(!data.join("work.json").exists(), "its work file came back");
     assert!(!data.join("activity.jsonl").exists(), "its activity came back");
     assert!(w.engine.probe(|e| e.companions.work.agenda("wren").is_empty()));
+}
+
+/// Regression: after a restart, every run of its own work an earlier build had noted as a
+/// wake counted toward its wakes a day, so Check in now was refused ("already woke 15
+/// times"). Its own work has a budget of its own, before and after a restart.
+#[test]
+fn its_own_work_doesnt_use_its_wakes_after_a_restart() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    let mut c = wren();
+    c.budget.wakes_per_day = 2;
+    w.hire(c);
+    w.seed("Compare kits");
+    w.model.says("Compared.");
+    time.set("2026-11-24 10:02");
+    w.wait_worked("worked", 1);
+    assert!(w.activity("wren").iter().all(|i| i.kind != "woke"), "a run of its own work isn't a wake");
+    // An earlier build noted its runs as wakes too.
+    let log = w.home.path().join("companions/wren/activity.jsonl");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    let at = super::routines::at("2026-11-24 10:01").timestamp_millis();
+    for _ in 0..5 {
+        text.push_str(&json!({"at": at, "kind": "woke", "title": "Wren woke: you have time for work of your own"}).to_string());
+        text.push('\n');
+    }
+    std::fs::write(&log, text).unwrap();
+    w.restart();
+    assert_eq!(w.companions_now()[0].state.wakes_today, 0);
+    w.model.says("Checked in.");
+    w.tell(ClientMsg::WakeCompanion { id: "wren".into(), text: String::new() });
+    w.activity_has("wren", "quiet");
+    assert!(w.activity("wren").iter().all(|i| i.kind != "skipped"));
+    assert_eq!(w.companions_now()[0].state.wakes_today, 1);
+}
+
+/// The second look knows the date and time (a finding dated today isn't "in the future"), and
+/// everything it posted lately, its check-in digests included, so a repeat is held.
+#[test]
+fn the_second_look_knows_the_date_and_everything_it_posted() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    // (Quiet hours only to give it the UTC zone.)
+    let v = w.hire(Companion { quiet: Some(Quiet { from: "03:00".into(), to: "03:01".into(), zone: Some("UTC".into()) }), ..wren() });
+    let home = v.companion.home.clone().unwrap();
+    w.engine.probe(move |e| {
+        let digest = crate::companions::Update {
+            actor: Some("wren".into()),
+            kind: "digest".into(),
+            title: "Shed kits: the Arrow is $1,320".into(),
+            body: "Two kits fit the budget.".into(),
+            link: None,
+        };
+        e.post_update(&home, digest).unwrap();
+    });
+    w.seed("Watch shed prices");
+    w.model.calls("tell_user", json!({"kind": "finding", "title": "The Arrow shed is $1,320", "body": "Dated Nov 24.", "why": "Goal g1"}));
+    w.model.answers(|r| {
+        assert!(r.system().contains("It is now Tue 2026-11-24 10:02 +00:00 (UTC)"), "{}", r.system());
+        assert!(r.system().contains("[digest Nov 24] Shed kits: the Arrow is $1,320: Two kits fit the budget."), "{}", r.system());
+        Answer::text("HOLD\nIt repeats the digest.")
+    });
+    w.model.says("Kept it.");
+    time.set("2026-11-24 10:02");
+    let held = w.wait_worked("held", 1);
+    assert_eq!(held[0].body, "It repeats the digest.");
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// A planning run is shown what it did lately and can't add much the same again: it looped
+/// re-checking the same shed prices.
+#[test]
+fn planning_doesnt_add_again_what_it_did_lately() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.hire(wren());
+    let a1 = w.seed("Compare 8x10 shed kit prices");
+    w.engine.probe(move |e| work::set_item(e, "wren", &a1, AgendaStatus::Done).unwrap());
+    w.model.answers(|r| {
+        let text = r.user_texts().join("\n");
+        assert!(text.contains("What you did lately") && text.contains("- Compare 8x10 shed kit prices (done Nov 24)"), "{text}");
+        Answer::call("update_agenda", json!({"op": "add", "title": "Re-check 8x10 shed kit prices", "why": "Goal g1"}))
+    });
+    w.model.answers(|r| {
+        assert!(r.last_result().starts_with("Nothing changed: you did much the same lately: a1"), "{}", r.last_result());
+        Answer::text("Nothing new to do.")
+    });
+    time.set("2026-11-24 10:02");
+    let planned = w.wait_worked("worked", 1);
+    assert!(planned[0].body.starts_with("Found nothing worth doing now."), "{:?}", planned[0]);
+    assert_eq!(w.companions_now()[0].agenda.len(), 1);
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// update_agenda takes what models commonly write (no id in its own item's run, `item: 2`,
+/// "in_progress", "complete"); what it can't use changes nothing and says why as a result,
+/// not a failed step; and only the item its run works on is ever "doing".
+#[test]
+fn update_agenda_takes_what_models_write_and_says_plainly_what_it_cant() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.hire(wren());
+    w.seed("Compare kits");
+    w.seed("Find a carpenter");
+    w.model.calls("update_agenda", json!({"op": "done", "id": "a9"}));
+    w.model.answers(|r| {
+        assert!(r.last_result().starts_with("Nothing changed: there's no agenda item \"a9\" (a1, a2)"), "{}", r.last_result());
+        Answer::call("update_agenda", json!({"item": 2, "status": "in_progress"}))
+    });
+    w.model.answers(|r| {
+        assert_eq!(r.last_result(), "Updated a2 (open).", "only the item it works on is doing");
+        Answer::call("update_agenda", json!({"op": "complete", "notes": "Kit A is cheapest."}))
+    });
+    w.model.answers(|r| {
+        assert_eq!(r.last_result(), "Updated a1 (done).");
+        Answer::text("Compared.")
+    });
+    time.set("2026-11-24 10:02");
+    w.wait_worked("worked", 1);
+    let items = w.companions_now()[0].agenda.clone();
+    let a1 = items.iter().find(|i| i.id == "a1").unwrap();
+    assert_eq!((a1.status, a1.findings.as_str()), (AgendaStatus::Done, "Kit A is cheapest."));
+    assert!(items.iter().all(|i| i.status != AgendaStatus::Doing), "{items:?}");
+    let chat = w.worked("worked")[0].chat.clone().unwrap();
+    let steps: Vec<byob_store::Step> = w.store().messages(&chat).unwrap().into_iter().flat_map(|m| m.steps).collect();
+    assert_eq!(steps.iter().filter(|s| s.tool == "update_agenda").count(), 3);
+    assert!(steps.iter().all(|s| s.result.as_ref().is_some_and(|r| !r.failed)), "{steps:?}");
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// A run on an item hears when its tool calls or output run low, and a short result (a file
+/// saved) still gets through once its output is used up: it doesn't work blind.
+#[test]
+fn a_run_hears_its_budget_run_low_and_can_still_save_its_work() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.hire(wren());
+    w.seed("Read the shed manuals");
+    let files = w.home.path().join("companions/wren/files");
+    for n in 1..=5 {
+        std::fs::write(files.join(format!("manual{n}.txt")), format!("page {n} line\n").repeat(1500)).unwrap();
+    }
+    for n in 1..=5 {
+        w.model.calls("read_file", json!({"path": format!("manual{n}.txt")}));
+    }
+    w.model.calls("write_file", json!({"path": "notes.md", "content": "Manuals 1-5 read."}));
+    w.model.answers(|r| {
+        assert!(r.last_result().contains("notes.md"), "the write still reports once the output is used up: {}", r.last_result());
+        Answer::text("Saved my notes.")
+    });
+    time.set("2026-11-24 10:02");
+    w.wait_worked("worked", 1);
+    assert!(files.join("notes.md").exists());
+    // It heard in time, once, how much was left (of 40 calls and their output).
+    let results: Vec<String> = w.model.requests().iter().flat_map(Request::tool_results).collect();
+    let told: std::collections::BTreeSet<&String> = results.iter().filter(|t| t.starts_with("[byob: ") && t.contains("Save your work now")).collect();
+    assert_eq!(told.len(), 1, "{:?}", results.iter().map(|t| t.chars().take(120).collect::<String>()).collect::<Vec<_>>());
+    assert!(told.iter().all(|t| t.starts_with("[byob: 36 tool calls")), "{told:?}");
+    assert!(results.iter().any(|t| t.contains("this run's tool output budget is used up")), "the fifth was cut");
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// Its history says why byob stopped a run: you paused it, or marked its item done.
+#[test]
+fn a_stopped_run_says_why() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.hire(wren());
+    let a1 = w.seed("Compare kits");
+    w.model.answers(|_| Answer::text("reading ".repeat(300)).slowly(Duration::from_millis(20)));
+    time.set("2026-11-24 10:02");
+    w.until(|items| items[0].state.status == CompanionStatus::Working);
+    w.asked(1);
+    w.tell(ClientMsg::SetAgendaItem { companion: "wren".into(), item: a1, status: AgendaStatus::Done });
+    let stopped = w.wait_worked("worked", 1);
+    assert_eq!((stopped[0].status.as_deref(), stopped[0].body.as_str()), (Some("stopped"), "Stopped: you marked it done."));
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// A goal's history notes real changes only: a call that changes nothing adds no line.
+#[test]
+fn a_goal_line_is_only_for_a_real_change() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.hire(wren());
+    w.seed("Compare kits");
+    w.model.calls("update_goal", json!({"goal": "g1", "status": "active"}));
+    w.model.answers(|r| {
+        assert!(r.last_result().contains("stays as it was"), "{}", r.last_result());
+        Answer::call("update_goal", json!({"goal": "g1", "status": "active", "progress": "Two kits fit."}))
+    });
+    w.model.says("Noted.");
+    time.set("2026-11-24 10:02");
+    w.wait_worked("worked", 1);
+    let goals = w.worked("goal");
+    assert_eq!(goals.len(), 1, "{goals:?}");
+    assert_eq!(goals[0].body, "Progress: Two kits fit.");
+}
+
+/// A question it asked you waits for you like an approval: its status says so until you
+/// write back in its chat or set the question aside ("Not now").
+#[test]
+fn an_open_question_waits_for_you() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    let v = w.hire(wren());
+    let home = v.companion.home.clone().unwrap();
+    let ask = |w: &mut World, title: &str| {
+        let (home, title) = (home.clone(), title.to_owned());
+        w.engine.probe(move |e| {
+            let q = crate::companions::Update { actor: Some("wren".into()), kind: "question".into(), title, body: "North or back?".into(), link: None };
+            e.post_update(&home, q).unwrap();
+            e.broadcast_companions();
+        });
+    };
+    ask(&mut w, "Which spot for the shed?");
+    let items = w.until(|items| items[0].state.questions == 1);
+    assert_eq!(items[0].state.status, CompanionStatus::Waiting);
+    // You write back in its chat: it no longer waits.
+    w.open_chat(&home);
+    w.model.says("Thanks!");
+    w.send("The north side.");
+    w.until(|items| items[0].state.questions == 0 && items[0].state.status != CompanionStatus::Waiting);
+    // Another, set aside.
+    time.set("2026-11-24 10:01");
+    ask(&mut w, "Paint it green?");
+    w.until(|items| items[0].state.questions == 1);
+    let at = super::routines::at("2026-11-24 10:01").timestamp_millis();
+    w.tell(ClientMsg::DismissCompanionQuestion { companion: "wren".into(), at });
+    let items = w.until(|items| items[0].state.questions == 0);
+    assert_ne!(items[0].state.status, CompanionStatus::Waiting);
+    w.tell(ClientMsg::ListCompanionFound { id: "wren".into() });
+    let found = w.wait(|m| match m {
+        ServerMsg::CompanionFound { items, .. } if items.iter().any(|i| i.status.as_deref() == Some("dismissed")) => Some(items.clone()),
+        _ => None,
+    });
+    assert_eq!(found[0].title, "Paint it green?");
 }
 
 /// Live: a companion with a goal and two chats of yours works on its own against a real model
