@@ -61,6 +61,11 @@ pub(crate) fn render(e: &Engine, c: &Companion, chat: &str) -> String {
         out.push_str("\n\nYour watches (routines that run for you):\n");
         out.push_str(&watches.join("\n"));
     }
+    let agenda = super::work::persona_part(e, &c.id);
+    if !agenda.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&agenda);
+    }
     if let Some(extra) = super::rooms::persona_extra(e, chat, &c.id) {
         out.push_str("\n\n");
         out.push_str(extra.trim());

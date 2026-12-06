@@ -57,6 +57,20 @@ pub const DEFAULT_WAKES_PER_DAY: u32 = 12;
 pub const MIN_RUN_MINUTES: u32 = 5;
 pub const MAX_RUN_MINUTES: u32 = 60;
 pub const DEFAULT_RUN_MINUTES: u32 = 20;
+/// Most runs a day of its own work a paid endpoint's budget allows, and the default.
+pub const MAX_WORK_RUNS: u32 = 200;
+pub const DEFAULT_WORK_RUNS: u32 = 6;
+/// Fewest, most and default tokens a day of its own work on a paid endpoint.
+pub const MIN_WORK_TOKENS: u64 = 10_000;
+pub const MAX_WORK_TOKENS: u64 = 50_000_000;
+pub const DEFAULT_WORK_TOKENS: u64 = 300_000;
+/// Most items on a companion's agenda (done and dropped ones included; the oldest of those go
+/// first).
+pub const MAX_AGENDA: usize = 24;
+/// Longest agenda item title, why and findings (characters).
+pub const MAX_AGENDA_TITLE_CHARS: usize = 200;
+pub const MAX_AGENDA_WHY_CHARS: usize = 600;
+pub const MAX_AGENDA_FINDINGS_CHARS: usize = 2000;
 /// The icon a new companion gets.
 pub const DEFAULT_ICON: &str = "sparkle";
 /// Longest glyph (initials or an emoji), in graphemes.
@@ -129,6 +143,14 @@ pub struct Companion {
     pub quiet: Option<Quiet>,
     #[serde(default)]
     pub budget: Budget,
+    /// How often it works on its own agenda; `None`: [`Pace::Always`] on a free endpoint
+    /// ([`crate::free_endpoint`]), [`Pace::Few`] on a paid one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace: Option<Pace>,
+    /// "Learn from my chats": it may read the titles and openings of your recent ordinary
+    /// chats (never deleted ones, never other companions' work) to propose its own work.
+    #[serde(default = "yes")]
+    pub learn_chats: bool,
     /// `false`: paused (no wakes at all).
     #[serde(default = "yes")]
     pub awake: bool,
@@ -157,6 +179,8 @@ impl Default for Companion {
             channels: desktop(),
             quiet: default_quiet(),
             budget: Budget::default(),
+            pace: None,
+            learn_chats: true,
             awake: true,
             created_at: 0,
             extra: Map::new(),
@@ -283,6 +307,13 @@ pub struct Budget {
     /// waiting for an approval doesn't count.
     #[serde(default = "default_minutes")]
     pub run_minutes: u32,
+    /// On a paid endpoint: most runs of its own work in a day (1 to [`MAX_WORK_RUNS`]).
+    /// Check-ins and watches count against `wakes_per_day` instead.
+    #[serde(default = "default_work_runs")]
+    pub work_runs: u32,
+    /// On a paid endpoint: most tokens (prompt and reply) its own work uses in a day.
+    #[serde(default = "default_work_tokens")]
+    pub work_tokens: u64,
 }
 
 fn default_wakes() -> u32 {
@@ -293,9 +324,115 @@ fn default_minutes() -> u32 {
     DEFAULT_RUN_MINUTES
 }
 
+fn default_work_runs() -> u32 {
+    DEFAULT_WORK_RUNS
+}
+
+fn default_work_tokens() -> u64 {
+    DEFAULT_WORK_TOKENS
+}
+
 impl Default for Budget {
     fn default() -> Self {
-        Self { wakes_per_day: DEFAULT_WAKES_PER_DAY, run_minutes: DEFAULT_RUN_MINUTES }
+        Self { wakes_per_day: DEFAULT_WAKES_PER_DAY, run_minutes: DEFAULT_RUN_MINUTES, work_runs: DEFAULT_WORK_RUNS, work_tokens: DEFAULT_WORK_TOKENS }
+    }
+}
+
+/// How often a companion works on its own agenda between check-ins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    /// Back to back, with a short rest between runs (the default on a free endpoint).
+    Always,
+    /// A few times a day (the default on a paid endpoint).
+    Few,
+    /// Only its check-ins, watches and what's handed to it: no work of its own.
+    CheckIns,
+    #[serde(other)]
+    Other,
+}
+
+impl Pace {
+    pub const ALL: [Self; 3] = [Self::Always, Self::Few, Self::CheckIns];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Always => "Always working",
+            Self::Few => "A few times a day",
+            Self::CheckIns | Self::Other => "Only check-ins and watches",
+        }
+    }
+
+    /// The pace `chosen` (`None`: the default) on an endpoint that is `free` or not.
+    pub fn effective(chosen: Option<Self>, free: bool) -> Self {
+        match chosen {
+            Some(Self::Other) => Self::CheckIns,
+            Some(p) => p,
+            None if free => Self::Always,
+            None => Self::Few,
+        }
+    }
+}
+
+/// One item of a companion's agenda: work it set itself (or you gave it), why, and what it
+/// found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgendaItem {
+    /// `a1`, `a2`, … (made by the engine).
+    pub id: String,
+    pub title: String,
+    /// Why it's worth doing: which goal, note or chat of yours it serves.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    #[serde(default)]
+    pub status: AgendaStatus,
+    /// Where it came from: `goal`, `chat`, `memory`, `self`, `user` (open).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// The chat of yours it came from (deleting that chat drops the item).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
+    /// What it found so far, in its words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub findings: String,
+    /// How many runs worked on it.
+    #[serde(default)]
+    pub runs: u32,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgendaStatus {
+    /// Waiting its turn.
+    #[default]
+    Open,
+    /// Being worked on (across runs).
+    Doing,
+    Done,
+    /// Given up, by it or by you.
+    Dropped,
+    #[serde(other)]
+    Other,
+}
+
+impl AgendaStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Doing => "doing",
+            Self::Done => "done",
+            Self::Dropped => "dropped",
+            Self::Other => "unknown",
+        }
+    }
+
+    /// Still to be worked on.
+    pub fn open(self) -> bool {
+        matches!(self, Self::Open | Self::Doing)
     }
 }
 
@@ -495,6 +632,8 @@ impl Companion {
         }
         self.budget.wakes_per_day = self.budget.wakes_per_day.clamp(1, MAX_WAKES_PER_DAY);
         self.budget.run_minutes = self.budget.run_minutes.clamp(MIN_RUN_MINUTES, MAX_RUN_MINUTES);
+        self.budget.work_runs = self.budget.work_runs.clamp(1, MAX_WORK_RUNS);
+        self.budget.work_tokens = self.budget.work_tokens.clamp(MIN_WORK_TOKENS, MAX_WORK_TOKENS);
         let extra = serde_json::to_string(&self.extra).map_or(usize::MAX, |s| s.len());
         if extra > 16 * 1024 {
             return Err(format!("a {}'s other settings are too large", words::ONE));
@@ -624,8 +763,9 @@ mod tests {
         assert!(Companion { quiet: Some(Quiet { from: "25:00".into(), ..Quiet::default() }), ..wren() }.validated().is_err());
         let long_progress = Companion { goals: vec![Goal { text: "g".into(), progress: "p".repeat(5000), ..Goal::default() }], ..wren() };
         assert_eq!(long_progress.validated().unwrap().goals[0].progress.chars().count(), MAX_PROGRESS_CHARS);
-        let b = Companion { budget: Budget { wakes_per_day: 1000, run_minutes: 0 }, ..wren() }.validated().unwrap().budget;
-        assert_eq!((b.wakes_per_day, b.run_minutes), (MAX_WAKES_PER_DAY, MIN_RUN_MINUTES));
+        let b = Companion { budget: Budget { wakes_per_day: 1000, run_minutes: 0, work_runs: 0, work_tokens: u64::MAX }, ..wren() }.validated().unwrap().budget;
+        assert_eq!((b.wakes_per_day, b.run_minutes, b.work_runs, b.work_tokens), (MAX_WAKES_PER_DAY, MIN_RUN_MINUTES, 1, MAX_WORK_TOKENS));
+        assert_eq!((c.pace, c.learn_chats), (None, true), "always working where it's free, learning from your chats");
         // repeated goal ids get fresh ones
         let twice = Companion {
             goals: vec![Goal { id: "g2".into(), text: "a".into(), ..Goal::default() }, Goal { id: "g2".into(), text: "b".into(), ..Goal::default() }],
@@ -668,6 +808,17 @@ mod tests {
         // the least a hand edit can say
         let c: Companion = serde_json::from_str(r#"{"name":"A"}"#).unwrap();
         assert_eq!((c.unattended, c.awake, c.budget, c.look.icon.as_str()), (Approvals::ReadOnly, true, Budget::default(), DEFAULT_ICON));
+    }
+
+    #[test]
+    fn the_default_pace_follows_the_endpoint() {
+        assert_eq!(Pace::effective(None, true), Pace::Always);
+        assert_eq!(Pace::effective(None, false), Pace::Few);
+        assert_eq!(Pace::effective(Some(Pace::CheckIns), true), Pace::CheckIns);
+        assert_eq!(Pace::effective(Some(Pace::Always), false), Pace::Always, "you may choose it on a paid one");
+        let c: Companion = serde_json::from_str(r#"{"name":"A","pace":"sometimes","budget":{"wakes_per_day":3}}"#).unwrap();
+        assert_eq!((c.pace, c.budget.work_runs, c.budget.work_tokens), (Some(Pace::Other), DEFAULT_WORK_RUNS, DEFAULT_WORK_TOKENS));
+        assert_eq!(Pace::effective(c.pace, true), Pace::CheckIns, "a pace a newer byob wrote works the least");
     }
 
     #[test]

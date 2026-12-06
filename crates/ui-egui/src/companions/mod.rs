@@ -672,7 +672,7 @@ mod tests {
     use byob_protocol::companions::{Companion, CompanionState};
 
     fn view(id: &str, state: CompanionState) -> CompanionView {
-        CompanionView { companion: Companion { id: id.into(), name: id.to_uppercase(), ..Companion::default() }, state, routines: vec![] }
+        CompanionView { companion: Companion { id: id.into(), name: id.to_uppercase(), ..Companion::default() }, state, routines: vec![], agenda: vec![], work: None }
     }
 
     #[test]

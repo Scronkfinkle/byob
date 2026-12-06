@@ -22,7 +22,7 @@ use serde_json::Value;
 /// Bumped on a change an older peer can't survive (see the module docs).
 pub const PROTOCOL_MAJOR: u32 = 13;
 /// Bumped on additive changes; peers with the same major but another minor still talk.
-pub const PROTOCOL_MINOR: u32 = 25;
+pub const PROTOCOL_MINOR: u32 = 26;
 // Minors: 1 — `Artifact::content_type` (open artifact types; `kind` stays for 13.0 clients);
 // 2 — `PluginInfo::backend` (plugin backend processes); 3 — render sites: `PluginInfo::views`,
 // `View::owner`, `OpenView`/`CloseView`/`ViewEvent`, `LiveView` (cap `view_sites`); 4 — bundled
@@ -71,6 +71,8 @@ pub const PROTOCOL_MINOR: u32 = 25;
 // DeleteRoom}` (cap `rooms`); `Entry::actor`, `WorkspaceSummary::companion`; `Entry::feedback`,
 // `ServerMsg::EntryFeedback`, `Step::always_for`, `ClientMsg::DeleteCompanion::forget`;
 // plugin triggers: `PluginInfo::triggers` (manifest `triggers`, offered in a routine's "when").
+// 26 — companions work on their own: `Companion::{pace, learn_chats}`, `Budget::{work_runs,
+// work_tokens}`, `CompanionView::{agenda, work}`, `ClientMsg::SetAgendaItem` (cap `companion_work`).
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";
@@ -138,6 +140,7 @@ pub fn client_caps() -> Vec<String> {
         crate::companions::CAP_COMPANIONS.to_owned(),
         crate::companions::CAP_COMPANION_FEEDBACK.to_owned(),
         crate::companions::CAP_ROOMS.to_owned(),
+        crate::companions::CAP_COMPANION_WORK.to_owned(),
     ]
 }
 
@@ -166,6 +169,7 @@ pub fn engine_caps() -> Vec<String> {
         crate::companions::CAP_COMPANIONS.to_owned(),
         crate::companions::CAP_COMPANION_FEEDBACK.to_owned(),
         crate::companions::CAP_ROOMS.to_owned(),
+        crate::companions::CAP_COMPANION_WORK.to_owned(),
     ]
 }
 

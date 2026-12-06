@@ -24,13 +24,18 @@
 use serde::{Deserialize, Serialize};
 
 pub use byob_types::companion::{
-    Budget, CHECK_IN_FIELD, Companion, Goal, GoalStatus, Look, MAX_COMPANIONS, MAX_GOALS, MAX_ROOM_MEMBERS, MAX_ROOMS, Quiet, Room, Shape, id_ok, words,
+    AgendaItem, AgendaStatus, Budget, CHECK_IN_FIELD, Companion, Goal, GoalStatus, Look, MAX_COMPANIONS, MAX_GOALS, MAX_ROOM_MEMBERS, MAX_ROOMS, Pace, Quiet,
+    Room, Shape, id_ok, words,
 };
 
 use crate::ClientMsg;
 
 /// Cap: the engine handles the companion messages (and the client offers them).
 pub const CAP_COMPANIONS: &str = "companions";
+/// Cap (13.26+): companions work on their own agenda between check-ins; the engine fills
+/// [`CompanionView::agenda`] and [`CompanionView::work`] and takes
+/// [`crate::ClientMsg::SetAgendaItem`].
+pub const CAP_COMPANION_WORK: &str = "companion_work";
 /// Cap: the engine takes [`crate::ClientMsg::Feedback`].
 pub const CAP_COMPANION_FEEDBACK: &str = "companion_feedback";
 /// Cap: the engine takes [`crate::ClientMsg::SaveRoom`] and [`crate::ClientMsg::DeleteRoom`].
@@ -57,6 +62,44 @@ pub struct CompanionView {
     /// Its watches: the ids of the routines it owns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routines: Vec<String>,
+    /// Its agenda: what it set itself to work on (open ones first, then the latest done).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agenda: Vec<AgendaItem>,
+    /// How its own work goes (13.26+; `None` from older engines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkState>,
+}
+
+/// How a companion's own work goes: its pace, what it works on, and its budget today.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkState {
+    /// The pace it keeps (its own, or the default for its endpoint).
+    pub pace: Pace,
+    /// Its model's endpoint costs nothing per request (this machine or the local network).
+    #[serde(default)]
+    pub free: bool,
+    /// The agenda item it works on now, if it works on one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
+    /// When it may next start work of its own (ms since the epoch), if it will.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<i64>,
+    /// Runs and tokens of its own work in the last 24 hours.
+    #[serde(default)]
+    pub runs_today: u32,
+    #[serde(default)]
+    pub tokens_today: u64,
+    /// The day's budget, on a paid endpoint (`None`: free, no budget).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_budget: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+    /// What it meant to tell you today but kept to itself after a second look.
+    #[serde(default)]
+    pub held_today: u32,
+    /// Why it isn't working now, in a few words ("Resting", "Out of budget for today", …).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// How a companion is doing now.
@@ -205,6 +248,10 @@ pub(crate) fn check_sizes(msg: &ClientMsg) -> Result<(), String> {
             room.clone().validated(&members).map(|_| ())
         }
         ClientMsg::DeleteRoom { id: i } => id(i),
+        ClientMsg::SetAgendaItem { companion, item, .. } => {
+            id(companion)?;
+            if id_ok(item) { Ok(()) } else { Err("bad agenda item".into()) }
+        }
         _ => Ok(()),
     }
 }
@@ -231,6 +278,7 @@ mod tests {
             ClientMsg::Feedback { chat: "c1".into(), entry: 4, signal: "down".into(), text: "skip the book sales".into() },
             ClientMsg::SaveRoom { room: room.clone() },
             ClientMsg::DeleteRoom { id: "garden".into() },
+            ClientMsg::SetAgendaItem { companion: "wren".into(), item: "a1".into(), status: AgendaStatus::Dropped },
         ];
         for m in msgs {
             assert!(m.check_sizes().is_ok(), "{}", m.to_json());
@@ -253,6 +301,26 @@ mod tests {
                 quiet_until: None,
             },
             routines: vec!["overnight-tests".into()],
+            agenda: vec![AgendaItem {
+                id: "a1".into(),
+                title: "Compare shed quotes".into(),
+                why: "Goal g1".into(),
+                status: AgendaStatus::Doing,
+                from: "goal".into(),
+                ..AgendaItem::default()
+            }],
+            work: Some(WorkState {
+                pace: Pace::Always,
+                free: true,
+                doing: Some("Compare shed quotes".into()),
+                next: None,
+                runs_today: 3,
+                tokens_today: 12_000,
+                run_budget: None,
+                token_budget: None,
+                held_today: 1,
+                note: String::new(),
+            }),
         };
         let server = vec![
             ServerMsg::Companions { items: vec![view.clone()], rooms: vec![RoomView { room, busy: true }] },
@@ -304,6 +372,7 @@ mod tests {
             ClientMsg::Feedback { chat: String::new(), entry: 1, signal: "up".into(), text: String::new() },
             ClientMsg::SaveRoom { room: Room { name: "R".into(), members: (0..10).map(|i| format!("c{i}")).collect(), ..Room::default() } },
             ClientMsg::DeleteRoom { id: String::new() },
+            ClientMsg::SetAgendaItem { companion: "wren".into(), item: "../a1".into(), status: AgendaStatus::Done },
         ] {
             assert!(m.check_sizes().is_err(), "{m:?}");
         }
@@ -340,7 +409,7 @@ mod tests {
     fn a_13_24_engine_leaves_the_caps_off() {
         let old: crate::Welcome = serde_json::from_str(r#"{"protocol":13,"minor":24,"caps":["views","plugin_channel","routines","phone","steer"]}"#).unwrap();
         let ours = crate::version::client_caps();
-        for cap in [CAP_COMPANIONS, CAP_COMPANION_FEEDBACK, CAP_ROOMS] {
+        for cap in [CAP_COMPANIONS, CAP_COMPANION_FEEDBACK, CAP_ROOMS, CAP_COMPANION_WORK] {
             assert!(ours.iter().any(|c| c == cap), "{cap}");
             assert!(!crate::version::shared(&ours, &old.caps, cap), "{cap}");
             assert!(crate::version::shared(&ours, &crate::Welcome::current().caps, cap), "{cap}");

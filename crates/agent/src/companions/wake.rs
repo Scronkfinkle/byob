@@ -57,6 +57,8 @@ pub(crate) enum WakeCause {
     Reflect,
     /// A message reached it (a phone text, a room): not a wake of its own.
     Message,
+    /// Its own work between the user's messages: agenda item `item`, or planning (`None`).
+    Work { item: Option<String> },
 }
 
 impl WakeCause {
@@ -69,7 +71,13 @@ impl WakeCause {
             Self::HandOff { .. } => "handoff",
             Self::Reflect => "reflect",
             Self::Message => "message",
+            Self::Work { .. } => "work",
         }
+    }
+
+    /// Its own work (not a check-in, watch, hand-off or reflection).
+    pub(crate) fn is_work(&self) -> bool {
+        matches!(self, Self::Work { .. })
     }
 
     /// Why it woke, for the note (`because …`).
@@ -83,6 +91,7 @@ impl WakeCause {
             Self::HandOff { from, .. } => format!("{from} handed you a task"),
             Self::Reflect => "it's time to look back at the user's feedback".into(),
             Self::Message => "a message reached you".into(),
+            Self::Work { .. } => "you have time for work of your own".into(),
         }
     }
 
@@ -96,6 +105,7 @@ impl WakeCause {
             Self::HandOff { .. } => "Hand-off",
             Self::Reflect => "Reflection",
             Self::Message => "Message",
+            Self::Work { .. } => "Work",
         }
     }
 }
@@ -119,6 +129,8 @@ pub(crate) struct Wake {
     pub(crate) tools: Vec<Arc<dyn byob_tools::Tool>>,
     /// Rules it works within besides its companion's (a hand-off: the handing one's).
     pub(crate) cap: Option<crate::permissions::Policy>,
+    /// What the model is told before the message instead of the usual note.
+    pub(crate) note: Option<String>,
 }
 
 impl Wake {
@@ -129,7 +141,7 @@ impl Wake {
             WakeCause::Reflect => "Look back at the feedback since your last reflection and keep what you learn in your memory.".to_owned(),
             _ => "Check in: look at your goals and watches, see whether anything needs doing or telling, and do it.".to_owned(),
         };
-        Self { cause, text, chat, routine: None, tools: Vec::new(), cap: None }
+        Self { cause, text, chat, routine: None, tools: Vec::new(), cap: None, note: None }
     }
 }
 
@@ -261,6 +273,21 @@ impl Wakes {
         self.active.values().any(|a| a.companion == id)
     }
 
+    /// Some wake waits for a slot.
+    pub(crate) fn waiting_any(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    /// The companion whose own work turn `entry` is.
+    pub(crate) fn work_of(&self, entry: u64) -> Option<String> {
+        self.active.get(&entry).filter(|a| a.cause.is_work()).map(|a| a.companion.clone())
+    }
+
+    /// Drop companion `id`'s waiting work (work never waits in the queue).
+    pub(crate) fn forget_work(&mut self, id: &str) {
+        self.queue.retain(|q| q.companion != id || !q.wake.cause.is_work());
+    }
+
     pub(crate) fn queued(&self, id: &str) -> usize {
         self.queue.iter().filter(|q| q.companion == id).count()
     }
@@ -330,7 +357,14 @@ impl Engine {
             return Err(format!("{} is paused; wake it up first", c.name));
         }
         let now = self.now_ms();
-        if let Err(why) = self.within_budget(id, now) {
+        let work = wake.cause.is_work();
+        if !work {
+            // Check-ins, watches and hand-offs come before its own work.
+            super::work::make_room(self, id);
+        }
+        // Its own work has a budget of its own (see `work`), apart from `wakes_per_day`.
+        let budget = if work { Ok(()) } else { self.within_budget(id, now) };
+        if let Err(why) = budget {
             self.activity(
                 id,
                 ActivityItem {
@@ -390,10 +424,12 @@ impl Engine {
             Err(e) => return Err(self.wake_failed(id, &wake.cause, e)),
         };
         let eff = self.chat_settings(Some(&chat), None).effective;
-        let mut tools: Vec<Arc<dyn byob_tools::Tool>> = vec![
-            Arc::new(crate::routine_tools::ReportTool { inbox: self.inbox.clone() }),
-            Arc::new(crate::messaging::TextMeTool { inbox: self.inbox.clone() }),
-        ];
+        // Its own work tells the user only with `tell_user` (after a second look).
+        let mut tools: Vec<Arc<dyn byob_tools::Tool>> = if wake.cause.is_work() {
+            Vec::new()
+        } else {
+            vec![Arc::new(crate::routine_tools::ReportTool { inbox: self.inbox.clone() }), Arc::new(crate::messaging::TextMeTool { inbox: self.inbox.clone() })]
+        };
         tools.extend(wake.tools);
         // A run of one of its routines: within the companion and within that routine (a watch
         // saved read only stays read only, however much the companion may do).
@@ -408,7 +444,7 @@ impl Engine {
             routine: wake.routine.clone(),
             actor: Some(id.to_owned()),
             wake: Some(wid),
-            note: persona::unattended_note(&c, &wake.cause, zone.as_deref(), now),
+            note: wake.note.clone().unwrap_or_else(|| persona::unattended_note(&c, &wake.cause, zone.as_deref(), now)),
             policy,
             tools,
         };
@@ -429,7 +465,10 @@ impl Engine {
                 too_long: false,
             },
         );
-        self.companions.wakes.started(id, now);
+        // Its own work has a budget of its own (see `work`).
+        if !wake.cause.is_work() {
+            self.companions.wakes.started(id, now);
+        }
         self.companions.last_active.insert(id.to_owned(), now);
         // A run of one of its routines (its check-in, a watch): the routine's run from here.
         self.routine_wake_started(wake.routine.as_deref(), &chat);
@@ -486,7 +525,8 @@ impl Engine {
             }
             let Some(q) = self.companions.wakes.queue.remove(i) else { return };
             let now = self.now_ms();
-            if let Err(why) = self.within_budget(&q.companion, now) {
+            let budget = if q.wake.cause.is_work() { Ok(()) } else { self.within_budget(&q.companion, now) };
+            if let Err(why) = budget {
                 self.activity(
                     &q.companion,
                     ActivityItem {

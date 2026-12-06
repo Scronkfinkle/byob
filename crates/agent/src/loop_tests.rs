@@ -214,6 +214,7 @@ fn harness_defaults(
         channels: Default::default(),
         artifact_types: Default::default(),
         clock: crate::system_clock(),
+        companion_work: false,
     };
     Harness { engine: EngineHandle::spawn_with(config).unwrap(), requests, runs }
 }
@@ -782,6 +783,7 @@ fn approval_card_then_undo_the_turn() {
         channels: Default::default(),
         artifact_types: Default::default(),
         clock: crate::system_clock(),
+        companion_work: false,
     };
     let h = Harness { engine: EngineHandle::spawn_with(config).unwrap(), requests: Arc::default(), runs: Arc::default() };
     let (mut c, _) = client(&h);
@@ -900,6 +902,7 @@ fn artifact_engine(script: Vec<Reply>, workspace: &std::path::Path, paths: byob_
         channels: Default::default(),
         artifact_types: Default::default(),
         clock: crate::system_clock(),
+        companion_work: false,
     };
     (EngineHandle::spawn_with(config).unwrap(), requests)
 }

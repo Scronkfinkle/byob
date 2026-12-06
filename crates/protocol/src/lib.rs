@@ -582,6 +582,13 @@ pub enum ClientMsg {
     DeleteRoom {
         id: String,
     },
+    /// Change an item of a companion's agenda (13.26+, cap [`companions::CAP_COMPANION_WORK`]):
+    /// drop it, mark it done, or open it again.
+    SetAgendaItem {
+        companion: String,
+        item: String,
+        status: companions::AgendaStatus,
+    },
     /// A message from a newer client this engine doesn't know (answered with a notice).
     #[serde(other)]
     Unknown,

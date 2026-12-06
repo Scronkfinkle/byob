@@ -201,7 +201,8 @@ impl ClientMsg {
             | Self::ListCompanionActivity { .. }
             | Self::Feedback { .. }
             | Self::SaveRoom { .. }
-            | Self::DeleteRoom { .. } => crate::companions::check_sizes(self),
+            | Self::DeleteRoom { .. }
+            | Self::SetAgendaItem { .. } => crate::companions::check_sizes(self),
             _ => crate::queue::check_sizes(self),
         }
     }

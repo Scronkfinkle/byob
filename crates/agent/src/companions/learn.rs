@@ -154,13 +154,13 @@ pub(crate) fn forget(e: &mut Engine, id: &str) {
 }
 
 /// Companion `id`'s memory file (the memory plugin's companion scope).
-fn memory_file(e: &Engine, id: &str) -> Option<PathBuf> {
+pub(crate) fn memory_file(e: &Engine, id: &str) -> Option<PathBuf> {
     let config = e.paths.as_ref().map(|p| p.config_dir.clone())?;
     companion::id_ok(id).then(|| config.join("companions").join(id).join("memory.md"))
 }
 
 /// The notes (`- ` lines) of a memory file.
-fn notes(path: Option<&Path>) -> Vec<String> {
+pub(crate) fn notes(path: Option<&Path>) -> Vec<String> {
     let text = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     text.lines()
         .filter_map(|l| {
@@ -234,6 +234,31 @@ fn record(e: &mut Engine, id: &str, chat: &str, entry: u64, signal: &str, text: 
 /// Entry `entry` of `chat`, if it's there.
 fn entry_of(e: &mut Engine, chat: &str, entry: u64) -> Option<byob_protocol::Entry> {
     e.live(chat).ok().and_then(|l| l.entries.iter().find(|x| x.id == entry).cloned())
+}
+
+/// Companion `id`'s latest `n` pieces of feedback with something to say (a thumbs down, a
+/// note, a "why"), oldest first, in a line each.
+pub(crate) fn recent_feedback(e: &mut Engine, id: &str, n: usize) -> Vec<String> {
+    let lines = learner(e, id).log.read_last(FEEDBACK_LINES, None);
+    let mut out: Vec<String> = lines
+        .iter()
+        .filter(|v| v["signal"] != "up" || !v["text"].as_str().unwrap_or_default().is_empty())
+        .take(n)
+        .map(|v| {
+            let mut line = signal_label(v["signal"].as_str().unwrap_or_default());
+            let text = v["text"].as_str().unwrap_or_default();
+            if !text.is_empty() {
+                line.push_str(&format!(": \"{}\"", cut(text, 200)));
+            }
+            let excerpt = v["excerpt"].as_str().unwrap_or_default();
+            if !excerpt.is_empty() {
+                line.push_str(&format!(" (on \"{}\")", cut(&excerpt.split_whitespace().collect::<Vec<_>>().join(" "), 120)));
+            }
+            line
+        })
+        .collect();
+    out.reverse();
+    out
 }
 
 /// `ClientMsg::Feedback` on entry `entry` of `chat`: `signal` (`up`, `down`, `note`; open)

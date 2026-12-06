@@ -33,6 +33,7 @@ mod companion_heartbeat;
 mod companion_learning;
 mod companion_phone;
 mod companion_rooms;
+mod companion_work;
 mod companions;
 mod folders;
 mod images;

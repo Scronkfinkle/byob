@@ -199,6 +199,9 @@ pub struct EngineConfig {
     pub artifact_types: byob_tools::ArtifactTypes,
     /// What time it is (routines' schedules and approval timeouts); tests move it.
     pub clock: Clock,
+    /// Companions work on their own agenda between check-ins ([`companions::work`]); off in
+    /// unit tests unless a test turns it on.
+    pub companion_work: bool,
 }
 
 impl EngineConfig {
@@ -234,6 +237,7 @@ impl EngineConfig {
             channels: PluginChannels::default(),
             artifact_types: byob_tools::ArtifactTypes::builtin(),
             clock: system_clock(),
+            companion_work: !cfg!(test),
         }
     }
 }
@@ -817,7 +821,8 @@ impl Engine {
         let layout = Self::load_layout(config.paths.as_ref());
         let routines = routines::Routines::open(config.paths.as_ref(), config.clock);
         let messaging = messaging::Messaging::open(config.paths.as_ref());
-        let companions = companions::Companions::open(config.paths.as_ref());
+        let mut companions = companions::Companions::open(config.paths.as_ref());
+        companions.work.on = config.companion_work;
         let keep_running = config.paths.as_ref().map(|p| byob_store::Settings::load(&p.settings()).value.keep_running).unwrap_or_default();
         let sink_inbox = inbox.clone();
         let sink: backends::SinkFor = Arc::new(move |dir, plugin, generation| {
@@ -1567,6 +1572,7 @@ impl Engine {
             | ClientMsg::SetCompanionAwake { .. }
             | ClientMsg::WakeCompanion { .. }
             | ClientMsg::ListCompanionActivity { .. }
+            | ClientMsg::SetAgendaItem { .. }
             | ClientMsg::Feedback { .. }
             | ClientMsg::SaveRoom { .. }
             | ClientMsg::DeleteRoom { .. }) => self.companion_client_msg(id, msg),
@@ -1976,6 +1982,7 @@ impl Engine {
             }
             (Some(c), r) => {
                 self.companion_grants(c, &step.tool)
+                    || companions::work::own_computer_allows(self, entry, &step.tool)
                     || r.is_some_and(|r| self.routine_grants(r, &step.tool))
                     || (stored && self.companion_takes_grants(c, step.access))
             }
@@ -2189,6 +2196,10 @@ impl Engine {
         // Whose turn: a companion's (its persona, its policy) on every turn in its chats, from
         // the window, the phone or its own wake alike.
         let actor = self.resolve_actor(&chat, &text, run.as_ref());
+        // The user's turn goes first: companions' own work stops for it.
+        if run.is_none() {
+            companions::work::user_turn(self);
+        }
         // A turn freezes the user's drafts: the model sees them as they are.
         self.drafts.retain(|(c, _), _| *c != chat);
         // The chat's settings: global, then its workspace's, then its own (in a room, the
@@ -2415,6 +2426,7 @@ impl Engine {
                     live.tally.call(prompt, completion);
                     live.tally.context = Some((context, estimated));
                 }
+                companions::work::usage(self, id, prompt.saturating_add(completion));
                 self.send_usage(&chat);
             }
             turn::TurnEvent::Retract { id, content, reasoning } => self.retract(id, content, reasoning),

@@ -58,6 +58,42 @@ pub fn cli_agent(url: &str) -> Option<&str> {
     (!id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')).then_some(id)
 }
 
+/// Whether the endpoint at `url` costs nothing per request as far as byob can tell: a server
+/// on this machine or the local network (loopback, private and link-local addresses, `.local`,
+/// `.lan`, `.home.arpa`, `.internal`, or a single-label host name like `silicon`). Hosted APIs
+/// and `cli://` agents (which bill an account) are not free.
+pub fn free_endpoint(url: &str) -> bool {
+    let url = url.trim();
+    if cli_agent(url).is_some() {
+        return false;
+    }
+    let Some(rest) = url.split_once("://").map(|(_, r)| r) else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host =
+        if let Some(v6) = authority.strip_prefix('[') { v6.split(']').next().unwrap_or_default() } else { authority.split(':').next().unwrap_or_default() };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let [a, b, ..] = v4.octets();
+                v4.is_loopback() || v4.is_private() || v4.is_link_local() || (a == 100 && (64..128).contains(&b))
+            }
+            std::net::IpAddr::V6(v6) => {
+                let first = v6.segments().first().copied().unwrap_or(0);
+                v6.is_loopback()
+                    || (first & 0xfe00) == 0xfc00
+                    || (first & 0xffc0) == 0xfe80
+                    || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private())
+            }
+        };
+    }
+    host == "localhost" || !host.contains('.') || [".localhost", ".local", ".lan", ".home.arpa", ".internal", ".ts.net"].iter().any(|s| host.ends_with(s))
+}
+
 /// An endpoint URL byob can use: `http(s)://…` or `cli://<agent>`.
 pub fn endpoint_url_ok(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://") || cli_agent(url).is_some()
@@ -136,6 +172,29 @@ fn url_host(url: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_and_lan_endpoints_are_free_hosted_and_cli_are_not() {
+        for free in [
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:11434/v1",
+            "http://silicon:9931/v1",
+            "http://192.168.1.171:9931/v1",
+            "http://10.0.0.5/v1",
+            "http://172.20.1.1:8000",
+            "http://100.101.2.3:8080/v1",
+            "http://[::1]:8080/v1",
+            "http://[fd12::1]/v1",
+            "http://gpu-box.local:8080/v1",
+            "http://user:pw@nas.lan/v1",
+        ] {
+            assert!(free_endpoint(free), "{free}");
+        }
+        for paid in ["https://api.openai.com/v1", "https://openrouter.ai/api/v1", "cli://claude", "http://8.8.8.8/v1", "http://172.32.0.1/v1", "", "not a url"]
+        {
+            assert!(!free_endpoint(paid), "{paid}");
+        }
+    }
 
     #[test]
     fn role_serializes_lowercase() {

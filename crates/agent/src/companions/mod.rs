@@ -24,7 +24,8 @@
 //!
 //! The face (tools, the persona's prompt part binding, guidance) is the bundled `companions`
 //! plugin; switching it off hides the feature but loosens nothing. Later parts plug in at
-//! [`schedule`] (heartbeat, watches), [`learn`] (feedback) and [`rooms`].
+//! [`schedule`] (heartbeat, watches), [`learn`] (feedback), [`rooms`] and [`work`] (its own
+//! work between your messages).
 
 pub(crate) mod learn;
 pub(crate) mod persona;
@@ -32,6 +33,7 @@ pub(crate) mod rooms;
 pub(crate) mod schedule;
 pub(crate) mod tools;
 pub(crate) mod wake;
+pub(crate) mod work;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -121,6 +123,15 @@ pub(crate) enum Op {
         task: String,
         report_back: bool,
     },
+    /// The companion whose turn runs in the asking chat changes its agenda.
+    Agenda(Box<work::AgendaOp>),
+    /// Its own work tells the user something (after the second look's `verdict`).
+    Tell {
+        kind: String,
+        title: String,
+        body: String,
+        verdict: work::Verdict,
+    },
 }
 
 /// Companions, their logs, wakes and what their turns reported.
@@ -142,6 +153,8 @@ pub(crate) struct Companions {
     pub(crate) rooms: rooms::Rooms,
     /// Those in their quiet hours at the last tick (clients hear when that changes).
     pub(crate) quiet: std::collections::BTreeSet<String>,
+    /// Their own work: agendas, runs, budgets ([`work`]).
+    pub(crate) work: work::Work,
 }
 
 impl Companions {
@@ -160,12 +173,15 @@ impl Companions {
             learning: learn::Learning::default(),
             rooms: rooms::Rooms::default(),
             quiet: std::collections::BTreeSet::new(),
+            work: work::Work::default(),
         };
         // Wakes in the last day count toward the budget after a restart too.
         let ids: Vec<String> = c.list.companions.iter().map(|x| x.id.clone()).collect();
         for id in ids {
             let starts: Vec<i64> = c.log(&id).read_last(ACTIVITY_LINES, None).iter().filter(|v| v["kind"] == "woke").filter_map(|v| v["at"].as_i64()).collect();
             c.wakes.restore_starts(&id, starts);
+            let work = c.data.as_ref().filter(|_| companion::id_ok(&id)).map(|d| d.join(&id).join("work.json"));
+            c.work.load(&id, work);
         }
         c
     }
@@ -332,7 +348,7 @@ impl Engine {
             quiet_until: schedule::quiet_until(self, &c.id, now),
         };
         let routines = self.routines.list.items().iter().filter(|r| r.companion.as_deref() == Some(c.id.as_str())).map(|r| r.id.clone()).collect();
-        CompanionView { companion: c.clone(), state, routines }
+        CompanionView { companion: c.clone(), state, routines, agenda: work::agenda_view(self, &c.id), work: Some(work::state(self, c, now)) }
     }
 
     pub(crate) fn companions_msg(&self) -> ServerMsg {
@@ -480,6 +496,7 @@ impl Engine {
         }
         let saved = self.companion(&c.id).cloned().unwrap_or(c);
         schedule::on_saved(self, &saved, created, &check_in);
+        work::on_saved(self, &saved);
         self.broadcast_companions();
         self.broadcast_workspaces();
         Ok(saved)
@@ -601,6 +618,8 @@ impl Engine {
     /// The user deleted `chat`: if it was a companion's home chat, it gets a new one (a
     /// companion always has a home chat to open).
     pub(crate) fn companion_chat_deleted(&mut self, chat: &str) {
+        // A deleted chat no longer informs any companion's own work.
+        work::chat_deleted(self, chat);
         let homes: Vec<String> = self.companions.list.companions.iter().filter(|c| c.home.as_deref() == Some(chat)).map(|c| c.id.clone()).collect();
         for id in homes {
             if let Err(e) = self.companion_home(&id) {
@@ -681,6 +700,7 @@ impl Engine {
         self.companions.list.save().map_err(|e| format!("couldn't delete the {}: {e}", words::ONE))?;
         self.companions.last_active.remove(id);
         schedule::on_deleted(self, id);
+        work::on_deleted(self, id);
         self.refresh_folder_stats();
         self.broadcast_companions();
         self.broadcast_workspaces();
@@ -777,6 +797,7 @@ impl Engine {
             }
         }
         schedule::on_saved(self, &saved, false, &schedule::CheckIn::Keep);
+        work::on_saved(self, &saved);
         self.broadcast_companions();
         Ok(())
     }
@@ -799,6 +820,7 @@ impl Engine {
             ClientMsg::Feedback { chat, entry, signal, text } => learn::feedback(self, &chat, entry, &signal, &text),
             ClientMsg::SaveRoom { room } => rooms::save_room(self, room).map(|_| ()),
             ClientMsg::DeleteRoom { id } => rooms::delete_room(self, &id),
+            ClientMsg::SetAgendaItem { companion, item, status } => work::set_item(self, &companion, &item, status),
             _ => Ok(()),
         };
         if let Err(e) = result {
@@ -839,6 +861,8 @@ impl Engine {
                 self.update_goal(&id, &goal, status, progress)
             }
             Op::HandOff { to, task, report_back } => rooms::hand_off(self, chat, &to, &task, report_back),
+            Op::Agenda(op) => work::agenda_op(self, chat, *op),
+            Op::Tell { kind, title, body, verdict } => work::tell(self, chat, kind, title, body, verdict),
         }
     }
 
@@ -933,6 +957,7 @@ impl Engine {
         let mut out: Vec<Arc<dyn byob_tools::Tool>> = Vec::new();
         if goal_tool {
             out.push(Arc::new(tools::UpdateGoal { inbox: self.inbox.clone() }));
+            out.push(Arc::new(work::UpdateAgenda { inbox: self.inbox.clone() }));
         }
         if hand_off {
             out.extend(rooms::actor_tools(self, &actor.companion, chat));
@@ -1018,6 +1043,9 @@ impl Engine {
                         self.companion_event(&actor.companion, CompanionEventKind::Reported, Some(&run.chat), r.title.clone(), r.body.clone(), None);
                     }
                 }
+                // Its own work notes how it went itself, quietly (`work`): only what it tells
+                // you reaches you.
+                _ if outcome.cause.is_work() => {}
                 WakeStatus::Failed(e) => {
                     self.companion_event(&actor.companion, CompanionEventKind::Failed, Some(&run.chat), format!("{name} couldn't finish"), e.clone(), None);
                 }
@@ -1056,6 +1084,7 @@ impl Engine {
         schedule::on_wake_finished(self, &outcome);
         rooms::on_turn_finished(self, &outcome);
         learn::on_turn_finished(self, &outcome);
+        work::on_turn_finished(self, &outcome);
         self.start_queued_wakes();
         self.broadcast_companions();
     }
@@ -1109,5 +1138,6 @@ impl Engine {
         schedule::tick(self, now);
         learn::tick(self, now);
         rooms::tick(self);
+        work::tick(self, now);
     }
 }

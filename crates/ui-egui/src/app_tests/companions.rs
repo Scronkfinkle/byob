@@ -56,6 +56,8 @@ fn wren() -> CompanionView {
         },
         state: CompanionState { next_wake: Some(sidebar::now_ms() + 3_600_000), ..CompanionState::default() },
         routines: vec!["wren-check-in".into()],
+        agenda: vec![],
+        work: None,
     }
 }
 
@@ -64,6 +66,8 @@ fn robin() -> CompanionView {
         companion: Companion { id: "robin".into(), name: "Robin".into(), home: Some("home-robin".into()), ..Companion::default() },
         state: CompanionState { status: CompanionStatus::Working, chat: Some("work-robin".into()), ..CompanionState::default() },
         routines: vec![],
+        agenda: vec![],
+        work: None,
     }
 }
 

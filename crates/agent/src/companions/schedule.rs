@@ -303,7 +303,8 @@ pub(crate) fn since_last_digest(e: &Engine, r: &Routine) -> String {
     }
     found.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
     let zone = e.companion(cid).and_then(|c| c.quiet.as_ref()).and_then(|q| q.zone.clone());
-    digest_text(&found, zone.as_deref())
+    // And what came of its own work in that time.
+    digest_text(&found, zone.as_deref()) + &super::work::since(e, cid, since)
 }
 
 /// The "Since your last digest" part of a check-in's message from `found` (newest first).

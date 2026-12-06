@@ -202,6 +202,7 @@ fn harness(server: Server, adapt: AdaptOptions, big: usize) -> Harness {
         channels: Default::default(),
         artifact_types: Default::default(),
         clock: crate::system_clock(),
+        companion_work: false,
     };
     Harness { engine: EngineHandle::spawn_with(config).unwrap(), seen, runs }
 }

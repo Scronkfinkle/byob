@@ -869,6 +869,8 @@ mod tests {
                 ..Default::default()
             },
             routines: Vec::new(),
+            agenda: Vec::new(),
+            work: None,
         }
     }
 
