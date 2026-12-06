@@ -39,8 +39,10 @@ other (case doesn't count).
 Making one creates its computer and its home chat.
 
 **Deleting** a companion keeps its files (its project becomes an ordinary one) and its home
-chat (as an ordinary chat); you choose whether its work chats stay too. A new companion with
-the same name starts fresh: it doesn't inherit the old one's notes, feedback or files.
+chat (as an ordinary chat); you choose whether its work chats stay too. Tick **Also delete its
+notes, history and files** and nothing of it stays: its notes, activity and feedback, its
+computer and every chat of it go for good. A new companion with the same name starts fresh: it
+doesn't inherit the old one's notes, feedback or files.
 
 ## Its home chat and its computer
 
@@ -90,10 +92,12 @@ Each wake starts in a new work chat titled like "Wren · Check-in · Fri 8:00 AM
   spent waiting for you doesn't count); past it, byob stops it ("ran too long"). Each companion
   wakes at most **12 times a day** by default (up to 96); beyond that a wake is skipped and
   noted in its Activity. Reflecting on feedback uses one of them.
-- **Pause** (on its page, or in the tray) stops its check-ins and watches until you wake it
-  again; you can still talk to it.
+- **Pause** (on its page, or in the tray) stops what it's doing on its own now, and its
+  check-ins and watches until you wake it again; you can still talk to it. While paused it
+  offers no Check in now.
 - At most two companions work on their own at once (apart from your routines, so neither holds
-  the other up); one companion does one thing at a time, and the rest wait their turn.
+  the other up); one waiting for you doesn't count. One companion does one thing at a time, and
+  the rest wait their turn.
 
 ## What it may do alone
 
@@ -119,7 +123,7 @@ A waiting step reaches you everywhere at once, and the first answer wins:
 - **My phone**, if its Reach me includes it: a text with **Allow**, **Deny** and **Always for
   Wren**.
 
-**Always for Wren** (or "Always allow" on the card while it works alone) lets that one tool run
+**Always for Wren** (on the phone, and on the card while it works alone) lets that one tool run
 without asking in Wren's own work from then on. It is for that companion only, never your
 other chats, and never for a step that must always be confirmed. Its Settings list these
 "Always" tools; remove one there.
@@ -146,7 +150,8 @@ With My phone set up (see the byob topic, My phone):
 
 Give its messages and digests a **thumbs up or down** under them, with **Tell it why** if you
 like ("skip the book sales"); on the phone a digest has 👍 / 👎, and a reply to the thanks says
-why. Rewriting your message in its chat, undoing its changes and denying a step count as
+why. A thumb and its why are one piece of feedback (the latest thumb on a message counts), and
+the thumb stays on the message in every window. Rewriting your message in its chat, undoing its changes and denying a step count as
 feedback too.
 
 Once it has five new pieces of feedback (or fewer, a day after it last looked back, or a day
@@ -170,13 +175,15 @@ lead).
   (`@wren and @ada ...`) and they answer one after the other, up to three; otherwise the room's
   lead answers. Each sees what the others said.
 - Any companion can **hand off** a task to another (`hand_off`, in a room or in its own chat).
-  The other works on it alone in a work chat of its own, under its own rules (what it may not
-  do alone waits for you), and its result comes back where the task came from as a message
+  In a room, only to the room's other members. The other works on it alone in a work chat of
+  its own, under the stricter of the two companions' rules (what either may not do alone waits
+  for you; its own "Always" tools don't count there), and its result comes back where the task came from as a message
   from it. A task is handed on at most 3 times, one chat hands off at most 10 tasks an hour,
   and a companion never hands a task to itself. If the other never gets to it (paused,
   deleted, out of wakes), you hear "Wren didn't get to it", and why.
 
-Deleting a room keeps its chat as an ordinary chat.
+Deleting a room deletes it for good, with its chat (not while a reply runs there). A room
+whose last member is deleted goes too.
 
 Inside any turn, a companion has everything byob already has: web, mail, calendar, HTML apps
 and coding subagents (`delegate`).
