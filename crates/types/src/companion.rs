@@ -25,6 +25,10 @@ pub mod words {
 
 /// Most companions one byob keeps.
 pub const MAX_COMPANIONS: usize = 16;
+/// The field of a saved companion's `extra` that sets its check-in: `"HH:MM"` (daily, in its
+/// zone) or `null` for none. The engine moves (or makes, or deletes) its Check-in watch and
+/// doesn't keep the field; without it a new companion checks in at 08:00.
+pub const CHECK_IN_FIELD: &str = "check_in";
 /// Most goals of one companion.
 pub const MAX_GOALS: usize = 12;
 /// Longest `about` (bytes).

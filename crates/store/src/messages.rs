@@ -8,7 +8,10 @@ use crate::error::{Result, StoreError};
 use crate::model::{MessageId, MessageStats, NewMessage, Role, StoredMessage, attachments_json, parse_attachments, sane_attachments};
 use crate::store::{Store, found, now};
 
-const MSG_COLS: &str = "id, chat_id, role, content, reasoning, done, error, stats, task_id, undone, created_at, attachments, model_content, actor";
+/// Longest feedback signal kept on a message.
+const MAX_FEEDBACK_SIGNAL: usize = 16;
+
+const MSG_COLS: &str = "id, chat_id, role, content, reasoning, done, error, stats, task_id, undone, created_at, attachments, model_content, actor, feedback";
 
 pub(crate) fn role_str(r: Role) -> &'static str {
     match r {
@@ -45,6 +48,7 @@ struct Raw {
     attachments: Option<String>,
     model_content: Option<String>,
     actor: Option<String>,
+    feedback: Option<String>,
 }
 
 fn raw_row(r: &Row<'_>) -> rusqlite::Result<Raw> {
@@ -63,6 +67,7 @@ fn raw_row(r: &Row<'_>) -> rusqlite::Result<Raw> {
         attachments: r.get(11)?,
         model_content: r.get(12)?,
         actor: r.get(13)?,
+        feedback: r.get(14)?,
     })
 }
 
@@ -92,6 +97,7 @@ impl Raw {
             attachments,
             model_content: self.model_content,
             actor: self.actor.filter(|a| !a.is_empty() && a.len() <= 64),
+            feedback: self.feedback.filter(|f| !f.is_empty() && f.len() <= MAX_FEEDBACK_SIGNAL),
             steps: Vec::new(),
         })
     }
@@ -133,6 +139,14 @@ impl Store {
             .conn
             .prepare_cached("UPDATE messages SET content = ?2, reasoning = ?3, done = ?4 WHERE id = ?1")?
             .execute(params![id.0, content, reasoning, done])?;
+        found(n, || format!("message {}", id.0))
+    }
+
+    /// Keep the latest thumb on a message (`up`, `down`; `None` takes it back), so it shows
+    /// again when the chat is loaded.
+    pub fn set_message_feedback(&self, id: MessageId, feedback: Option<&str>) -> Result<()> {
+        let feedback = feedback.filter(|f| !f.is_empty() && f.len() <= MAX_FEEDBACK_SIGNAL);
+        let n = self.conn.prepare_cached("UPDATE messages SET feedback = ?2 WHERE id = ?1")?.execute(params![id.0, feedback])?;
         found(n, || format!("message {}", id.0))
     }
 

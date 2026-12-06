@@ -119,6 +119,12 @@ pub(crate) enum Event {
         m: u32,
         undone: bool,
     },
+    /// The latest thumb on message `m` (`up`, `down`; `None`: taken back).
+    MessageFeedback {
+        m: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feedback: Option<String>,
+    },
     /// Message `from` and every later one removed.
     MessagesDeleted {
         from: u32,

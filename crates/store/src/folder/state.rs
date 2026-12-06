@@ -36,6 +36,7 @@ pub(crate) struct Msg {
     pub attachments: Vec<Attachment>,
     pub model: Option<String>,
     pub actor: Option<String>,
+    pub feedback: Option<String>,
     pub steps: Vec<StepRec>,
 }
 
@@ -237,6 +238,7 @@ impl ChatState {
                     model: model.clone(),
                     actor: actor.clone().filter(|a| !a.is_empty() && a.len() <= 64),
                     steps: Vec::new(),
+                    feedback: None,
                 };
                 self.add_message(l.ts, *m, msg);
             }
@@ -261,6 +263,7 @@ impl ChatState {
                 msg.error.get_or_insert_with(|| error.clone());
             }
             Event::MessageUndone { m, undone } => self.msg(*m)?.undone = *undone,
+            Event::MessageFeedback { m, feedback } => self.msg(*m)?.feedback = feedback.clone().filter(|f| !f.is_empty() && f.len() <= 16),
             Event::MessagesDeleted { from } => {
                 self.messages.retain(|n, _| n < from);
                 // Same as SQLite: a summary of any removed message goes with it.
@@ -400,6 +403,7 @@ impl ChatState {
             model_content: msg.model.clone(),
             actor: msg.actor.clone(),
             steps: self.steps(slot, m),
+            feedback: msg.feedback.clone(),
         })
     }
 

@@ -172,6 +172,27 @@ impl JsonlLog {
         Ok(())
     }
 
+    /// Put `v` in place of the newest value `which` picks (false: none did).
+    pub fn replace_last(&mut self, which: impl Fn(&Value) -> bool, v: &Value) -> Result<bool, String> {
+        let line = serde_json::to_string(v).map_err(|e| e.to_string())?;
+        if line.len() > MAX_LOG_LINE {
+            return Err(format!("a log entry is limited to {} KB", MAX_LOG_LINE / 1024));
+        }
+        let Some(path) = &self.path else {
+            let Some(slot) = self.memory.iter_mut().rev().find(|x| which(x)) else { return Ok(false) };
+            *slot = v.clone();
+            return Ok(true);
+        };
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let mut lines: Vec<String> = text.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
+        let Some(slot) = lines.iter_mut().rev().find(|l| serde_json::from_str::<Value>(l).is_ok_and(|x| which(&x))) else { return Ok(false) };
+        *slot = line;
+        let mut out = lines.join("\n");
+        out.push('\n');
+        write_atomic(path, out.as_bytes(), None).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
     /// Every value, oldest first (at most `max_lines`).
     pub fn all(&self) -> Vec<Value> {
         let Some(path) = &self.path else { return self.memory.clone() };

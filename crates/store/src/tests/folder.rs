@@ -332,6 +332,7 @@ fn chat_md_snapshot() {
         attachments: Vec::new(),
         model_content: None,
         steps: vec![],
+        feedback: None,
     };
     let mut reply = msg(Role::Assistant, "It's **42**.\n", 1_762_684_260_000);
     reply.reasoning = "Count carefully.".into();

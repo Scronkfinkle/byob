@@ -24,7 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use byob_types::companion::{
-    Budget, Companion, Goal, GoalStatus, Look, MAX_COMPANIONS, MAX_GOALS, MAX_ROOM_MEMBERS, MAX_ROOMS, Quiet, Room, Shape, id_ok, words,
+    Budget, CHECK_IN_FIELD, Companion, Goal, GoalStatus, Look, MAX_COMPANIONS, MAX_GOALS, MAX_ROOM_MEMBERS, MAX_ROOMS, Quiet, Room, Shape, id_ok, words,
 };
 
 use crate::ClientMsg;
@@ -79,6 +79,10 @@ pub struct CompanionState {
     /// Wakes in the last 24 hours (its budget's `wakes_per_day` caps them).
     #[serde(default)]
     pub wakes_today: u32,
+    /// In its quiet hours: when they end (ms since the epoch). Clients hold its
+    /// notifications until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,7 +224,7 @@ mod tests {
         let msgs = vec![
             ClientMsg::SaveCompanion { companion: wren() },
             ClientMsg::SaveCompanion { companion: Companion { id: String::new(), ..wren() } },
-            ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: true },
+            ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: true, forget: false },
             ClientMsg::SetCompanionAwake { id: "wren".into(), awake: false },
             ClientMsg::WakeCompanion { id: "wren".into(), text: "Anything about the shed?".into() },
             ClientMsg::ListCompanionActivity { id: "wren".into(), before: Some(5) },
@@ -246,6 +250,7 @@ mod tests {
                 next_wake: Some(9),
                 last_active: Some(3),
                 wakes_today: 2,
+                quiet_until: None,
             },
             routines: vec!["overnight-tests".into()],
         };
@@ -291,7 +296,7 @@ mod tests {
         for m in [
             ClientMsg::SaveCompanion { companion: Companion { about: "x".repeat(5000), ..wren() } },
             ClientMsg::SaveCompanion { companion: Companion { name: String::new(), ..wren() } },
-            ClientMsg::DeleteCompanion { id: "../x".into(), keep_chats: false },
+            ClientMsg::DeleteCompanion { id: "../x".into(), keep_chats: false, forget: false },
             ClientMsg::WakeCompanion { id: "wren".into(), text: "x".repeat(MAX_WAKE_TEXT_CHARS + 1) },
             ClientMsg::ListCompanionActivity { id: "W R".into(), before: None },
             ClientMsg::Feedback { chat: "c".into(), entry: 1, signal: "up".into(), text: "x".repeat(MAX_FEEDBACK_CHARS + 1) },

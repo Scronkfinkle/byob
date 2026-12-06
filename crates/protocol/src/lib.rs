@@ -536,11 +536,14 @@ pub enum ClientMsg {
     },
     /// Delete a companion. Its files stay; its project becomes an ordinary one. `keep_chats`:
     /// its work chats become ordinary chats too (else they're deleted; the home chat always
-    /// stays, as an ordinary chat).
+    /// stays, as an ordinary chat). `forget`: nothing of it stays: its notes, history (activity
+    /// and feedback), its computer's project and files, and all its chats go too.
     DeleteCompanion {
         id: String,
         #[serde(default)]
         keep_chats: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forget: bool,
     },
     /// Pause (`awake: false`: no wakes at all) or wake a companion.
     SetCompanionAwake {
@@ -575,7 +578,7 @@ pub enum ClientMsg {
     SaveRoom {
         room: companions::Room,
     },
-    /// Delete a room (its chat stays, as an ordinary chat).
+    /// Delete a room for good, with its chat (refused while a reply runs there).
     DeleteRoom {
         id: String,
     },
@@ -606,6 +609,8 @@ pub enum ServerMsg {
     StepUpdated { entry: u64, step: Step },
     /// Whether entry `id`'s file changes can be undone, or have been.
     EntryUndo { id: u64, undoable: bool, undone: bool },
+    /// The latest thumb on entry `id` changed (13.25+, see [`Entry::feedback`]).
+    EntryFeedback { id: u64, feedback: Option<String> },
     /// A page of the chat list. With `after: None` it replaces the client's list (pinned
     /// chats are in `pinned`); otherwise `recent` continues the list after `after`.
     Chats { pinned: Vec<ChatSummary>, recent: Vec<ChatSummary>, after: Option<ChatCursor>, next: Option<ChatCursor> },
@@ -829,6 +834,10 @@ pub struct Entry {
     /// it. `None`: byob's own reply, or the user's message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
+    /// The latest thumb the user gave this message (13.25+): `up` or `down`. Kept, so it shows
+    /// after a restart and in every window ([`ServerMsg::EntryFeedback`] when it changes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<String>,
 }
 
 impl Entry {
@@ -976,6 +985,11 @@ pub struct Step {
     /// transcript loaded from storage has them too).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<View>,
+    /// Where "Always" on this approval card lands when it isn't the chat (13.25+): a
+    /// companion's own work (its name, "Always for Wren") or a routine's runs ("this
+    /// routine"). Such a card offers that one "Always" and no every-chat button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_for: Option<String>,
 }
 
 impl Step {
@@ -1402,6 +1416,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            always_for: None,
         }
     }
 
@@ -1422,6 +1437,7 @@ mod tests {
             undoable: false,
             undone: false,
             attachments: vec![],
+            feedback: None,
         };
         let updates = [
             DelegationUpdate::Status { state: DelegationState::Running, prompt_tokens: 0, completion_tokens: 0, error: None },
@@ -1467,6 +1483,7 @@ mod tests {
             undoable: false,
             undone: false,
             attachments: vec![],
+            feedback: None,
         };
         e.upsert_step(step(3, StepStatus::Running));
         e.upsert_step(step(4, StepStatus::Waiting));

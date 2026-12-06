@@ -320,6 +320,7 @@ fn import_keeps_everything(s: &dyn ChatStore) {
         attachments: Vec::new(),
         model_content: None,
         steps: Vec::new(),
+        feedback: None,
     };
     let mut reply = msg("Done.", Role::Assistant, 1_700_000_002_000);
     reply.reasoning = "think".into();
@@ -592,6 +593,14 @@ fn streaming_reply_lifecycle(s: &dyn ChatStore) {
 
     s.set_message_undone(a, true).unwrap();
     assert!(s.message(a).unwrap().unwrap().undone);
+
+    // The latest thumb on it is kept, and can be taken back.
+    assert_eq!(s.message(a).unwrap().unwrap().feedback, None);
+    s.set_message_feedback(a, Some("down")).unwrap();
+    s.set_message_feedback(a, Some("up")).unwrap();
+    assert_eq!(s.message(a).unwrap().unwrap().feedback.as_deref(), Some("up"));
+    s.set_message_feedback(a, None).unwrap();
+    assert_eq!(s.message(a).unwrap().unwrap().feedback, None);
 
     assert!(matches!(s.append_message_text(MessageId(999), "x", ""), Err(StoreError::NotFound(_))));
     assert!(matches!(s.finish_message(MessageId(999), None, None), Err(StoreError::NotFound(_))));

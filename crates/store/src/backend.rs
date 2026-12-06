@@ -86,6 +86,8 @@ pub trait ChatStore: Send {
     fn update_message(&self, id: MessageId, content: &str, reasoning: &str, done: bool) -> Result<()>;
     fn finish_message(&self, id: MessageId, error: Option<&str>, stats: Option<&MessageStats>) -> Result<()>;
     fn set_message_undone(&self, id: MessageId, undone: bool) -> Result<()>;
+    /// Keep the latest thumb on a message (`up`, `down`; `None` takes it back).
+    fn set_message_feedback(&self, id: MessageId, feedback: Option<&str>) -> Result<()>;
     /// Close every reply still streaming (after a crash), with `error`. Returns how many.
     fn finish_interrupted(&self, error: &str) -> Result<usize>;
     fn message(&self, id: MessageId) -> Result<Option<StoredMessage>>;
@@ -356,6 +358,9 @@ impl ChatStore for Store {
     }
     fn set_message_undone(&self, id: MessageId, undone: bool) -> Result<()> {
         Store::set_message_undone(self, id, undone)
+    }
+    fn set_message_feedback(&self, id: MessageId, feedback: Option<&str>) -> Result<()> {
+        Store::set_message_feedback(self, id, feedback)
     }
     fn finish_interrupted(&self, error: &str) -> Result<usize> {
         Store::finish_interrupted(self, error)

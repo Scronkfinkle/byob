@@ -646,6 +646,9 @@ fn import_lines(e: &ChatExport) -> Result<Vec<Line>> {
         if m.undone {
             lines.push(Line::new(ts, Event::MessageUndone { m: n, undone: true }));
         }
+        if m.feedback.is_some() {
+            lines.push(Line::new(ts, Event::MessageFeedback { m: n, feedback: m.feedback.clone() }));
+        }
     }
     let count = e.messages.len();
     for (i, x) in e.compactions.iter().enumerate() {
@@ -879,6 +882,12 @@ impl ChatStore for FolderStore {
         let mut inner = self.lock();
         let (chat, _, m) = inner.target(id)?;
         inner.write(&chat, vec![Event::MessageUndone { m, undone }], true, true)
+    }
+
+    fn set_message_feedback(&self, id: MessageId, feedback: Option<&str>) -> Result<()> {
+        let mut inner = self.lock();
+        let (chat, _, m) = inner.target(id)?;
+        inner.write(&chat, vec![Event::MessageFeedback { m, feedback: feedback.map(str::to_owned) }], true, true)
     }
 
     fn finish_interrupted(&self, error: &str) -> Result<usize> {

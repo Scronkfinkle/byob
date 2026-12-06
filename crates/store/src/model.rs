@@ -208,6 +208,8 @@ pub struct StoredMessage {
     /// The companion whose message this is (see [`NewMessage::actor`]); `None` on messages
     /// saved before byob kept it.
     pub actor: Option<String>,
+    /// The latest thumb the user gave it (`up`, `down`); `None` for none.
+    pub feedback: Option<String>,
     /// Tool calls made while producing this message, by `seq`.
     pub steps: Vec<Step>,
 }
