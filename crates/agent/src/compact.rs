@@ -166,8 +166,10 @@ pub fn history(
         out.push(m);
         ids.push(id);
     };
+    // The same for a chat that starts with a reply (a companion's own work, whose message
+    // isn't kept): some templates want a user message first.
     let assistant = |out: &mut Vec<ChatMessage>, ids: &mut Vec<u64>, text: String, id: u64| {
-        if out.last().is_some_and(|m| m.role == "assistant") {
+        if out.last().is_some_and(|m| m.role == "assistant" || m.role == "system") {
             out.push(ChatMessage::user(NO_MESSAGE));
             ids.push(0);
         }
@@ -874,6 +876,19 @@ mod tests {
         entries[3].id = 4;
         let (h, _) = history(&entries, None, &BTreeMap::new(), None, "sys");
         assert!(roles_alternate(&h), "{:?}", texts(&h));
+    }
+
+    /// Regression: a companion's work chat keeps no message of the user's (its instructions
+    /// are byob's), so writing in it later sent the system prompt, then its reply: templates
+    /// that want a user message first refused it.
+    #[test]
+    fn a_chat_that_starts_with_a_reply_gets_a_user_message_first() {
+        let entries = vec![entry(1, EntryRole::Assistant, "Compared the kits."), entry(2, EntryRole::User, "Which is cheapest?")];
+        let (h, ids) = history(&entries, None, &BTreeMap::new(), Some("And the Arrow?"), "sys");
+        let roles: Vec<&str> = h.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "user", "assistant", "user"], "{:?}", texts(&h));
+        assert_eq!(texts(&h)[1], NO_MESSAGE);
+        assert_eq!(ids, [0, 0, 1, 2, 0, 0]);
     }
 
     /// Regression: a stopped reply whose file changes the user undid didn't say so (the

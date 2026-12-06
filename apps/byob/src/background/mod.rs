@@ -477,7 +477,8 @@ impl Background {
                 id: v.companion.id.clone(),
                 name: v.companion.name.clone(),
                 status: if v.companion.awake { v.state.status } else { CompanionStatus::Asleep },
-                waiting: v.state.waiting,
+                // Approvals and the questions it asked you alike.
+                waiting: v.state.waiting.saturating_add(v.state.questions),
                 doing: v.work.as_ref().and_then(|w| w.doing.clone()),
             })
             .collect();
@@ -605,7 +606,13 @@ impl Background {
                 None
             }
             Event::OpenWaiting => {
-                self.open_chat = self.engine.companions.iter().filter(|v| v.state.waiting > 0).find_map(|v| v.state.chat.clone());
+                // A step waiting in its chat; else a question it asked you, in its home chat.
+                let companions = &self.engine.companions;
+                self.open_chat = companions
+                    .iter()
+                    .filter(|v| v.state.waiting > 0)
+                    .find_map(|v| v.state.chat.clone())
+                    .or_else(|| companions.iter().filter(|v| v.state.questions > 0).find_map(|v| v.companion.home.clone()));
                 Some(Action::Show)
             }
             Event::Tick => {
@@ -873,6 +880,30 @@ mod tests {
             agenda: Vec::new(),
             work: None,
         }
+    }
+
+    /// Regression: a question a companion asked made it "waiting for you" on its page, but
+    /// the tray said nothing of it, and "waiting for you" opened nothing.
+    #[test]
+    fn a_question_it_asked_needs_you_in_the_tray() {
+        let ctx = egui::Context::default();
+        let (mut bg, bus, engine, _shown) = linked("2026-11-24 12:00");
+        let mut v = wren(0, None);
+        v.state.status = CompanionStatus::Waiting;
+        v.state.questions = 2;
+        engine.inbox.lock().unwrap().extend([ServerMsg::Companions { items: vec![v], rooms: Vec::new() }]);
+        bus.send(Event::Engine);
+        let window = Fake::default();
+        let mut ui = app_on(KeepRunning::Always, false, window.clone());
+        pass(&ctx, &mut bg, &mut ui, false);
+        let menu = bg.menu();
+        assert_eq!(menu.companions[0].label(), "Wren · needs you (2)");
+        assert_eq!(menu.waiting_label().as_deref(), Some("2 waiting for you"));
+        assert!(menu.attention);
+        bus.send(Event::OpenWaiting);
+        pass(&ctx, &mut bg, &mut ui, false);
+        let opened: Vec<ClientMsg> = window.sent.lock().unwrap().iter().filter(|m| matches!(m, ClientMsg::OpenChat { .. })).cloned().collect();
+        assert_eq!(opened, vec![ClientMsg::OpenChat { id: "home-1".into() }], "its home chat, where it asked");
     }
 
     fn waiting_event(step: u64) -> ServerMsg {

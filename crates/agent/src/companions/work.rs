@@ -640,7 +640,7 @@ fn work_note(e: &Engine, c: &Companion, item: Option<&AgendaItem>, chats: &str, 
             out.push_str(&format!(", and add up to 3 agenda items with update_agenda (op \"add\"): concrete work you can do on your own computer or on the web that would help them, each with why (which goal, note or chat). If one comes from a chat of theirs, give its chat id. If nothing is worth doing, add nothing. Don't start on them here: each gets a run of its own next. You may look at the files in your computer; you have at most {PLAN_MAX_CALLS} tool calls. End with one line saying what you planned."));
             let recent = recent_closed(e, &c.id, now);
             if !recent.is_empty() {
-                out.push_str("\n\nWhat you did lately (don't add these again, or something much like them, unless something changed; then say what in the title):\n");
+                out.push_str("\n\nWhat you did lately (don't add these again or something much like them: byob won't take them for a week after they're done):\n");
                 out.push_str(&recent);
             }
             if !chats.is_empty() {
@@ -1175,7 +1175,7 @@ fn change_agenda(e: &mut Engine, id: &str, op: AgendaOp) -> Result<String, Strin
             {
                 let found = if same.findings.is_empty() { String::new() } else { format!(" What it found: {}", cut(&same.findings, 300)) };
                 return Err(format!(
-                    "you did much the same lately: {} \"{}\" ({}).{found} Don't do it again unless something changed; if it did, say what in the title.",
+                    "you did much the same lately: {} \"{}\" ({}).{found} byob won't add much the same again for a week after it; plan something else, or nothing.",
                     same.id,
                     cut(&same.title, 120),
                     same.status.label()

@@ -181,6 +181,18 @@ struct Question {
     entry: Option<u64>,
 }
 
+/// Most questions kept per companion as may be open ([`Companions::questions`]).
+const OPEN_QUESTIONS_KEPT: usize = 20;
+
+/// Of `list`, only the questions that may still be open at `now` stay (the newest
+/// [`OPEN_QUESTIONS_KEPT`] of the last [`byob_protocol::companions::QUESTION_OPEN_MS`]): a
+/// companion that asks a lot doesn't grow it while byob runs.
+fn keep_open(list: &mut Vec<Question>, now: i64) {
+    list.retain(|q| now.saturating_sub(q.at) < byob_protocol::companions::QUESTION_OPEN_MS);
+    let over = list.len().saturating_sub(OPEN_QUESTIONS_KEPT);
+    list.drain(..over);
+}
+
 /// A companion deleted with everything of it, whose chats were still busy.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Leaving {
@@ -1420,7 +1432,9 @@ impl Engine {
                     log::warn!("companion {a}: couldn't keep what it found: {e}");
                 }
                 if update.kind == "question" {
-                    self.companions.questions.entry(a.clone()).or_default().push(Question { at, chat: Some(chat.to_owned()), entry: Some(id) });
+                    let list = self.companions.questions.entry(a.clone()).or_default();
+                    list.push(Question { at, chat: Some(chat.to_owned()), entry: Some(id) });
+                    keep_open(list, at);
                 }
                 let items = self.found_page(a);
                 self.send_companion_clients(&ServerMsg::CompanionFound { companion: a.clone(), items });
@@ -1442,5 +1456,26 @@ impl Engine {
         learn::tick(self, now);
         rooms::tick(self);
         work::tick(self, now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: every question a companion asked stayed in memory until byob restarted,
+    /// looked up again on every update of the roster.
+    #[test]
+    fn only_questions_that_may_be_open_are_kept() {
+        let day = 24 * 3_600_000;
+        let q = |at: i64| Question { at, chat: None, entry: None };
+        let mut list: Vec<Question> = (0..30).map(|n| q(n * 1000)).collect();
+        list.push(q(5 * day));
+        keep_open(&mut list, 5 * day);
+        assert_eq!(list, [q(5 * day)], "older than the time a question stays open");
+        let mut list: Vec<Question> = (0..30).map(q).collect();
+        keep_open(&mut list, 30);
+        assert_eq!(list.len(), OPEN_QUESTIONS_KEPT);
+        assert_eq!(list.first().map(|q| q.at), Some(10), "the newest stay");
     }
 }

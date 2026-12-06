@@ -61,7 +61,7 @@ pub struct TrayCompanion {
     pub id: String,
     pub name: String,
     pub status: CompanionStatus,
-    /// Approvals it waits on.
+    /// Approvals it waits on, and questions it asked you that are open.
     pub waiting: u32,
     /// What it works on now, if it works on an item of its own.
     pub doing: Option<String>,
