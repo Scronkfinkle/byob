@@ -45,6 +45,8 @@ pub struct Form {
     pub step: Step,
     pub name: String,
     pub look: Look,
+    /// What it's for in a line, in your words (shown under its name).
+    pub tagline: String,
     pub about: String,
     pub goals: Vec<String>,
     pub unattended: Approvals,
@@ -61,6 +63,7 @@ impl Default for Form {
             step: Step::Look,
             name: String::new(),
             look: Look::default(),
+            tagline: String::new(),
             about: String::new(),
             goals: vec![String::new()],
             unattended: Approvals::ReadOnly,
@@ -85,6 +88,7 @@ impl Form {
         Companion {
             name: self.name.clone(),
             look: self.look.clone(),
+            tagline: self.tagline.clone(),
             about: self.about.clone(),
             goals: self.goals.iter().filter(|g| !g.trim().is_empty()).map(|g| Goal { text: g.clone(), ..Goal::default() }).collect(),
             unattended: self.unattended,
@@ -197,10 +201,15 @@ fn look_step(ui: &mut Ui, t: &Tokens, f: &mut Form) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 24.0;
         ui.vertical(|ui| {
-            let shown = if f.name.trim().is_empty() { "?" } else { f.name.trim() };
-            avatar::avatar(ui, &f.look, f.name.trim(), 88.0, None);
-            ui.add_space(4.0);
-            ui.label(RichText::new(shown).strong().color(t.text_strong));
+            let r = avatar::avatar(ui, &f.look, f.name.trim(), 88.0, None);
+            // Its name under the preview, once it has one (no stray "?" before).
+            let name = f.name.trim();
+            if !name.is_empty() {
+                ui.add_space(6.0);
+                ui.allocate_ui_with_layout(vec2(r.rect.width(), 20.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(name).strong().color(t.text_strong)).truncate());
+                });
+            }
         });
         ui.vertical(|ui| {
             label(ui, t, "Name");
@@ -305,11 +314,21 @@ fn swatches(ui: &mut Ui, t: &Tokens, f: &mut Form) {
 /// Purpose: what it's for and its goals.
 fn purpose_step(ui: &mut Ui, t: &Tokens, f: &mut Form) {
     let name = f.name.trim().to_owned();
-    heading(ui, t, "What it's for", &format!("Who {name} is, what it keeps an eye on and how it talks; then a few goals it keeps working toward."));
-    label(ui, t, "About");
+    heading(ui, t, "What it's for", &format!("What {name} is for, what it keeps an eye on and how it talks; then a few goals it keeps working toward."));
+    label(ui, t, "In a line");
+    ui.add(
+        egui::TextEdit::singleline(&mut f.tagline)
+            .hint_text("Keeps an eye on the garden club mail")
+            .char_limit(byob_types::companion::MAX_TAGLINE_CHARS)
+            .desired_width(f32::INFINITY)
+            .margin(egui::Margin::symmetric(10, 7)),
+    );
+    note(ui, t, "Shown under its name.");
+    ui.add_space(14.0);
+    label(ui, t, "More about it (optional)");
     ui.add(
         egui::TextEdit::multiline(&mut f.about)
-            .hint_text("Keeps an eye on the garden club mail and my reading list. Short and friendly.")
+            .hint_text("Watch for work days and plant sales, and my reading list. Short and friendly.")
             .desired_rows(4)
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(10, 8)),
@@ -395,8 +414,9 @@ fn summary_step(ui: &mut Ui, t: &Tokens, f: &Form) {
             if f.phone {
                 reach.push("My phone");
             }
+            let what = f.companion().map(|c| c.line()).unwrap_or_default();
             let lines = [
-                ("About", if f.about.trim().is_empty() { "(nothing yet)".to_owned() } else { crate::routines::short(&f.about, 240) }),
+                ("What it's for", if what.is_empty() { "(nothing yet)".to_owned() } else { what }),
                 ("Goals", if goals.is_empty() { "(none yet)".to_owned() } else { goals.join("; ") }),
                 ("Alone", alone.to_owned()),
                 ("Reach me", if reach.is_empty() { "only in byob".to_owned() } else { reach.join(" and ") }),

@@ -1575,9 +1575,10 @@ impl ByobApp {
         self.sidebar.companions = self.engine_has(byob_protocol::companions::CAP_COMPANIONS);
         self.companions.found_cap = self.engine_has(byob_protocol::companions::CAP_COMPANION_FOUND);
         self.companions.questions_cap = self.engine_has(byob_protocol::companions::CAP_COMPANION_QUESTIONS);
-        self.sidebar.companions_waiting = self.companions.any_waiting();
+        self.companions.ask_found();
+        self.sidebar.companions_waiting = self.companions.any_waiting(sidebar::now_ms());
         self.sidebar.companions_unseen = !self.companions.unseen.is_empty();
-        self.sidebar.roster = if self.sidebar.companions { self.companions.roster() } else { Vec::new() };
+        self.sidebar.roster = if self.sidebar.companions { self.companions.roster(sidebar::now_ms()) } else { Vec::new() };
         self.sidebar.plugins_attention = self.plugins.needs_attention();
         self.artifacts.pinned = self.sidebar.pins.iter().map(|p| p.id.clone()).collect();
         // A pinned artifact asked for from another chat: open it once its chat has loaded.

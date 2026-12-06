@@ -17,7 +17,16 @@ pub fn speaker(known: &Known, entry: &Entry) -> Option<(String, String, Look)> {
         return None;
     }
     let id = entry.actor.clone().or_else(|| known.companion.clone())?;
-    known.people.iter().find(|(i, _, _)| *i == id).cloned().or_else(|| Some((id.clone(), id, Look::default())))
+    known.people.iter().find(|(i, _, _)| *i == id).cloned().or_else(|| Some((id.clone(), name_of_id(&id), Look::default())))
+}
+
+/// A name for a companion that's gone (deleted since it wrote), from its id ("ada" is "Ada",
+/// "garden-helper-2" is "Garden helper"): ids are made from names.
+fn name_of_id(id: &str) -> String {
+    let base = id.rsplit_once('-').filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(id, |(b, _)| b);
+    let words = base.replace(['-', '_'], " ");
+    let mut c = words.trim().chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_else(|| id.to_owned())
 }
 
 /// The speaker's small avatar and name, where "byob" would be.
@@ -170,10 +179,12 @@ pub fn home_intro(ui: &mut Ui, t: &Tokens, v: &byob_protocol::companions::Compan
         avatar::avatar(ui, &c.look, &c.name, 64.0, Some(super::shown_status(v)));
         ui.add_space(t.pad(8.0));
         ui.label(RichText::new(&c.name).heading().color(t.text_strong));
-        if !c.about.is_empty() {
+        // What it's for in a line, not its persona (which models write as instructions).
+        let line = c.line();
+        if !line.is_empty() {
             ui.add_space(t.pad(4.0));
             ui.set_max_width(ui.available_width().min(520.0));
-            ui.label(RichText::new(&c.about).color(t.text_dim));
+            ui.label(RichText::new(line).color(t.text_dim));
         }
         let status = super::status_line(v, now, None);
         if !status.is_empty() {
@@ -263,5 +274,11 @@ mod tests {
         assert!(speaker(&known, &e).is_none(), "your own messages are yours");
         let plain = Known::default();
         assert!(speaker(&plain, &entry(EntryRole::Assistant)).is_none());
+        // Regression: a companion deleted since it wrote in a room showed as its id ("ada").
+        e.role = EntryRole::Assistant;
+        e.actor = Some("ada".into());
+        assert_eq!(speaker(&known, &e).map(|s| s.1), Some("Ada".into()));
+        e.actor = Some("garden-helper-2".into());
+        assert_eq!(speaker(&known, &e).map(|s| s.1), Some("Garden helper".into()));
     }
 }

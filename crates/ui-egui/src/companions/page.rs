@@ -17,7 +17,7 @@ use byob_protocol::companions::{ActivityItem, AgendaItem, AgendaStatus, Companio
 use byob_protocol::routines::RoutineView;
 use egui::{Color32, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 
-use super::{Action, Companions, Live, Tab, Tone, View, Waiting, avatar, live, shown_status};
+use super::{Action, Companions, Live, Tab, Tone, View, Waiting, avatar, live, shown_status, with_question};
 use crate::icons;
 use crate::theme::Tokens;
 
@@ -82,6 +82,14 @@ fn link(ui: &mut Ui, t: &Tokens, label: &str) -> egui::Response {
     let r = ui.add(egui::Label::new(RichText::new(label).size(t.text_size(13.0)).color(t.accent)).sense(Sense::click()));
     // Underlined, so it reads as a link in a theme whose accent is plain white.
     let line = if r.hovered() { t.accent } else { t.accent.gamma_multiply(0.45) };
+    ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, line));
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A small link inside a line of fine print.
+fn small_link(ui: &mut Ui, t: &Tokens, label: &str) -> egui::Response {
+    let r = ui.add(egui::Label::new(RichText::new(label).size(t.text_size(12.0)).color(t.text_dim)).sense(Sense::click()).truncate());
+    let line = if r.hovered() { t.text_dim } else { t.text_dim.gamma_multiply(0.5) };
     ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, line));
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -180,6 +188,161 @@ fn from_words(from: &str) -> Option<&'static str> {
         "user" => "You asked for this",
         _ => return None,
     })
+}
+
+/// A goal id as models write it: `g` and digits.
+fn goal_id(s: &str) -> bool {
+    s.len() > 1 && s.len() <= 4 && s.starts_with('g') && s.bytes().skip(1).all(|b| b.is_ascii_digit())
+}
+
+/// A chat id as byob makes them: `c` and at least eight lowercase hex digits.
+fn chat_id(s: &str) -> bool {
+    s.len() >= 9 && s.len() <= 40 && s.starts_with('c') && s.bytes().skip(1).all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// After a "from" at `at` in `words`: where a list of chats by id ends ("chat c1a2… (shed
+/// foundations) and c1a3…"), or `at` when there's none.
+fn from_chats(words: &[&str], at: usize, core: &dyn Fn(&str) -> String) -> usize {
+    let mut i = at;
+    let mut any = false;
+    loop {
+        let start = i;
+        while words.get(i).is_some_and(|w| matches!(core(w).to_lowercase().as_str(), "chat" | "chats" | "the" | "your" | "and")) {
+            i += 1;
+        }
+        if !words.get(i).is_some_and(|w| chat_id(&core(w))) {
+            return if any { start } else { at };
+        }
+        any = true;
+        i += 1;
+        // Its name in brackets after it.
+        if words.get(i).is_some_and(|w| w.starts_with('(')) {
+            while let Some(w) = words.get(i) {
+                i += 1;
+                if w.contains(')') {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// `s` cut into its sentences and, inside them, clauses (at `;`), each with what ends it.
+fn clauses(s: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        let ends = matches!(c, '.' | '!' | '?' | ';') && s.get(i + 1..).is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace));
+        if ends {
+            out.push((s.get(start..i).unwrap_or_default(), s.get(i..=i).unwrap_or_default()));
+            start = i + 1;
+        }
+    }
+    out.push((s.get(start..).unwrap_or_default(), ""));
+    out
+}
+
+/// An agenda item's "why" in plain words, as the model wrote it but without the ids it
+/// used for goals and chats ("g1: current shortlist … From chat c1a24a908dbf0."): goal ids
+/// leading it go (with the goal's name in brackets after them; the goal is named on its own
+/// line), others become the goal's words; a clause pointing at a chat ("from chat c1a2…")
+/// goes (the chat is linked on its own line), other chat ids become the chat's title; "the
+/// user" is you. Returns the words, the goals it named and the chats it named.
+pub(crate) fn plain_why(why: &str, goals: &[byob_protocol::companions::Goal], titles: &BTreeMap<String, String>) -> (String, Vec<String>, Vec<String>) {
+    let goal_words = |id: &str| goals.iter().find(|g| g.id == id).map(|g| crate::routines::short(g.text.trim(), 48));
+    let is_goal = |c: &str| goal_id(c) && goals.iter().any(|g| g.id == c);
+    let (mut named_goals, mut named_chats) = (Vec::new(), Vec::new());
+    let note = |list: &mut Vec<String>, id: &str| {
+        if !list.iter().any(|x| x == id) {
+            list.push(id.to_owned());
+        }
+    };
+    let core = |w: &str| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_owned();
+    let mut out = String::new();
+    let mut dropped = false;
+    for (clause, end) in clauses(why) {
+        let words: Vec<&str> = clause.split_whitespace().collect();
+        let chats: Vec<String> = words.iter().map(|w| core(w)).filter(|w| chat_id(w)).collect();
+        for c in &chats {
+            note(&mut named_chats, c);
+        }
+        // "From chat c1a2…", "from chat c1a2… (shed foundations) and c1a3…": the chat line
+        // says it.
+        let first = words.first().map(|w| core(w).to_lowercase()).unwrap_or_default();
+        if !chats.is_empty() && matches!(first.as_str(), "from" | "source" | "sources" | "via" | "see") && words.len() <= 14 {
+            dropped = true;
+            continue;
+        }
+        let mut kept: Vec<String> = Vec::new();
+        let (mut leading, mut skipped, mut in_name) = (true, false, false);
+        let mut skip_to = 0;
+        for (j, w) in words.iter().enumerate() {
+            let c = core(w);
+            if j < skip_to {
+                continue;
+            }
+            if in_name {
+                // The goal's name in brackets after its id, as models add it.
+                in_name = !w.contains(')');
+                continue;
+            }
+            // "…, from chat c1a2… (shed foundations) and c1a3…": the chat line says it.
+            if c.eq_ignore_ascii_case("from") {
+                let end = from_chats(&words, j + 1, &core);
+                if end > j + 1 {
+                    skip_to = end;
+                    if let Some(last) = kept.last_mut() {
+                        *last = last.trim_end_matches([',', ';', ':']).to_owned();
+                    }
+                    continue;
+                }
+            }
+            if is_goal(&c) {
+                note(&mut named_goals, &c);
+                if leading {
+                    // "g1:", "g1,", "g1 and g2:", "Goal g1 (shed kits) —" lead it: the goals
+                    // line names them.
+                    skipped = true;
+                    in_name = words.get(j + 1).is_some_and(|n| n.starts_with('(') && !w.ends_with([',', ':', ';']));
+                    continue;
+                }
+                let tail: String = w.chars().rev().take_while(|ch| !ch.is_ascii_alphanumeric()).collect::<Vec<_>>().into_iter().rev().collect();
+                kept.push(format!("\u{201c}{}\u{201d}{tail}", goal_words(&c).unwrap_or_default()));
+                continue;
+            }
+            let before_goal = words.get(j + 1).is_some_and(|n| is_goal(&core(n)));
+            if leading && (before_goal && matches!(c.to_lowercase().as_str(), "and" | "goal" | "goals") || (skipped && matches!(*w, "—" | "-" | "–" | ":")))
+            {
+                continue;
+            }
+            leading = false;
+            if chat_id(&c) {
+                let named =
+                    titles.get(&c).map_or_else(|| "a chat of yours".to_owned(), |t| format!("\u{201c}{}\u{201d}", crate::routines::short(t.trim(), 48)));
+                kept.push(w.replace(&c, &named));
+                continue;
+            }
+            kept.push((*w).to_owned());
+        }
+        let mut s = kept.join(" ");
+        if s.trim_matches(|c: char| !c.is_alphanumeric()).is_empty() {
+            dropped = true;
+            continue;
+        }
+        // Models write about "the user": that's you.
+        s = byob_types::companion::to_you(&s);
+        // What led it went (ids, a clause before it): a capital.
+        let starts = if out.is_empty() { dropped } else { out.ends_with(['.', '!', '?']) };
+        if let Some(f) = s.chars().next().filter(|f| (skipped || starts) && f.is_lowercase()) {
+            s = f.to_uppercase().chain(s.chars().skip(1)).collect();
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&s);
+        out.push_str(end);
+    }
+    (out.trim_end_matches(';').to_owned(), named_goals, named_chats)
 }
 
 impl Companions {
@@ -389,7 +552,7 @@ impl Companions {
         let mut action = None;
         let waiting_on = self.waiting.iter().find(|w| w.companion == id).map(|w| w.title.clone());
         let title = v.state.chat.as_ref().and_then(|c| ctx.chat_titles.get(c)).map(String::as_str);
-        let Live { tone, line, then } = live(v, ctx.now_ms, title, waiting_on.as_deref());
+        let Live { tone, line, then } = with_question(live(v, ctx.now_ms, title, waiting_on.as_deref()), self.asking(&id, ctx.now_ms).as_ref());
         let edge = if tone == Tone::Waiting { crate::theme::mix(crate::form::card_edge(t), t.warning, 0.5) } else { crate::form::card_edge(t) };
         egui::Frame::new()
             .fill(crate::form::card_fill(t))
@@ -402,7 +565,8 @@ impl Companions {
                 ui.style_mut().interaction.selectable_labels = false;
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    let a = avatar::face(ui, &v.companion.look, &v.companion.name, 44.0, Some(shown_status(v)));
+                    let status = if tone == Tone::Waiting { CompanionStatus::Waiting } else { shown_status(v) };
+                    let a = avatar::face(ui, &v.companion.look, &v.companion.name, 44.0, Some(status));
                     if self.unseen.contains(&id) {
                         ui.painter().circle_filled(pos2(a.rect.right() - 3.0, a.rect.top() + 4.0), 4.5, t.accent);
                     }
@@ -416,7 +580,11 @@ impl Companions {
                             let color = if matches!(tone, Tone::Working | Tone::Waiting) { tone_color(t, tone) } else { t.text };
                             ui.add(egui::Label::new(RichText::new(&line).size(t.text_size(13.5)).color(color)).truncate());
                         });
-                        let sub = if about.is_empty() { then.clone() } else { about.to_owned() };
+                        let sub = match (about.is_empty(), then.is_empty()) {
+                            (false, _) => about.to_owned(),
+                            (true, false) => then.clone(),
+                            (true, true) => v.companion.line(),
+                        };
                         if !sub.is_empty() {
                             ui.add(egui::Label::new(RichText::new(sub).size(t.text_size(12.5)).color(t.text_faint)).truncate());
                         }
@@ -712,30 +880,42 @@ impl Companions {
             );
         }
         ui.add_space(20.0);
-        // The tabs.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(18.0, 10.0);
-            for (tab, name) in Tab::ALL {
-                let on = self.tab == tab;
-                let r = ui.add(egui::Label::new(RichText::new(name).color(if on { t.text_strong } else { t.text_dim })).sense(Sense::click()));
-                if on {
-                    ui.painter().hline(r.rect.x_range(), r.rect.bottom() + 3.0, Stroke::new(2.0, t.accent));
-                }
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
-                    self.tab = tab;
-                    if tab == Tab::Overview {
-                        self.ask_activity(id, None);
-                        if self.found_cap {
-                            self.out.push(byob_protocol::ClientMsg::ListCompanionFound { id: id.to_owned() });
-                        }
+        // The tabs: one row, the chosen one underlined on the line below them. On a phone
+        // their short names, and the row scrolls sideways if it still doesn't fit (it never
+        // wraps onto the underline).
+        let mut picked = None;
+        let row = |ui: &mut Ui, picked: &mut Option<Tab>| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = if ctx.narrow { 16.0 } else { 22.0 };
+                for (tab, name) in Tab::ALL {
+                    let on = self.tab == tab;
+                    let name = if ctx.narrow { tab.short_name() } else { name };
+                    if page_tab(ui, t, name, on).clicked() && !on {
+                        *picked = Some(tab);
                     }
                 }
+            });
+        };
+        if ctx.narrow {
+            egui::ScrollArea::horizontal()
+                .id_salt(("companion-tabs", id))
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| row(ui, &mut picked));
+        } else {
+            row(ui, &mut picked);
+        }
+        if let Some(tab) = picked {
+            self.tab = tab;
+            if tab == Tab::Overview {
+                self.ask_activity(id, None);
+                if self.found_cap {
+                    self.out.push(byob_protocol::ClientMsg::ListCompanionFound { id: id.to_owned() });
+                }
             }
-        });
-        ui.add_space(6.0);
+        }
         let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().hline(sep.x_range(), sep.center().y, Stroke::new(1.0, t.separator));
-        ui.add_space(16.0);
+        ui.add_space(18.0);
         if self.draft.as_ref().is_none_or(|d| d.saved.id != id) {
             self.draft = Some(super::settings::Draft::of(&v.companion));
         }
@@ -759,7 +939,9 @@ impl Companions {
     fn head(&mut self, ui: &mut Ui, t: &Tokens, ctx: &PageCtx, v: &CompanionView) -> Option<Action> {
         let mut action = None;
         let id = v.companion.id.clone();
-        let about = v.companion.about.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_owned();
+        // What it's for in a line of the user's words, not its persona's instructions (those
+        // stay in Goals).
+        let about = v.companion.line();
         let actions_w = if v.companion.awake { 250.0 } else { 150.0 };
         row(
             ui,
@@ -773,8 +955,7 @@ impl Companions {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.add(egui::Label::new(RichText::new(&v.companion.name).size(t.text_size(24.0)).strong().color(t.text_strong)).truncate());
                         if !about.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(&about).size(t.text_size(13.5)).color(t.text_dim)).truncate())
-                                .on_hover_text(&v.companion.about);
+                            ui.add(egui::Label::new(RichText::new(&about).size(t.text_size(13.5)).color(t.text_dim)).truncate());
                         }
                     });
                 });
@@ -823,35 +1004,41 @@ impl Companions {
         let id = v.companion.id.clone();
         let waiting_on = self.waiting.iter().find(|w| w.companion == id).map(|w| w.title.clone());
         let title = v.state.chat.as_ref().and_then(|c| ctx.chat_titles.get(c)).map(String::as_str);
+        // A question it asked is under Needs you, right below: not here too.
         let Live { tone, line, then } = live(v, ctx.now_ms, title, waiting_on.as_deref());
         let own = avatar::color(&v.companion.look, &v.companion.name);
-        let fill = crate::theme::mix(
-            crate::form::card_fill(t),
-            own,
-            if tone == Tone::Paused {
-                0.03
-            } else if t.dark {
-                0.12
-            } else {
-                0.08
-            },
-        );
-        let frame = egui::Frame::new()
+        let (fill, edge) = now_colors(t, tone);
+        egui::Frame::new()
             .fill(fill)
-            .stroke(Stroke::new(1.0, crate::theme::mix(crate::form::card_edge(t), own, 0.35)))
+            .stroke(Stroke::new(1.0, edge))
             .corner_radius(t.round(crate::form::CARD_R))
-            .inner_margin(egui::Margin { left: 20, right: 14, top: 14, bottom: 14 })
+            .inner_margin(egui::Margin { left: 16, right: 14, top: 14, bottom: 14 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let picked = row(
                     ui,
                     ctx.narrow,
-                    150.0,
+                    // Room for its one action, when it has one (its words take the rest).
+                    match tone {
+                        Tone::Paused => 110.0,
+                        Tone::Working if v.state.chat.is_some() => 140.0,
+                        _ => 0.0,
+                    },
                     |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             let (r, _) = ui.allocate_exact_size(vec2(10.0, 22.0), Sense::hover());
-                            tone_dot(ui, ui.painter(), t, r.center(), tone);
+                            // Its own color is the dot while it rests: whose card this is, a small
+                            // accent; working and waiting keep their colors.
+                            match tone {
+                                Tone::Resting | Tone::Quiet => {
+                                    ui.painter().circle_filled(r.center(), 4.0, own);
+                                }
+                                Tone::Paused => {
+                                    ui.painter().circle_filled(r.center(), 4.0, own.gamma_multiply(0.45));
+                                }
+                                _ => tone_dot(ui, ui.painter(), t, r.center(), tone),
+                            }
                             let color = if matches!(tone, Tone::Working | Tone::Waiting) { tone_color(t, tone) } else { t.text_strong };
                             ui.add(egui::Label::new(RichText::new(&line).size(t.text_size(17.0)).strong().color(color)).wrap());
                         });
@@ -862,7 +1049,9 @@ impl Companions {
                                 ui.add(egui::Label::new(RichText::new(&then).size(t.text_size(13.5)).color(t.text_dim)).wrap());
                             });
                         }
-                        if let Some(w) = &v.work {
+                        // Its day, once it did something today (or what its budget allows, on a
+                        // paid model).
+                        if let Some(w) = v.work.as_ref().filter(|w| w.runs_today > 0 || w.tokens_today > 0 || w.held_today > 0 || w.run_budget.is_some()) {
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(20.0);
@@ -885,10 +1074,6 @@ impl Companions {
                     None => {}
                 }
             });
-        // Its color as a band down the left edge.
-        let r = frame.response.rect;
-        let band = Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 10.0), pos2(r.left() + 5.0, r.bottom() - 10.0));
-        ui.painter().rect_filled(band, 2.0, if tone == Tone::Paused { own.gamma_multiply(0.4) } else { own });
         action
     }
 
@@ -907,7 +1092,7 @@ impl Companions {
         heading(ui, t, words::FOUND, None);
         action = self.found_list(ui, t, ctx, v).or(action);
         ui.add_space(28.0);
-        self.up_next(ui, t, ctx, v);
+        action = self.up_next(ui, t, ctx, v).or(action);
         ui.add_space(28.0);
         // Everything it did, folded.
         let title = super::activity::history_title(&name);
@@ -1025,8 +1210,9 @@ impl Companions {
 
     /// What it does next: its open agenda (what it works on first), with why, what it found
     /// so far, Done and Not interested; done and dropped ones folded, with Open again.
-    fn up_next(&mut self, ui: &mut Ui, t: &Tokens, ctx: &PageCtx, v: &CompanionView) {
+    fn up_next(&mut self, ui: &mut Ui, t: &Tokens, ctx: &PageCtx, v: &CompanionView) -> Option<Action> {
         let id = v.companion.id.clone();
+        let mut open_chat = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new(words::UP_NEXT).size(t.text_size(16.0)).strong().color(t.text_strong));
             if let Some(w) = &v.work {
@@ -1040,11 +1226,19 @@ impl Companions {
         ui.add_space(8.0);
         if v.work.is_none() {
             super::settings::note(ui, t, "This byob doesn't run work of its own between check-ins.");
-            return;
+            return None;
         }
         let (open, closed): (Vec<&AgendaItem>, Vec<&AgendaItem>) = v.agenda.iter().partition(|i| i.status.open());
         if open.is_empty() {
-            super::settings::note(ui, t, &format!("Nothing planned yet. {} plans its next steps from its goals when it next works.", v.companion.name));
+            let name = &v.companion.name;
+            let note = match v.work.as_ref().map(|w| w.pace) {
+                Some(byob_protocol::companions::Pace::CheckIns | byob_protocol::companions::Pace::Other) => {
+                    format!("Nothing planned: {name} only does its check-ins and watches, and what you ask. Let it work on its own in Settings.")
+                }
+                _ if v.companion.active_goals().next().is_none() => format!("Nothing planned yet. Give {name} a goal and it plans its next steps from it."),
+                _ => format!("Nothing planned yet. {name} plans its next steps from its goals when it next works."),
+            };
+            super::settings::note(ui, t, &note);
         }
         let mut set = None;
         let mut ordered = open.clone();
@@ -1067,14 +1261,53 @@ impl Companions {
                             }
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
-                                let title = if i.status == AgendaStatus::Doing { format!("{} (working on it)", i.title) } else { i.title.clone() };
+                                // Paused partway through it: it isn't working on it now.
+                                let title = match i.status {
+                                    AgendaStatus::Doing if v.companion.awake => format!("{} (working on it)", i.title),
+                                    AgendaStatus::Doing => format!("{} (started)", i.title),
+                                    _ => i.title.clone(),
+                                };
                                 ui.add(egui::Label::new(RichText::new(title).color(t.text_strong)).wrap());
-                                let mut why = from_words(&i.from).map(str::to_owned).unwrap_or_default();
-                                if !i.why.trim().is_empty() {
-                                    why = if why.is_empty() { i.why.trim().to_owned() } else { format!("{why}: {}", i.why.trim()) };
-                                }
+                                // Why, in its words without ids; then where it came from: the
+                                // goal by its words, the chat by its title (a link).
+                                let (why, named_goals, named_chats) = plain_why(&i.why, &v.companion.goals, &ctx.chat_titles);
                                 if !why.is_empty() {
                                     ui.add(egui::Label::new(RichText::new(crate::routines::short(&why, 220)).size(t.text_size(12.5)).color(t.text_dim)).wrap());
+                                }
+                                let goal = named_goals.first().and_then(|g| v.companion.goals.iter().find(|x| x.id == *g));
+                                let chat = i.chat.clone().or_else(|| named_chats.first().cloned());
+                                if goal.is_some() || chat.is_some() || from_words(&i.from).is_some() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        let small = |s: &str| RichText::new(s.to_owned()).size(t.text_size(12.0)).color(t.text_faint);
+                                        let mut said = false;
+                                        if let Some(g) = goal {
+                                            ui.label(small("For your goal"));
+                                            ui.add(
+                                                egui::Label::new(small(&format!(
+                                                    "\u{201c}{}\u{201d}",
+                                                    crate::routines::short(&byob_types::companion::to_you(g.text.trim()), 34)
+                                                )))
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(byob_types::companion::to_you(g.text.trim()));
+                                            said = true;
+                                        }
+                                        if let Some(c) = &chat {
+                                            if said {
+                                                ui.label(small("·"));
+                                            }
+                                            let title = ctx.chat_titles.get(c).map(|t| crate::routines::short(t.trim(), 48));
+                                            ui.label(small(if title.is_some() { "From your chat" } else { "From a chat of yours:" }));
+                                            if small_link(ui, t, title.as_deref().unwrap_or("open it")).on_hover_text("Open that chat").clicked() {
+                                                open_chat = Some(c.clone());
+                                            }
+                                            said = true;
+                                        }
+                                        if !said && let Some(w) = from_words(&i.from) {
+                                            ui.label(small(w));
+                                        }
+                                    });
                                 }
                                 if !i.findings.trim().is_empty() {
                                     ui.add(
@@ -1139,7 +1372,38 @@ impl Companions {
         if let Some((item, status)) = set {
             self.set_agenda(&id, &item, status);
         }
+        open_chat.map(Action::OpenChat)
     }
+}
+
+/// One of a companion page's tabs: its name, and under it (on the line below the row) the
+/// accent when it's the one in view.
+fn page_tab(ui: &mut Ui, t: &Tokens, name: &str, on: bool) -> egui::Response {
+    let font = egui::FontId::proportional(t.text_size(14.0));
+    let g = ui.painter().layout_no_wrap(name.to_owned(), font, t.text);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x, g.size().y + 12.0), Sense::click());
+    let color = if on {
+        t.text_strong
+    } else if resp.hovered() {
+        t.text
+    } else {
+        t.text_dim
+    };
+    if ui.is_rect_visible(r) {
+        ui.painter().galley_with_override_text_color(pos2(r.left(), r.top() + 2.0), g, color);
+        if on {
+            ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(2.0, t.accent));
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The fill and edge of the card saying what it's doing now: neutral glass whatever its
+/// color (a red or orange one read as an error banner); the attention color only while it
+/// waits for you.
+fn now_colors(t: &Tokens, tone: Tone) -> (Color32, Color32) {
+    let edge = if tone == Tone::Waiting { crate::theme::mix(crate::form::card_edge(t), t.warning, 0.5) } else { crate::form::card_edge(t) };
+    (crate::form::card_fill(t), edge)
 }
 
 /// "Wren and Ada", "Wren, Ada and Robin".
@@ -1282,6 +1546,54 @@ fn back_button(ui: &mut Ui, t: &Tokens, to: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: Up next showed the ids models write ("g1; … From chat c1a24a908dbf0").
+    #[test]
+    fn whys_lose_their_ids() {
+        use byob_protocol::companions::Goal;
+        let goals = vec![
+            Goal { id: "g1".into(), text: "Find two or three good 8x10 shed kits".into(), ..Goal::default() },
+            Goal { id: "g2".into(), text: "Keep my running plan on track".into(), ..Goal::default() },
+        ];
+        let titles = BTreeMap::from([("c1a24a908dbf0".to_owned(), "Small shed foundation".to_owned())]);
+        let (why, g, c) = plain_why("g1: current shortlist has only two dependable options. From chat c1a24a908dbf0.", &goals, &titles);
+        assert_eq!(why, "Current shortlist has only two dependable options.");
+        assert_eq!((g, c), (vec!["g1".to_owned()], vec!["c1a24a908dbf0".to_owned()]));
+        let (why, g, _) = plain_why("g1, shed shortlist: two earlier reports conflict; see the notes in c1a24a908dbf0.", &goals, &titles);
+        assert_eq!((why.as_str(), g.len()), ("Shed shortlist: two earlier reports conflict", 1));
+        let (why, g, _) = plain_why("Compare it with g2 and the notes in c1a24a908dbf0.", &goals, &titles);
+        assert_eq!(why, "Compare it with \u{201c}Keep my running plan on track\u{201d} and the notes in \u{201c}Small shed foundation\u{201d}.");
+        assert_eq!(g, ["g2"]);
+        // As hy4-flash wrote them in the acceptance run.
+        let (why, _, c) = plain_why("g1, the user's main ask; from chat c1a24a908dbf0 (shed foundations) and c1a24a90d4a02 (companion goals)", &goals, &titles);
+        assert_eq!((why.as_str(), c.len()), ("Your main ask", 2));
+        let (why, _, _) = plain_why("g1; a keepable result the user can open and export, from chat c1a24a908dbf0", &goals, &titles);
+        assert_eq!(why, "A keepable result you can open and export");
+        let (why, _, c) =
+            plain_why("g2; keeps future check-ins aligned with the staged buildup from chat c1a24a90a33b1 (knee plan) and c1a24a908dbf0.", &goals, &titles);
+        assert_eq!((why.as_str(), c.len()), ("Keeps future check-ins aligned with the staged buildup.", 2));
+        let (why, g, _) = plain_why("Goal g1 (shed kits under $1,500 total) — currently only one clear fit.", &goals, &titles);
+        assert_eq!((why.as_str(), g.len()), ("Currently only one clear fit.", 1));
+        let (why, g, _) = plain_why("Goals g1 and g2: both need it.", &goals, &titles);
+        assert_eq!((why.as_str(), g.len()), ("Both need it.", 2));
+        let (why, _, c) = plain_why("Asked about in c0123456789ab.", &goals, &BTreeMap::new());
+        assert_eq!((why.as_str(), c.len()), ("Asked about in a chat of yours.", 1), "an unknown chat isn't shown by id either");
+        assert_eq!(plain_why("You want a shed by spring", &goals, &titles).0, "You want a shed by spring", "plain words stay");
+        assert_eq!(plain_why("g9 isn't one of its goals", &goals, &titles).0, "g9 isn't one of its goals", "only its goals' ids are taken for goals");
+    }
+
+    /// Regression: the card of what it's doing now was tinted with its own color (Juniper's
+    /// red read as an error banner). Neutral glass now; the attention color only while it
+    /// waits for you.
+    #[test]
+    fn the_now_card_is_neutral_glass() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            for tone in [Tone::Working, Tone::Resting, Tone::Paused, Tone::Quiet] {
+                assert_eq!(now_colors(&t, tone), (crate::form::card_fill(&t), crate::form::card_edge(&t)), "{tone:?}");
+            }
+            assert_ne!(now_colors(&t, Tone::Waiting).1, crate::form::card_edge(&t));
+        }
+    }
 
     #[test]
     fn rooms_name_their_members() {

@@ -51,6 +51,14 @@ impl Tab {
     pub const ALL: [(Tab, &'static str); 5] =
         [(Tab::Overview, "Overview"), (Tab::Goals, "Goals"), (Tab::Watches, "Watches"), (Tab::Learned, "What it has learned"), (Tab::Settings, "Settings")];
 
+    /// Its name where room is short (a phone).
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Tab::Learned => "Learned",
+            _ => Self::ALL.iter().find(|(t, _)| *t == self).map_or("", |(_, n)| *n),
+        }
+    }
+
     /// A tab by its short name (`overview`, `goals`, `watches`, `learned`, `settings`; and
     /// `history`: Overview with everything it did unfolded), for `companion:<id>:<tab>`.
     pub fn named(name: &str) -> Option<(Tab, bool)> {
@@ -135,6 +143,8 @@ pub struct Companions {
     pub found_cap: bool,
     /// The engine counts open questions and takes "Not now" (cap `companion_questions`).
     pub questions_cap: bool,
+    /// Companions whose found list was asked for since it last may have changed.
+    found_asked: BTreeSet<String>,
     /// Questions it asked you that you set aside: (companion, when it asked).
     dismissed: BTreeSet<(String, i64)>,
     /// Everything it did, unfolded; the done part of its agenda, unfolded.
@@ -173,6 +183,14 @@ impl Companions {
     pub fn apply(&mut self, msg: &ServerMsg, toasts: bool) -> bool {
         match msg {
             ServerMsg::Companions { items, rooms } => {
+                // One that started or ended a reply may have asked you something, or had its
+                // question answered (you wrote in its chat): what it found is asked again.
+                for v in items {
+                    let was = self.get(&v.companion.id).map(|o| (o.state.status, o.state.chat.clone()));
+                    if was.is_some_and(|w| w != (v.state.status, v.state.chat.clone())) {
+                        self.found_asked.remove(&v.companion.id);
+                    }
+                }
                 self.items.clone_from(items);
                 self.rooms.clone_from(rooms);
                 self.listed = true;
@@ -198,6 +216,8 @@ impl Companions {
             ServerMsg::CompanionEvent { companion, name, chat, kind, title, body, step } => {
                 let name = if name.is_empty() { self.name_of(companion) } else { name.clone() };
                 let waiting = *kind == CompanionEventKind::Waiting;
+                // It may have asked you something.
+                self.found_asked.remove(companion);
                 // A waiting event's title is "Wren is waiting for you"; the step it waits on
                 // (what the inbox and the toast say) is its body.
                 let step_title = if waiting && !body.trim().is_empty() { body.clone() } else { title.clone() };
@@ -341,6 +361,7 @@ impl Companions {
         self.unseen.remove(id);
         self.ask_activity(id, None);
         if self.found_cap {
+            self.found_asked.insert(id.to_owned());
             self.out.push(ClientMsg::ListCompanionFound { id: id.to_owned() });
         }
     }
@@ -363,15 +384,21 @@ impl Companions {
     /// Questions it asked you lately (the last three days) that you haven't answered in its
     /// chat (the engine says) or set aside.
     pub fn questions(&self, id: &str, now_ms: i64) -> Vec<ActivityItem> {
-        self.found(id)
-            .into_iter()
-            .filter(|i| {
-                i.kind == "question"
-                    && !matches!(i.status.as_deref(), Some("answered" | "dismissed"))
-                    && now_ms.saturating_sub(i.at) < 3 * 24 * 3_600_000
-                    && !self.dismissed.contains(&(id.to_owned(), i.at))
-            })
-            .collect()
+        self.found(id).into_iter().filter(|i| byob_protocol::companions::open_question(i, now_ms) && !self.dismissed.contains(&(id.to_owned(), i.at))).collect()
+    }
+
+    /// Ask the engine what each companion found for you, where it wasn't asked yet or may
+    /// have changed (a question it asked shows on the roster, the sidebar and its card, like
+    /// an approval). The app calls this every frame.
+    pub fn ask_found(&mut self) {
+        if !self.found_cap || !self.listed {
+            return;
+        }
+        let ids: Vec<String> = self.items.iter().map(|v| v.companion.id.clone()).filter(|id| !self.found_asked.contains(id)).collect();
+        for id in ids {
+            self.found_asked.insert(id.clone());
+            self.out.push(ClientMsg::ListCompanionFound { id });
+        }
     }
 
     /// Set a question aside (it stays in its chat).
@@ -512,9 +539,15 @@ impl Companions {
         std::mem::take(&mut self.out)
     }
 
-    /// Anything waits for you (the nav row's attention dot).
-    pub fn any_waiting(&self) -> bool {
-        self.items.iter().any(|v| v.state.waiting > 0 || v.state.status == CompanionStatus::Waiting) || !self.waiting.is_empty()
+    /// Anything waits for you (the nav row's attention dot): a step to allow, or a question.
+    pub fn any_waiting(&self, now_ms: i64) -> bool {
+        self.items.iter().any(|v| v.state.waiting > 0 || v.state.status == CompanionStatus::Waiting || self.asking(&v.companion.id, now_ms).is_some())
+            || !self.waiting.is_empty()
+    }
+
+    /// The newest question companion `id` asked you that's still open, if any.
+    pub fn asking(&self, id: &str, now_ms: i64) -> Option<ActivityItem> {
+        self.questions(id, now_ms).into_iter().next()
     }
 
     /// The "Waiting for you" inbox: the waiting steps events named, and a row for each
@@ -540,17 +573,24 @@ impl Companions {
         rows
     }
 
-    /// The sidebar's roster.
-    pub fn roster(&self) -> Vec<RosterItem> {
+    /// The sidebar's roster: a question it asked you needs you like a step to allow.
+    pub fn roster(&self, now_ms: i64) -> Vec<RosterItem> {
         self.items
             .iter()
-            .map(|v| RosterItem {
-                id: v.companion.id.clone(),
-                name: v.companion.name.clone(),
-                look: v.companion.look.clone(),
-                status: shown_status(v),
-                waiting: v.state.waiting > 0 || self.waiting.iter().any(|w| w.companion == v.companion.id),
-                unseen: self.unseen.contains(&v.companion.id),
+            .map(|v| {
+                let asks = self.asking(&v.companion.id, now_ms).is_some();
+                let mut status = shown_status(v);
+                if asks && matches!(status, CompanionStatus::Idle | CompanionStatus::Quiet | CompanionStatus::Other) {
+                    status = CompanionStatus::Waiting;
+                }
+                RosterItem {
+                    id: v.companion.id.clone(),
+                    name: v.companion.name.clone(),
+                    look: v.companion.look.clone(),
+                    status,
+                    waiting: v.state.waiting > 0 || self.waiting.iter().any(|w| w.companion == v.companion.id) || asks,
+                    unseen: self.unseen.contains(&v.companion.id),
+                }
             })
             .collect()
     }
@@ -730,6 +770,20 @@ pub fn live(v: &CompanionView, now_ms: i64, chat_title: Option<&str>, waiting_on
             let then = if next_item.is_empty() || line.starts_with("Next check-in") { check_in.filter(|c| *c != line).unwrap_or_default() } else { next_item };
             Live { tone: Tone::Resting, line, then }
         }
+    }
+}
+
+/// What it's doing now, when it asked you something still open (`asking`): between runs it
+/// needs you ("Asks you: Which spot for the shed?"), and what it does follows. While it
+/// works, waits on a step or is paused, that comes first.
+pub fn with_question(l: Live, asking: Option<&ActivityItem>) -> Live {
+    match (l.tone, asking) {
+        (Tone::Resting | Tone::Quiet, Some(q)) => {
+            let title = q.title.trim();
+            let line = if title.is_empty() { words::ASKS.to_owned() } else { format!("{}: {}", words::ASKS, crate::routines::short(title, 80)) };
+            Live { tone: Tone::Waiting, line, then: l.line }
+        }
+        _ => l,
     }
 }
 
@@ -947,10 +1001,10 @@ mod tests {
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows[0].step, Some(7));
         assert!(c.toast.as_ref().is_some_and(|t| t.waiting), "a waiting step toasts even on the desktop");
-        assert!(c.any_waiting());
+        assert!(c.any_waiting(0));
         // Answered: the engine's state no longer counts it.
         c.apply(&ServerMsg::Companions { items: vec![view("wren", CompanionState::default())], rooms: vec![] }, false);
-        assert!(c.inbox().is_empty() && !c.any_waiting());
+        assert!(c.inbox().is_empty() && !c.any_waiting(0));
     }
 
     #[test]
@@ -970,9 +1024,9 @@ mod tests {
         };
         c.apply(&ev(CompanionEventKind::Reported), false);
         assert!(c.toast.is_none(), "the desktop notifies about reports itself");
-        assert!(c.roster()[0].unseen);
+        assert!(c.roster(0)[0].unseen);
         c.seen_chat("home");
-        assert!(!c.roster()[0].unseen);
+        assert!(!c.roster(0)[0].unseen);
         c.apply(&ev(CompanionEventKind::Reported), true);
         assert_eq!(c.toast.as_ref().map(|t| t.text.as_str()), Some("Club work day"));
     }

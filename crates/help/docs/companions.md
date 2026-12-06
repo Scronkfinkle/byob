@@ -13,11 +13,13 @@ outside its own computer while you aren't watching waits for you.
 
 Each companion has:
 
-- **A look.** An icon from byob's set, a color (or one picked from its name), a shape (circle,
+- **A look.** An icon from byob's set, a color (or a calm one picked from its name), a shape (circle,
   squircle, hexagon or blob) and, if you like, initials or an emoji (up to 2 characters). There
   is no stock character: every avatar is drawn from these.
-- **A purpose.** "About" says who it is, what it's for and how it talks (up to 4 KB), and up to
-  12 goals in short sentences. The companion keeps each goal's progress in its own words.
+- **A purpose.** A line under its name says what it's for in your words ("Keeps an eye on the
+  garden club mail"; without one, byob makes it from the rest). "About" says who it is, what
+  it's for and how it talks (up to 4 KB), and up to 12 goals in short sentences. The companion
+  keeps each goal's progress in its own words.
 - **A home chat.** One long conversation with it. Its messages carry its avatar and name.
 - **A computer of its own** and its own model (see below).
 - **A heartbeat**: a morning check-in and any watches you or it set up.
@@ -31,12 +33,12 @@ other (case doesn't count).
 ## Making one
 
 - **On the page.** Companions in the sidebar, then **New companion**. Pick its look (a live
-  avatar shows it), what it's for (about and goals), what it may do alone (Read only unless you
+  avatar shows it), what it's for (a line, more about it, goals), what it may do alone (Read only unless you
   choose more) and how it reaches you, and its check-in time; a summary shows it all before you
   press **Create**. Then byob offers **Check in now**.
 - **In any chat.** Ask: "make me a companion that watches the garden club mail". The model
-  calls `create_companion`, and a card says in plain words who it is, what it's for and what it
-  may do on its own. Nothing is made until you press Create on it. Changing a companion
+  calls `create_companion` (with a short line of what it's for), and a card says in plain words
+  who it is, what it's for and what it may do on its own. Nothing is made until you press Create on it. Changing a companion
   (`update_companion`) and deleting one (`delete_companion`) are confirmed the same way.
 
 Making one creates its computer and its home chat.
@@ -257,18 +259,19 @@ and coding subagents (`delegate`).
 ## The Companions page
 
 **Companions** in the sidebar (a dot when one waits for you or did something you haven't
-seen) opens the page. Under it, each companion says how it is at a glance: needs you,
-working, resting, quiet or paused.
+seen) opens the page. Under it, each companion says how it is at a glance: needs you (a step
+to allow, or a question it asked that you haven't answered in its chat), working, resting,
+quiet or paused.
 
 - **Needs you** on top: each step that waits for your answer, with **Allow**, **Deny** and
   Open. A question it asked you waits for you too (its status says so) until you write back
   in its chat or press **Not now**, for up to three days.
 - A card for each companion: what it's doing now ("Working on: …", "Resting until 3:10 PM",
-  "Waiting for you: …", "Paused") and what's next, and one action: **Talk**, **Review** when
-  it waits for you, **Resume** when paused. A click anywhere else opens its page. Then your
-  rooms, a card each with its members' faces and who answers first.
-- A companion's page leads with what it's doing now, in its own color (**Watch it work**
-  opens the chat it works in), with **Talk**, **Check in now** and a ⋯ menu (Pause or
+  "Waiting for you: …", "Asks you: …", "Paused") and what's next, and one action: **Talk**,
+  **Review** when it needs you, **Resume** when paused. A click anywhere else opens its page.
+  Then your rooms, a card each with its members' faces and who answers first.
+- A companion's page leads with what it's for in a line, then what it's doing now (**Watch it
+  work** opens the chat it works in), with **Talk**, **Check in now** and a ⋯ menu (Pause or
   Resume, Settings, Delete). Its **Overview** tab has:
   - **Needs you**: what it waits on, answered right there, and questions it asked you
     (**Answer** in its chat, or **Not now**); a question you've written back to in its chat
@@ -276,7 +279,8 @@ working, resting, quiet or paused.
   - **Found for you**: what it posted for you, newest first, with thumbs up and down (a thumb
     you gave in the chat shows here too) and Open in chat. Deleting the chat takes what it
     posted there off this list;
-  - **Up next**: its agenda (see Its own work);
+  - **Up next**: its agenda (see Its own work): why each item matters in plain words, the goal
+    it serves and the chat of yours it came from (a link);
   - **Everything it did**, folded: one line a run in plain words ("Looked at its watch
     Clock check: nothing new"); a line opens its chat.
 
@@ -287,7 +291,11 @@ working, resting, quiet or paused.
 A companion's chat shows what it's doing next to its name, and its title menu opens its page.
 
 The tray menu has **Companions** (each with how it is: needs you, working on …, paused; and
-Talk, Check in now, Pause or Resume) and "N waiting for you".
+Talk, Check in now, Pause or Resume) and "N waiting for you" (steps to allow and questions
+it asked).
+
+On a phone the page fills the screen, and its tabs (Overview, Goals, Watches, Learned,
+Settings) stay on one line.
 
 ## From the command line
 

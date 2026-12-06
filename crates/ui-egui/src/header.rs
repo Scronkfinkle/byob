@@ -558,7 +558,9 @@ impl ByobApp {
             }
             let title = v.state.chat.as_ref().and_then(|c| self.sidebar.chat_titles().get(c).cloned());
             let waiting = self.companions.waiting.iter().find(|w| w.companion == v.companion.id).map(|w| w.title.clone());
-            let live = crate::companions::live(&v, crate::sidebar::now_ms(), title.as_deref(), waiting.as_deref());
+            let now = crate::sidebar::now_ms();
+            let asking = self.companions.asking(&v.companion.id, now);
+            let live = crate::companions::with_question(crate::companions::live(&v, now, title.as_deref(), waiting.as_deref()), asking.as_ref());
             return Some(ChatKind::Companion { id: v.companion.id.clone(), name: v.companion.name.clone(), live });
         }
         let r = self.companions.room_of_origin(origin.as_deref()).cloned()?;

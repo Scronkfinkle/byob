@@ -60,6 +60,10 @@ pub fn pace_note(pace: Option<Pace>, free: bool) -> String {
     }
 }
 
+/// What quiet hours do, under their switch.
+pub const QUIET_NOTE: &str =
+    "No work of its own then: its check-ins, watches and own work wait until they end, and so do its notifications. You can still talk to it.";
+
 /// The goal statuses you can set.
 const STATUSES: [(GoalStatus, &str); 3] = [(GoalStatus::Active, "Active"), (GoalStatus::Paused, "Paused"), (GoalStatus::Done, "Done")];
 
@@ -67,6 +71,7 @@ const STATUSES: [(GoalStatus, &str); 3] = [(GoalStatus::Active, "Active"), (Goal
 #[derive(Debug, Clone)]
 pub struct Draft {
     pub saved: Companion,
+    pub tagline: String,
     pub about: String,
     pub goals: Vec<Goal>,
     pub model: Option<String>,
@@ -101,6 +106,7 @@ impl Draft {
         let q = c.quiet.clone().unwrap_or_default();
         Self {
             saved: c.clone(),
+            tagline: c.tagline.clone(),
             about: c.about.clone(),
             goals: c.goals.clone(),
             model: c.model.clone(),
@@ -126,6 +132,7 @@ impl Draft {
     pub fn companion(&self) -> Result<Companion, String> {
         let mut c = self.saved.clone();
         self.about.trim().clone_into(&mut c.about);
+        self.tagline.trim().clone_into(&mut c.tagline);
         c.goals = self.goals.iter().filter(|g| !g.text.trim().is_empty()).cloned().collect();
         c.model.clone_from(&self.model);
         c.unattended = self.unattended;
@@ -169,6 +176,7 @@ impl Draft {
         let fresh = Draft::of(latest);
         let old = std::mem::replace(&mut self.saved, latest.clone());
         follow(&mut self.about, base.about, fresh.about);
+        follow(&mut self.tagline, base.tagline, fresh.tagline);
         follow(&mut self.model, base.model, fresh.model);
         follow(&mut self.unattended, base.unattended, fresh.unattended);
         follow(&mut self.desktop, base.desktop, fresh.desktop);
@@ -298,7 +306,19 @@ impl Companions {
     pub(super) fn goals_tab(&mut self, ui: &mut Ui, t: &Tokens) {
         let Some(mut d) = self.draft.take() else { return };
         let mut save = None;
-        label(ui, t, &format!("What it's for: who it is, what it does and how it talks ({} KB at most)", byob_types::companion::MAX_ABOUT_BYTES / 1024));
+        label(ui, t, "What it's for, in a line");
+        let derived = Companion { tagline: String::new(), about: d.about.clone(), goals: d.goals.clone(), ..d.saved.clone() }.line();
+        let hint = if derived.is_empty() { "Keeps an eye on the garden club mail".to_owned() } else { derived };
+        ui.add(
+            egui::TextEdit::singleline(&mut d.tagline)
+                .hint_text(hint)
+                .char_limit(byob_types::companion::MAX_TAGLINE_CHARS)
+                .desired_width(f32::INFINITY)
+                .margin(egui::Margin::symmetric(10, 7)),
+        );
+        note(ui, t, "Shown under its name. Empty: made from what's below.");
+        ui.add_space(14.0);
+        label(ui, t, &format!("Who it is, what it does and how it talks ({} KB at most)", byob_types::companion::MAX_ABOUT_BYTES / 1024));
         ui.add(egui::TextEdit::multiline(&mut d.about).desired_rows(4).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
         ui.add_space(16.0);
         label(ui, t, "Goals");
@@ -448,7 +468,7 @@ impl Companions {
                 ui.label(RichText::new("Never quiet").color(t.text_dim));
             }
         });
-        note(ui, t, "No notifications and no check-ins of its own then; a check-in due waits for the end.");
+        note(ui, t, QUIET_NOTE);
         ui.add_space(16.0);
         // Budget.
         label(ui, t, "Budget");

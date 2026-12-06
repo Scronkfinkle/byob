@@ -261,6 +261,8 @@ fn the_new_flow_saves_the_look_and_reads_only() {
     assert!(app.open_panel("companion-new"));
     let look = texts(&ctx, &mut app, 1100.0, vec![]);
     assert!(has(&look, "How it looks") && has(&look, "Icon") && has(&look, "Shape"), "{:?}", names(&look));
+    // Regression: a stray "?" under the preview before it had a name.
+    assert!(!look.iter().any(|(t, _)| t == "?"), "{:?}", names(&look));
     // Next without a name says what's missing.
     let again = click_text(&ctx, &mut app, 1100.0, "Next");
     assert!(has(&again, "Give your companion a name."));
@@ -269,8 +271,11 @@ fn the_new_flow_saves_the_look_and_reads_only() {
     }
     click_text(&ctx, &mut app, 1100.0, regular::BIRD);
     click_text(&ctx, &mut app, 1100.0, "Next");
+    let purpose = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&purpose, "In a line") && has(&purpose, "Shown under its name."), "{:?}", names(&purpose));
     if let Some(f) = &mut app.companions.new {
-        f.about = "Watches the overnight tests.".into();
+        f.tagline = "Watches the overnight tests".into();
+        f.about = "You watch the overnight tests and tell me which failed.".into();
         f.goals = vec!["Tell me when a test fails".into()];
     }
     let freedom = click_text(&ctx, &mut app, 1100.0, "Next");
@@ -285,7 +290,7 @@ fn the_new_flow_saves_the_look_and_reads_only() {
         vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
     );
     let summary = click_text(&ctx, &mut app, 1100.0, "Next");
-    assert!(has(&summary, "Meet Finch") && has(&summary, "every day at 8:00 AM"), "{:?}", names(&summary));
+    assert!(has(&summary, "Meet Finch") && has(&summary, "every day at 8:00 AM") && has(&summary, "Watches the overnight tests"), "{:?}", names(&summary));
     sent(&fake);
     click_text(&ctx, &mut app, 1100.0, "Create");
     let saved: Vec<Companion> = sent(&fake)
@@ -297,7 +302,7 @@ fn the_new_flow_saves_the_look_and_reads_only() {
         .collect();
     let c = saved.first().unwrap_or_else(|| panic!("no SaveCompanion"));
     assert!(c.id.is_empty(), "new: the engine makes its id");
-    assert_eq!((c.name.as_str(), c.look.icon.as_str()), ("Finch", "bird"));
+    assert_eq!((c.name.as_str(), c.look.icon.as_str(), c.tagline.as_str()), ("Finch", "bird", "Watches the overnight tests"));
     assert_eq!(c.unattended, byob_types::config::Approvals::ReadOnly);
     assert_eq!(c.channels, [byob_types::companion::CHANNEL_DESKTOP]);
     assert_eq!(c.goals.iter().map(|g| g.text.as_str()).collect::<Vec<_>>(), ["Tell me when a test fails"]);
@@ -514,6 +519,17 @@ fn on_a_phone_the_page_is_full_screen() {
         let r = page.iter().find(|(t, _)| t == want).map(|(_, r)| *r);
         assert!(r.is_some_and(|r| r.right() <= 400.0), "{want} inside the screen: {r:?} {:?}", names(&page));
     }
+    // Regression: the tabs wrapped, "Settings" landing on the underline of "Overview". Now
+    // one row, side by side, all on the screen.
+    let tabs: Vec<egui::Rect> = ["Overview", "Goals", "Watches", "Learned", "Settings"]
+        .iter()
+        .map(|n| page.iter().find(|(t, _)| t == n).map(|(_, r)| *r).unwrap_or_else(|| panic!("{n}: {:?}", names(&page))))
+        .collect();
+    for pair in tabs.windows(2) {
+        assert!((pair[0].top() - pair[1].top()).abs() < 1.0, "one row: {tabs:?}");
+        assert!(pair[0].right() < pair[1].left(), "side by side: {tabs:?}");
+    }
+    assert!(tabs.iter().all(|r| r.left() >= 0.0 && r.right() <= 400.0), "on the screen: {tabs:?}");
     click_text(&ctx, &mut app, 400.0, "← Companions");
     click_text(&ctx, &mut app, 400.0, "← Chat");
     assert_eq!(app.page, Page::Chat);
@@ -605,6 +621,14 @@ fn its_page_shows_what_it_found_and_does_next() {
             ..Default::default()
         },
         byob_protocol::companions::AgendaItem { id: "a2".into(), title: "Site inputs".into(), ..Default::default() },
+        // As models write it: ids for its goal and your chat.
+        byob_protocol::companions::AgendaItem {
+            id: "a3".into(),
+            title: "Find a third kit".into(),
+            why: "g1: the shortlist has only two dependable options. From chat c1a24a908dbf0.".into(),
+            chat: Some("c1a24a908dbf0".into()),
+            ..Default::default()
+        },
     ];
     w.work = Some(byob_protocol::companions::WorkState {
         pace: byob_protocol::companions::Pace::Always,
@@ -618,7 +642,7 @@ fn its_page_shows_what_it_found_and_does_next() {
         held_today: 0,
         note: String::new(),
     });
-    fake_list(&fake, vec![w, robin()]);
+    fake_list(&fake, vec![w.clone(), robin()]);
     let found = byob_protocol::ActivityItem {
         at: sidebar::now_ms() - 3_600_000,
         kind: "finding".into(),
@@ -641,13 +665,34 @@ fn its_page_shows_what_it_found_and_does_next() {
         "Both fit the slab by the fence.",
         "Open in chat",
         "Compare shed kits (working on it)",
-        "From its goals: You want a shed by spring",
+        "You want a shed by spring",
+        "From its goals",
         "So far: Two fit the slab",
         "Not interested",
         "Always working",
+        // Regression: Up next showed raw ids ("g1; … From chat c1a24a908dbf0").
+        "The shortlist has only two dependable options.",
+        "For your goal",
+        "\u{201c}Watch the club mail\u{201d}",
+        "From a chat of yours:",
     ] {
         assert!(has(&page, want), "{want}: {:?}", names(&page));
     }
+    assert!(!page.iter().any(|(t, _)| t.contains("c1a24a908dbf0") || t.contains("g1")), "no ids: {:?}", names(&page));
+    // The chat it came from, by its title once known, opens.
+    fake.inbox.lock().unwrap().push(ServerMsg::Chats {
+        pinned: vec![],
+        recent: vec![summary("c1a24a908dbf0", "Small shed foundation", None)],
+        after: None,
+        next: None,
+    });
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "From your chat"), "{:?}", names(&page));
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Small shed foundation");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "c1a24a908dbf0")), "the chat it came from opens");
+    app.open_companions(Some("wren"));
+    texts(&ctx, &mut app, 1100.0, vec![]);
     sent(&fake);
     click_text(&ctx, &mut app, 1100.0, regular::THUMBS_UP);
     assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::Feedback { chat, entry: 12, signal, .. } if chat == "home-wren" && signal == "up")));
@@ -660,10 +705,91 @@ fn its_page_shows_what_it_found_and_does_next() {
     assert!(
         sent(&fake)
             .iter()
-            .any(|m| matches!(m, ClientMsg::SetAgendaItem { item, status: byob_protocol::companions::AgendaStatus::Dropped, .. } if item == "a2"))
+            .any(|m| matches!(m, ClientMsg::SetAgendaItem { item, status: byob_protocol::companions::AgendaStatus::Dropped, .. } if item == "a3"))
     );
     click_text(&ctx, &mut app, 1100.0, "Watch it work");
     assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "work-9")));
+    // Regression: paused partway through an item, it still said "(working on it)".
+    w.companion.awake = false;
+    w.state.status = CompanionStatus::Idle;
+    fake_list(&fake, vec![w, robin()]);
+    app.open_companions(Some("wren"));
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "Compare shed kits (started)") && !has(&page, "Compare shed kits (working on it)"), "{:?}", names(&page));
+}
+
+/// Regression: a question it asked you showed only under its page's Needs you; the sidebar
+/// said "resting" and its card "Resting until …". Now what each found is asked for with the
+/// list, and an open question needs you like an approval: the sidebar, the nav row's dot,
+/// its card ("Asks you: …", Review); answered, it rests again.
+#[test]
+fn an_open_question_needs_you_everywhere() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&["companions", "companion_feedback", "rooms", "companion_found"]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let asked = sent(&fake);
+    for id in ["wren", "robin"] {
+        assert!(asked.iter().any(|m| matches!(m, ClientMsg::ListCompanionFound { id: i } if i == id)), "{id}: {asked:?}");
+    }
+    let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(!has(&drawn, "needs you") && !app.sidebar.companions_waiting, "{:?}", names(&drawn));
+    let question = byob_protocol::ActivityItem {
+        at: sidebar::now_ms() - 60_000,
+        kind: "question".into(),
+        title: "Which spot for the shed?".into(),
+        chat: Some("home-wren".into()),
+        entry: Some(12),
+        ..Default::default()
+    };
+    fake.inbox.lock().unwrap().push(ServerMsg::CompanionFound { companion: "wren".into(), items: vec![question.clone()] });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&drawn, "needs you"), "the sidebar: {:?}", names(&drawn));
+    assert!(app.sidebar.companions_waiting, "the nav row's dot");
+    assert!(app.sidebar.roster.iter().any(|r| r.id == "wren" && r.waiting && r.status == CompanionStatus::Waiting));
+    assert!(app.open_panel("companions"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "Asks you: Which spot for the shed?") && has(&page, "Review"), "its card: {:?}", names(&page));
+    // You answered in its chat: it replied (its state moved), so it's asked again.
+    let mut busy = wren();
+    busy.state.status = CompanionStatus::Working;
+    fake_list(&fake, vec![busy, robin()]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::ListCompanionFound { id } if id == "wren")));
+    let answered = byob_protocol::ActivityItem { status: Some("answered".into()), ..question };
+    fake.inbox.lock().unwrap().push(ServerMsg::CompanionFound { companion: "wren".into(), items: vec![answered] });
+    fake_list(&fake, vec![wren(), robin()]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(!has(&page, "Asks you") && !app.sidebar.companions_waiting, "{:?}", names(&page));
+}
+
+/// Regression: the line under its name was its persona, written as instructions ("You help
+/// with the user's…"). Now its tagline, or a line said of it; the persona stays in Goals.
+/// And the quiet hours' note says what they hold: its own work and its notifications.
+#[test]
+fn its_page_says_what_its_for_in_a_line() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    let mut w = wren();
+    w.companion.about = "You keep an eye on the user's garden club mail. Be brief and warm.".into();
+    fake_list(&fake, vec![w.clone(), robin()]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    app.open_companions(Some("wren"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "Keeps an eye on your garden club mail."), "{:?}", names(&page));
+    assert!(!page.iter().any(|(t, _)| t.starts_with("You keep")), "{:?}", names(&page));
+    w.companion.tagline = "Garden club mail, in a line".into();
+    fake_list(&fake, vec![w, robin()]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&page, "Garden club mail, in a line"), "{:?}", names(&page));
+    app.companions.tab = Tab::Settings;
+    let settings = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&settings, "No work of its own then") && !has(&settings, "no check-ins of its own"), "{:?}", names(&settings));
 }
 
 /// A script (or a screenshot) opens a companion's page at a tab.

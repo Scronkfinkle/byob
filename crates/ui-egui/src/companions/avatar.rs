@@ -44,7 +44,7 @@ pub const ICONS: [(&str, &str); 32] = [
 ];
 
 /// The colors the New flow offers (the Spaces' own, and a few more).
-pub const COLORS: [&str; 10] = ["#3b82f6", "#16a34a", "#d97706", "#9333ea", "#e11d48", "#0891b2", "#64748b", "#c2410c", "#4d7c0f", "#db2777"];
+pub const COLORS: [&str; 10] = byob_types::companion::COLORS;
 
 /// The shapes, as the New flow names them.
 pub const SHAPES: [(Shape, &str); 4] = [(Shape::Circle, "Circle"), (Shape::Squircle, "Squircle"), (Shape::Hexagon, "Hexagon"), (Shape::Blob, "Blob")];
@@ -57,7 +57,7 @@ fn hash(name: &str) -> u32 {
     name.trim().to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b))
 }
 
-/// Its color: its own, or one of the Spaces' colors picked by its name.
+/// Its color: its own, or a calm one picked by its name (never a warning color).
 pub fn color(look: &Look, name: &str) -> Color32 {
     if !look.color.is_empty() {
         return crate::sidebar::space_color(&look.color, derived(name));
@@ -66,9 +66,7 @@ pub fn color(look: &Look, name: &str) -> Color32 {
 }
 
 fn derived(name: &str) -> Color32 {
-    let palette = &COLORS[..7];
-    let i = usize::try_from(hash(name)).unwrap_or(0) % palette.len();
-    crate::sidebar::space_color(palette.get(i).copied().unwrap_or("#64748b"), Color32::GRAY)
+    crate::sidebar::space_color(&byob_types::companion::derived_color(name), Color32::GRAY)
 }
 
 /// The glyph of an icon name: one of [`ICONS`], else a lucide name byob draws, else the sparkle.
@@ -237,7 +235,9 @@ mod tests {
         let none = Look::default();
         assert_eq!(color(&none, "Wren"), color(&none, "wren"), "by name, case aside");
         assert_eq!(color(&none, " Wren "), color(&none, "Wren"), "the New flow's preview, as typed, is the saved name's color");
-        assert!(COLORS[..7].iter().any(|c| crate::sidebar::space_color(c, Color32::BLACK) == color(&none, "Robin")));
+        assert!(byob_types::companion::NAME_COLORS.iter().any(|c| crate::sidebar::space_color(c, Color32::BLACK) == color(&none, "Robin")));
+        // Regression: Juniper got red from its name.
+        assert_ne!(color(&none, "Juniper"), crate::sidebar::space_color("#e11d48", Color32::BLACK));
         // A broken color falls back to the name's.
         assert_eq!(color(&Look { color: "red".into(), ..Look::default() }, "Wren"), color(&none, "Wren"));
     }
