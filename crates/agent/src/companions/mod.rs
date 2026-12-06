@@ -125,6 +125,8 @@ pub(crate) enum Op {
     },
     /// The companion whose turn runs in the asking chat changes its agenda.
     Agenda(Box<work::AgendaOp>),
+    /// Its own work may still tell the user something this run (before the second look).
+    MayTell,
     /// Its own work tells the user something (after the second look's `verdict`).
     Tell {
         kind: String,
@@ -863,6 +865,7 @@ impl Engine {
             Op::HandOff { to, task, report_back } => rooms::hand_off(self, chat, &to, &task, report_back),
             Op::Agenda(op) => work::agenda_op(self, chat, *op),
             Op::Tell { kind, title, body, verdict } => work::tell(self, chat, kind, title, body, verdict),
+            Op::MayTell => work::may_tell(self, chat),
         }
     }
 

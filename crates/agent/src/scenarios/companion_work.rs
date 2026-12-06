@@ -107,7 +107,8 @@ fn it_plans_its_own_work_does_it_in_its_own_computer_and_rests_between_runs() {
     w.model.answers(|r| {
         let text = r.user_texts().join("\n");
         assert!(text.contains("Working on: what to do next") && text.contains("your agenda has nothing open"), "{text}");
-        assert!(text.contains("writing files and running commands there needs no approval"), "{text}");
+        assert!(text.contains("writing files there needs no approval"), "{text}");
+        assert!(text.contains("running commands waits for the user: this machine can't confine them"), "no sandbox here: {text}");
         assert!(!text.contains("recent chats"), "it has no chats of yours to read: {text}");
         assert!(r.system().contains("Build the garden shed"), "its goals: {}", r.system());
         let tools = r.tools();
@@ -382,7 +383,7 @@ fn it_tells_you_only_what_passes_a_second_look() {
         assert!(r.last_result().contains("when this run ends"), "{}", r.last_result());
         Answer::call("tell_user", json!({"kind": "finding", "title": "Also the 10:14", "body": "Late.", "why": "Goal g1"}))
     });
-    w.model.says("SEND");
+    // (No second look for the second: refused before it.)
     w.model.answers(|r| {
         assert!(r.last_result().contains("already"), "{}", r.last_result());
         Answer::text("Told them.")
@@ -426,6 +427,131 @@ fn a_planning_run_that_found_nothing_rests_longer() {
     let s = w.work();
     assert_eq!((s.note.as_str(), s.next), ("Resting", Some(super::routines::at("2026-11-24 13:05").timestamp_millis())), "three hours");
     assert_eq!(w.model.unused(), 0);
+}
+
+/// Where byob's sandbox can't confine commands on this machine (and its computer isn't a
+/// container), a command in its own work waits for you like anything outside its computer;
+/// where it can, the command runs without asking.
+#[test]
+fn its_commands_run_alone_only_where_they_are_confined() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.hire(wren());
+    w.seed("Measure the shed plan");
+    w.model.calls("run_command", json!({"command": "echo measured"}));
+    time.set("2026-11-24 10:02");
+    let waiting = w.activity_has("wren", "waiting");
+    assert!(waiting.iter().any(|i| i.kind == "waiting"), "{waiting:?}");
+    // Confined (as with the sandbox on Linux and macOS): it runs.
+    let mut w = world(&time);
+    w.engine.probe(|e| e.companions.work.confined = true);
+    w.hire(wren());
+    w.seed("Measure the shed plan");
+    w.model.calls("run_command", json!({"command": "echo measured"}));
+    w.model.answers(|r| {
+        assert!(r.last_result().contains("measured"), "{}", r.last_result());
+        Answer::text("Measured.")
+    });
+    time.set("2026-11-24 10:05");
+    w.wait_worked("worked", 1);
+    assert!(w.activity("wren").iter().all(|i| i.kind != "waiting"), "nothing waited for you");
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// tell_user is once a run, held or sent: after a hold it can't reword its way past the second
+/// look (and no second look runs).
+#[test]
+fn a_held_message_cant_be_reworded_past_the_second_look() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.hire(wren());
+    w.seed("Watch the trains to Leeds");
+    w.model.calls("tell_user", json!({"kind": "finding", "title": "Trains run today", "body": "All on time.", "why": "Goal g1"}));
+    w.model.says("HOLD\nRoutine status.");
+    w.model.answers(|r| {
+        assert!(r.last_result().contains("Held back"), "{}", r.last_result());
+        Answer::call("tell_user", json!({"kind": "warning", "title": "URGENT: trains run today", "body": "All on time!", "why": "Goal g1"}))
+    });
+    w.model.answers(|r| {
+        assert!(r.tools().contains(&"tell_user".to_owned()), "the run itself, not a second look: {:?}", r.tools());
+        assert!(r.last_result().contains("once a run"), "{}", r.last_result());
+        Answer::text("Kept it.")
+    });
+    time.set("2026-11-24 10:02");
+    w.wait_worked("worked", 1);
+    assert_eq!(w.model.requests().len(), 4);
+    assert_eq!(w.work().held_today, 1);
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// What passed the second look reaches you even when the run is stopped afterwards (here by
+/// your turn): it was promised for when the run ends.
+#[test]
+fn what_passed_reaches_you_even_when_the_run_is_stopped() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    let v = w.hire(wren());
+    let home = v.companion.home.clone().unwrap();
+    w.seed("Watch the trains to Leeds");
+    w.model.calls("tell_user", json!({"kind": "warning", "title": "The 9:14 to Leeds is cancelled", "body": "The operator lists it.", "why": "Goal g1"}));
+    w.model.says("SEND\nTimely.");
+    w.model.answers(|_| Answer::text("checking more trains ".repeat(300)).slowly(Duration::from_millis(20)));
+    time.set("2026-11-24 10:02");
+    w.asked(3);
+    w.new_chat();
+    w.model.says("Hello!");
+    assert_eq!(w.send("hi").error, None);
+    let paused = w.wait_worked("worked", 1);
+    assert_eq!(paused[0].status.as_deref(), Some("paused"));
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let msgs = w.store().messages(&home).unwrap();
+        if let Some(m) = msgs.last() {
+            assert!(m.content.starts_with("**The 9:14 to Leeds is cancelled**"), "{}", m.content);
+            break;
+        }
+        assert!(Instant::now() < deadline, "the warning never reached its home chat");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// On a paid endpoint what its own work delegates counts against its day's tokens too.
+#[test]
+fn what_it_delegates_counts_against_its_tokens() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.engine.probe(|e| e.companions.work.assume_paid = true);
+    w.hire(wren());
+    w.seed("Compare kits");
+    w.model.calls("delegate", json!({"task": "Find two shed kits"}));
+    w.model.says("Kit A and kit B.");
+    w.model.says("Compared.");
+    time.set("2026-11-24 10:02");
+    w.wait_worked("worked", 1);
+    assert_eq!(w.model.requests().len(), 3);
+    assert_eq!(w.work().tokens_today, 330, "its two requests and the subagent's, 110 each");
+    assert_eq!(w.model.unused(), 0);
+}
+
+/// A chat deleted while a planning run that read it is still going: that run's chat goes too,
+/// once it has stopped.
+#[test]
+fn a_run_that_read_a_deleted_chat_goes_once_it_stops() {
+    let time = Time::new("2026-11-24 10:00");
+    let mut w = world(&time);
+    w.model.says("Sure.");
+    w.send("Help me tune my Home Assistant automations for the porch lights");
+    let porch = w.chat_id();
+    w.hire(wren());
+    w.model.answers(|_| Answer::text("thinking about porches ".repeat(300)).slowly(Duration::from_millis(20)));
+    time.set("2026-11-24 10:05");
+    w.until(|items| items[0].state.status == CompanionStatus::Working);
+    w.asked(2);
+    let planning = w.engine.probe(|e| work::running_chat(e, "wren")).unwrap();
+    w.tell(ClientMsg::DeleteChat { id: porch.clone() });
+    w.wait(|m| matches!(m, ServerMsg::ChatDeleted { id } if *id == planning).then_some(()));
+    assert!(w.store().chat(&planning).unwrap().is_none());
 }
 
 /// Live: a companion with a goal and two chats of yours works on its own against a real model

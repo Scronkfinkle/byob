@@ -13,6 +13,9 @@
 //! - **Its own computer.** In this work, writing files and running commands in its own
 //!   computer (a project of its own, without other folders) run without asking
 //!   ([`OWN_COMPUTER_TOOLS`]); anything outside it waits for you as its unattended mode says.
+//!   Commands only where they can't reach past it: in its container, or on this machine when
+//!   byob's sandbox confines them; installing packages only in its container (on this machine
+//!   they go to byob's shared Python and package folders).
 //! - **Low noise.** It tells you only with `tell_user` (a finding, a warning, a question): a
 //!   second look ([`REVIEW`], a short request to its model with your goals, what it learned
 //!   from your feedback and what it told you lately) holds what assumes context you never gave
@@ -76,7 +79,8 @@ const ITEM_CHATS: usize = 5;
 const TOLD_KEPT: usize = 20;
 const DAY_MS: i64 = 24 * 3_600_000;
 
-/// The tools that only touch its own computer: in its own work they run without asking.
+/// The tools that only touch its own computer: in its own work they run without asking
+/// (those in [`RUN_TOOLS`] and [`INSTALL_TOOLS`] only where they're confined to it).
 pub const OWN_COMPUTER_TOOLS: [&str; 13] = [
     "write_file",
     "edit_file",
@@ -92,6 +96,13 @@ pub const OWN_COMPUTER_TOOLS: [&str; 13] = [
     "install_python_packages",
     "install_packages",
 ];
+
+/// Tools that run code: without asking in its container, or where byob's sandbox confines
+/// them to its folder.
+const RUN_TOOLS: [&str; 2] = ["run_command", "run_python"];
+/// Tools that install software: without asking only in its container (on this machine they
+/// change byob's shared environments, outside its computer).
+const INSTALL_TOOLS: [&str; 2] = ["install_python_packages", "install_packages"];
 
 pub const UPDATE_AGENDA: &str = "update_agenda";
 pub const TELL_USER: &str = "tell_user";
@@ -214,6 +225,13 @@ pub(crate) struct Work {
     started: Option<i64>,
     /// What a run's `tell_user` said, by its chat: (kind).
     posts: BTreeMap<String, String>,
+    /// Work chats whose run already used its one `tell_user` (held or not).
+    tried: std::collections::BTreeSet<String>,
+    /// Work chats about a chat of yours that was deleted while they ran: deleted once their
+    /// run ends.
+    doomed: Vec<String>,
+    /// byob's sandbox confines commands run on this machine (filesystem and network).
+    pub(crate) confined: bool,
     /// Messages for a home chat a reply was running in.
     held_posts: Vec<(String, Update)>,
     /// The loop runs about once a second.
@@ -361,6 +379,19 @@ pub(crate) fn tick(e: &mut Engine, now: i64) {
             post_home(e, &id, update);
         }
     }
+    if !e.companions.work.doomed.is_empty() {
+        let (ready, wait): (Vec<String>, Vec<String>) = std::mem::take(&mut e.companions.work.doomed).into_iter().partition(|c| !e.chat_busy(c));
+        e.companions.work.doomed = wait;
+        for chat in ready {
+            if e.store.chat(&chat).ok().flatten().is_some()
+                && let Err(err) = e.remove_chat(&chat)
+            {
+                log::warn!("couldn't delete a work chat about a deleted chat: {err}");
+            }
+        }
+        e.refresh_folder_stats();
+        e.broadcast_workspaces();
+    }
     let list: Vec<Companion> = e.companions.list.companions.clone();
     for c in list {
         worker(e, &c.id);
@@ -478,12 +509,15 @@ fn work_note(e: &Engine, c: &Companion, item: Option<&AgendaItem>, chats: &str, 
     let zone = c.quiet.as_ref().and_then(|q| q.zone.clone());
     let t = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now).unwrap_or_default();
     let when = byob_when::time::show(t, &byob_when::time::UserZone::detect(zone.as_deref()));
-    let place = match c.project.as_deref().and_then(|p| e.workspaces.get(p)) {
-        Some(w) if w.config.env == Some(byob_types::config::EnvKind::Container) => "this chat's project folder, in its own container",
-        _ => "this chat's project folder",
+    let container = c.project.as_deref().and_then(|p| e.workspaces.get(p)).is_some_and(|w| w.config.env == Some(byob_types::config::EnvKind::Container));
+    let place = if container { "this chat's project folder, in its own container" } else { "this chat's project folder" };
+    let free_hand = if container || e.companions.work.confined {
+        "writing files and running commands there needs no approval"
+    } else {
+        "writing files there needs no approval (running commands waits for the user: this machine can't confine them, so do without)"
     };
     let mut out = format!(
-        "[You are {name}, working on your own between the user's messages ({when}): nobody is watching this chat, so don't ask questions here. You have about {minutes} minutes for one piece of your own work. Do real work: search and read the web, write and run code, use delegate for bigger jobs. Your own computer ({place}) is yours: writing files and running commands there needs no approval. Anything outside it (the user's own files, sending a message or an email, spending money) waits for the user's approval, possibly for hours: avoid it.\n\nKeep your agenda current with update_agenda: record what you found (findings) and where the item stands (done when finished, dropped when it isn't worth it). Tell the user only with tell_user, and only what's worth interrupting them for: a concrete finding, a warning in time to act, or a question only they can answer. Before you call it ask yourself: does it rely on anything the user never told you? Would they care, given their goals and what they've said? Is it new? If not, keep it in your findings instead. At most one tell_user a run. End with one line saying what you did.",
+        "[You are {name}, working on your own between the user's messages ({when}): nobody is watching this chat, so don't ask questions here. You have about {minutes} minutes for one piece of your own work. Do real work: search and read the web, write and run code, use delegate for bigger jobs. Your own computer ({place}) is yours: {free_hand}. Anything outside it (the user's own files, sending a message or an email, spending money) waits for the user's approval, possibly for hours: avoid it.\n\nKeep your agenda current with update_agenda: record what you found (findings) and where the item stands (done when finished, dropped when it isn't worth it). Tell the user only with tell_user, and only what's worth interrupting them for: a concrete finding, a warning in time to act, or a question only they can answer. Before you call it ask yourself: does it rely on anything the user never told you? Would they care, given their goals and what they've said? Is it new? If not, keep it in your findings instead. At most one tell_user a run. End with one line saying what you did.",
         name = c.name,
         minutes = c.budget.run_minutes,
     );
@@ -628,7 +662,17 @@ pub(crate) fn own_computer_allows(e: &Engine, entry: u64, tool: &str) -> bool {
     let Some(chat) = e.turns.get(&entry).map(|t| t.chat.clone()) else { return false };
     let Some(ws) = e.live.get(&chat).map(|l| l.workspace.as_ref().clone()) else { return false };
     let Some(row) = e.companion(&id).and_then(|c| c.project.as_deref()).and_then(|p| e.workspaces.get(p)) else { return false };
-    row.folder == ws && row.folders.is_empty() && row.extra.get(super::COMPUTER_FIELD).and_then(Value::as_str) == Some(id.as_str())
+    let mine = row.folder == ws && row.folders.is_empty() && row.extra.get(super::COMPUTER_FIELD).and_then(Value::as_str) == Some(id.as_str());
+    let container = row.config.env == Some(byob_types::config::EnvKind::Container);
+    // Code runs past its folder unless confined; installs change what all chats share.
+    let confined = if INSTALL_TOOLS.contains(&tool) {
+        container
+    } else if RUN_TOOLS.contains(&tool) {
+        container || e.companions.work.confined
+    } else {
+        true
+    };
+    mine && confined
 }
 
 /// A run of its own work ended.
@@ -637,6 +681,7 @@ pub(crate) fn on_turn_finished(e: &mut Engine, outcome: &WakeOutcome) {
     let id = outcome.companion.clone();
     let now = e.now_ms();
     let told = e.companions.work.posts.remove(&outcome.chat);
+    e.companions.work.tried.remove(&outcome.chat);
     let name = e.companion(&id).map(|c| c.name.clone()).unwrap_or_default();
     let (run, title) = {
         let w = worker(e, &id);
@@ -678,9 +723,22 @@ pub(crate) fn on_turn_finished(e: &mut Engine, outcome: &WakeOutcome) {
         (outcome.status.word(), cut(last, 300))
     };
     e.activity(&id, ActivityItem { at: now, kind: "worked".into(), title, body, chat: Some(outcome.chat.clone()), status: Some(status.into()) });
-    if let (Some(kind), Some(report), WakeStatus::Reported) = (told, outcome.report.as_ref(), &outcome.status) {
+    // What passed its second look reaches you even when the run was stopped afterwards (your
+    // turn, a check-in) or failed: it was promised to go when the run ends.
+    if let (Some(kind), Some(report)) = (told, outcome.report.as_ref()) {
         worker(e, &id).file.told.push((now, report.title.clone()));
         worker(e, &id).save(now);
+        if !matches!(outcome.status, WakeStatus::Reported) && e.companion(&id).is_some() {
+            // (A run that ended Reported was announced as it finished.)
+            e.companion_event(
+                &id,
+                byob_protocol::companions::CompanionEventKind::Reported,
+                Some(&outcome.chat),
+                report.title.clone(),
+                report.body.clone(),
+                None,
+            );
+        }
         let update = Update { actor: Some(id.clone()), kind, title: report.title.clone(), body: report.body.clone(), link: Some(outcome.chat.clone()) };
         post_home(e, &id, update);
     }
@@ -763,6 +821,10 @@ fn forget_chats(e: &mut Engine, id: &str, gone: impl Fn(&str) -> bool) {
                 r.yielded = true;
             }
             e.stop_chat(&chat);
+            // It held what it read of the deleted chat: it goes when its run has ended.
+            if !e.companions.work.doomed.contains(&chat) {
+                e.companions.work.doomed.push(chat);
+            }
             continue;
         }
         if e.store.chat(&chat).ok().flatten().is_some()
@@ -935,6 +997,9 @@ pub(crate) fn tell(e: &mut Engine, chat: Option<&str>, kind: String, title: Stri
     let entry = e.turns.iter().find(|(_, t)| t.chat == chat).map(|(id, _)| *id).ok_or("tell_user only works in your own work")?;
     let id = e.companions.wakes.work_of(entry).ok_or("tell_user only works in your own work (to talk to the user here, just answer)")?;
     let now = e.now_ms();
+    if !e.companions.work.tried.insert(chat.to_owned()) {
+        return Err(ONCE_A_RUN.into());
+    }
     if let Verdict::Hold(why) = verdict {
         let w = worker(e, &id);
         w.file.held.push(now);
@@ -956,13 +1021,19 @@ pub(crate) fn tell(e: &mut Engine, chat: Option<&str>, kind: String, title: Stri
             cut(&why, 300)
         ));
     }
-    if e.companions.work.posts.contains_key(chat) {
-        return Err("you told the user something this run already: keep the rest in your findings".into());
-    }
     e.companions.work.posts.insert(chat.to_owned(), kind.clone());
     let report = Report { title: cut(&title, 200), body, urgent: kind == "warning" };
     e.companions.reports.insert(chat.to_owned(), report);
     Ok("It goes to the user's chat with you (and reaches them as they asked) when this run ends.".into())
+}
+
+/// `tell_user` once a run: what a second call (after a message went, or was held) is told.
+const ONCE_A_RUN: &str = "you used tell_user this run already (once a run, whether it was sent or held): keep the rest in your findings with update_agenda";
+
+/// Before `tell_user`'s second look: may the run in `chat` still tell the user?
+pub(crate) fn may_tell(e: &Engine, chat: Option<&str>) -> Result<String, String> {
+    let chat = chat.ok_or("tell_user only works in your own work")?;
+    if e.companions.work.tried.contains(chat) { Err(ONCE_A_RUN.into()) } else { Ok(String::new()) }
 }
 
 /// The part of a check-in's message about its own work since `since` (ms; `None`: all).
@@ -1163,6 +1234,10 @@ impl Tool for TellUser {
         if why.is_empty() {
             return ToolOutput::err("say why it matters to the user (why): which goal, note or chat of theirs");
         }
+        // Once a run, held or sent: no second look (and no rewording past it) after that.
+        if let Err(e) = super::tools::request(&self.inbox, ctx.chat(), Op::MayTell, ctx.cancel_flag()) {
+            return ToolOutput::err(e);
+        }
         let verdict = self.second_look(&kind, title, body, why, ctx.cancel_flag());
         let op = Op::Tell { kind, title: title.to_owned(), body: body.to_owned(), verdict };
         match super::tools::request(&self.inbox, ctx.chat(), op, ctx.cancel_flag()) {
@@ -1185,6 +1260,12 @@ pub(crate) fn seed(e: &mut Engine, id: &str, title: &str) -> String {
     w.save(now);
     e.broadcast_companions();
     id_out
+}
+
+/// Tests: the chat companion `id`'s own work runs in now.
+#[cfg(test)]
+pub(crate) fn running_chat(e: &Engine, id: &str) -> Option<String> {
+    e.companions.work.by.get(id).and_then(|w| w.run.as_ref()).map(|r| r.chat.clone())
 }
 
 /// Tests: companion `id`'s own work used `tokens` just now.

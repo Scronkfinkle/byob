@@ -104,16 +104,21 @@ its quiet hours, whenever it has nothing else going it starts its next piece of 
   work. Deleting a chat makes it forget it: the items that came of it go, with the work chats
   about them. Switched off, it reads none and drops what came of your chats.
 - **Real work, in its own computer.** It searches and reads the web, writes and runs code and
-  hands bigger jobs to `delegate`. In this work, writing files and running commands in its
-  own computer need no approval, whatever it may do alone: that computer is its sandbox.
-  Anything outside it (your own files, sending a message or an email, spending money) waits
-  for you as **What it may do alone** says.
+  hands bigger jobs to `delegate`. In this work, writing files in its own computer needs no
+  approval, whatever it may do alone: that computer is its sandbox. Running commands there
+  needs none either when they can't reach past it: in its container, or on this computer
+  when byob's sandbox confines them (Linux and macOS); elsewhere they wait for you.
+  Installing software needs none only in its container. Anything outside it (your own files,
+  sending a message or an email, spending money) waits for you as **What it may do alone**
+  says.
 - **Low noise.** It tells you something only when it's worth it: a finding, a warning in time
-  to act, or a question only you can answer (at most one a run). A second look first checks
+  to act, or a question only you can answer (once a run, whether it goes out or is held back:
+  no rewording its way past). A second look first checks
   each one against your goals, what it learned from your feedback and what it told you lately,
   and holds back what assumes things you never told it, what you wouldn't care about, routine
   status updates and repeats. What passes is posted in its home chat and reaches you as its
-  Reach me says; the rest stays quiet, on its page (Activity, Its work). Your thumbs up and
+  Reach me says, even if its run is stopped afterwards; the rest stays quiet, on its page
+  (Activity, Its work). Your thumbs up and
   down on what it posts steer this.
 - **Pace** (in Settings): **Always working**, **A few times a day** or **Only check-ins and
   watches**. The default follows its model: Always working when the model runs on this
@@ -121,7 +126,8 @@ its quiet hours, whenever it has nothing else going it starts its next piece of 
   A few times a day (every 3 hours) when it is a hosted API or a `cli://` agent, which bill
   you. On a paid model its own work has a **day's budget** of its own: **6 runs** and
   **300K tokens** by default (up to 200 runs and 50M tokens), shown on Its work and set in
-  Settings; at either limit it stops for the day. Check-ins and watches don't use it.
+  Settings; at either limit it stops for the day. What it hands to `delegate` counts too.
+  Check-ins and watches don't use it.
 - **You come first.** A message of yours (anywhere in byob) stops its own work at once (the
   item stays open; it picks it up later), and none starts until a minute and a half after
   your last. Check-ins, watches and hand-offs come before it too. A run that fails rests

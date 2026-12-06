@@ -823,6 +823,9 @@ impl Engine {
         let messaging = messaging::Messaging::open(config.paths.as_ref());
         let mut companions = companions::Companions::open(config.paths.as_ref());
         companions.work.on = config.companion_work;
+        // Commands its own work runs on this machine go without asking only when confined.
+        companions.work.confined =
+            !byob_sandbox::disabled_by_user() && config.plugins.as_ref().and_then(|p| p.sandbox.as_ref()).is_some_and(|s| s.probe().confined());
         let keep_running = config.paths.as_ref().map(|p| byob_store::Settings::load(&p.settings()).value.keep_running).unwrap_or_default();
         let sink_inbox = inbox.clone();
         let sink: backends::SinkFor = Arc::new(move |dir, plugin, generation| {

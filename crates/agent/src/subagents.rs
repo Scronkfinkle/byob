@@ -194,6 +194,8 @@ impl Engine {
                 if let Some(live) = self.live.get_mut(&chat) {
                     live.tally.agent_call(prompt, completion);
                 }
+                // A companion's own work pays for what it delegates out of its day's tokens.
+                crate::companions::work::usage(self, id, prompt.saturating_add(completion));
                 let status = self.reply_mut(id).and_then(|e| e.steps.iter_mut().find(|s| s.id == parent)).and_then(|s| s.delegation.as_deref_mut()).map(|d| {
                     d.prompt_tokens = d.prompt_tokens.saturating_add(prompt);
                     d.completion_tokens = d.completion_tokens.saturating_add(completion);
