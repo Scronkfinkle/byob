@@ -58,19 +58,19 @@ fn woke_words(title: &str, name: &str) -> String {
     {
         return format!("Looked at its watch {watch}");
     }
-    if why.contains("trigger") {
-        return "A plugin woke it".into();
-    }
     if let Some(from) = why.strip_suffix(" handed you a task") {
         return format!("Took on a task from {from}");
     }
-    if why.contains("feedback") {
+    if why.starts_with("the plugin ") {
+        return "A plugin woke it".into();
+    }
+    if why.starts_with("it's time to look back") {
         return "Looked back at your feedback".into();
     }
-    if why.contains("work of your own") {
+    if why == "you have time for work of your own" {
         return "Worked on its own".into();
     }
-    if why.contains("message reached you") {
+    if why == "a message reached you" {
         return "Answered a message".into();
     }
     capital(why)
@@ -386,6 +386,16 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!((lines[0].text.as_str(), lines[0].detail.as_str()), ("Worked on Compare shed kits", "Nothing new"));
         assert_eq!((lines[1].text.as_str(), lines[1].times), ("Skipped a check-in", 2));
+    }
+
+    /// What a name says can't pass for another reason it woke: a hand-off from one named
+    /// "trigger" is a hand-off, not a plugin.
+    #[test]
+    fn why_it_woke_reads_by_its_shape_not_a_word_in_it() {
+        assert_eq!(woke_words("Wren woke: trigger handed you a task", "Wren"), "Took on a task from trigger");
+        assert_eq!(woke_words("Wren woke: the plugin mail's trigger \"new\" fired", "Wren"), "A plugin woke it");
+        assert_eq!(woke_words("Wren woke: Feedback Bot handed you a task", "Wren"), "Took on a task from Feedback Bot");
+        assert_eq!(woke_words("Wren woke: it's time to look back at the user's feedback", "Wren"), "Looked back at your feedback");
     }
 
     #[test]

@@ -92,6 +92,10 @@ pub trait ChatStore: Send {
     fn finish_interrupted(&self, error: &str) -> Result<usize>;
     fn message(&self, id: MessageId) -> Result<Option<StoredMessage>>;
     fn messages(&self, chat_id: &str) -> Result<Vec<StoredMessage>>;
+    /// Whether the user wrote in `chat_id` after message `after` (answered what it said).
+    fn user_wrote_after(&self, chat_id: &str, after: MessageId) -> Result<bool> {
+        Ok(self.messages(chat_id)?.iter().any(|m| m.id.0 > after.0 && m.role == crate::model::Role::User))
+    }
     fn delete_messages_from(&self, chat_id: &str, from: MessageId) -> Result<usize>;
 
     // ---- steps ----
@@ -370,6 +374,9 @@ impl ChatStore for Store {
     }
     fn messages(&self, chat_id: &str) -> Result<Vec<StoredMessage>> {
         Store::messages(self, chat_id)
+    }
+    fn user_wrote_after(&self, chat_id: &str, after: MessageId) -> Result<bool> {
+        Store::user_wrote_after(self, chat_id, after)
     }
     fn delete_messages_from(&self, chat_id: &str, from: MessageId) -> Result<usize> {
         Store::delete_messages_from(self, chat_id, from)

@@ -414,7 +414,7 @@ impl Engine {
         self.companion_phone_event(id, kind, chat, &title, &body);
         let kind_word = serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "other".into());
         let at = self.now_ms();
-        self.activity(id, ActivityItem { at, kind: kind_word, title, body, chat: chat.map(str::to_owned), status: None, entry: None });
+        self.activity(id, ActivityItem { at, kind: kind_word, title, body, chat: chat.map(str::to_owned), status: None, entry: None, feedback: None });
     }
 
     /// Note something in companion `id`'s activity.
@@ -438,31 +438,72 @@ impl Engine {
     }
 
     /// What companion `id` posted for the user, newest first (at most
-    /// [`byob_protocol::companions::MAX_FOUND_ITEMS`]). Before byob kept them apart, they're
-    /// read from its activity (without their messages' ids).
+    /// [`byob_protocol::companions::MAX_FOUND_ITEMS`]): what's still in its chat, with the
+    /// thumb you gave it and, for a question, whether you have written there since
+    /// (`status: "answered"`). Before byob kept them apart, they're read from its activity
+    /// (without their messages' ids).
     pub(crate) fn found_page(&mut self, id: &str) -> Vec<ActivityItem> {
         if self.companion(id).is_none() {
             return Vec::new();
         }
         let max = byob_protocol::companions::MAX_FOUND_ITEMS;
-        let items: Vec<ActivityItem> = self.companions.found_log(id).read_last(max, None).into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
-        if !items.is_empty() {
-            return items;
-        }
-        self.companions
-            .log(id)
-            .read_last(ACTIVITY_LINES, None)
-            .into_iter()
-            .filter_map(|v| serde_json::from_value::<ActivityItem>(v).ok())
-            .filter_map(|mut i| {
-                let kind = i.kind.strip_prefix("posted_")?.to_owned();
-                (kind != "handoff").then(|| {
-                    i.kind = kind;
-                    i
+        let log = self.companions.found_log(id);
+        if !log.exists() {
+            return self
+                .companions
+                .log(id)
+                .read_last(ACTIVITY_LINES, None)
+                .into_iter()
+                .filter_map(|v| serde_json::from_value::<ActivityItem>(v).ok())
+                .filter_map(|mut i| {
+                    let kind = i.kind.strip_prefix("posted_")?.to_owned();
+                    (kind != "handoff").then(|| {
+                        i.kind = kind;
+                        i
+                    })
                 })
-            })
-            .take(max)
-            .collect()
+                .take(max)
+                .collect();
+        }
+        // Read past the page's size: some may be gone from their chats (rewound).
+        let items: Vec<ActivityItem> = log.read_last(FOUND_LINES, None).into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+        let mut out = Vec::new();
+        for mut i in items {
+            if out.len() >= max {
+                break;
+            }
+            if let (Some(entry), Some(chat)) = (i.entry, i.chat.clone()) {
+                let msg = crate::chats::message_id(entry);
+                match self.store.message(msg) {
+                    Ok(Some(m)) if m.chat_id == chat => {
+                        i.feedback = m.feedback;
+                        if i.kind == "question" && self.store.user_wrote_after(&chat, msg).unwrap_or(false) {
+                            i.status = Some("answered".into());
+                        }
+                    }
+                    // Gone from its chat (rewound, or the chat deleted): nothing to open or rate.
+                    Ok(_) => continue,
+                    Err(e) => log::warn!("companion {id}: couldn't look up what it posted: {e}"),
+                }
+            }
+            out.push(i);
+        }
+        out
+    }
+
+    /// The user deleted `chat`: what companions posted there is no longer kept as found.
+    fn forget_found_in(&mut self, chat: &str) {
+        let ids: Vec<String> = self.companions.list.companions.iter().map(|c| c.id.clone()).collect();
+        for id in ids {
+            match self.companions.found_log(&id).retain(|v| v.get("chat").and_then(Value::as_str) != Some(chat)) {
+                Ok(0) => {}
+                Ok(_) => {
+                    let items = self.found_page(&id);
+                    self.send_companion_clients(&ServerMsg::CompanionFound { companion: id, items });
+                }
+                Err(e) => log::warn!("companion {id}: couldn't forget what it found in a deleted chat: {e}"),
+            }
+        }
     }
 
     // ---- saving ----------------------------------------------------------------------------
@@ -665,6 +706,7 @@ impl Engine {
     pub(crate) fn companion_chat_deleted(&mut self, chat: &str) {
         // A deleted chat no longer informs any companion's own work.
         work::chat_deleted(self, chat);
+        self.forget_found_in(chat);
         let homes: Vec<String> = self.companions.list.companions.iter().filter(|c| c.home.as_deref() == Some(chat)).map(|c| c.id.clone()).collect();
         for id in homes {
             if let Err(e) = self.companion_home(&id) {
@@ -1169,16 +1211,15 @@ impl Engine {
                 at,
                 kind: format!("posted_{}", update.kind),
                 title: update.title.clone(),
-                body: cut(update.body.trim(), MAX_FOUND_BODY),
                 chat: Some(chat.to_owned()),
-                status: None,
                 entry: Some(id),
+                ..ActivityItem::default()
             };
             self.activity(a, item.clone());
             // What it posted for the user (not a hand-off's result for another companion's
-            // room) is kept apart, and clients hear at once.
+            // room) is kept apart, with its words, and clients hear at once.
             if update.kind != "handoff" {
-                let found = ActivityItem { kind: update.kind.clone(), ..item };
+                let found = ActivityItem { kind: update.kind.clone(), body: cut(update.body.trim(), MAX_FOUND_BODY), ..item };
                 let v = serde_json::to_value(&found).unwrap_or(Value::Null);
                 if let Err(e) = self.companions.found_log(a).append(&v) {
                     log::warn!("companion {a}: couldn't keep what it found: {e}");

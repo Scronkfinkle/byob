@@ -184,6 +184,16 @@ impl Store {
         Ok(Some(m))
     }
 
+    /// Whether the user wrote in `chat_id` after message `after` (answered what it said).
+    pub fn user_wrote_after(&self, chat_id: &str, after: MessageId) -> Result<bool> {
+        let hit: Option<i64> = self
+            .conn
+            .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id > ?2 AND role = 'user' LIMIT 1")?
+            .query_row(params![chat_id, after.0], |r| r.get(0))
+            .optional()?;
+        Ok(hit.is_some())
+    }
+
     /// A chat's messages in order, each with its steps.
     pub fn messages(&self, chat_id: &str) -> Result<Vec<StoredMessage>> {
         let raws = self

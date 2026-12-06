@@ -74,7 +74,7 @@ pub const PROTOCOL_MINOR: u32 = 27;
 // 26 — companions work on their own: `Companion::{pace, learn_chats}`, `Budget::{work_runs,
 // work_tokens}`, `CompanionView::{agenda, work}`, `ClientMsg::SetAgendaItem` (cap `companion_work`).
 // 27 — what companions found for you: `ClientMsg::ListCompanionFound`, `ServerMsg::CompanionFound`
-// (cap `companion_found`), `ActivityItem::entry`.
+// (cap `companion_found`), `ActivityItem::{entry, feedback}`.
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";

@@ -380,6 +380,7 @@ pub(crate) fn on_wake_finished(e: &mut Engine, outcome: &WakeOutcome) {
             chat: Some(outcome.chat.clone()),
             status: Some("held".into()),
             entry: None,
+            feedback: None,
         };
         e.activity(&outcome.companion, item);
     }

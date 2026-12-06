@@ -725,6 +725,9 @@ impl Companions {
                     self.tab = tab;
                     if tab == Tab::Overview {
                         self.ask_activity(id, None);
+                        if self.found_cap {
+                            self.out.push(byob_protocol::ClientMsg::ListCompanionFound { id: id.to_owned() });
+                        }
                     }
                 }
             }
@@ -971,7 +974,7 @@ impl Companions {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             if let (true, Some(chat), Some(entry)) = (ctx.feedback, item.chat.clone(), item.entry) {
-                                self.thumbs(ui, t, &chat, entry);
+                                self.thumbs(ui, t, &chat, entry, item.feedback.as_deref());
                                 ui.add_space(8.0);
                             }
                             if let Some(chat) = item.chat.clone()
@@ -993,11 +996,12 @@ impl Companions {
         action
     }
 
-    /// Thumbs up and down on what it found (`Feedback` on its message in your chat).
-    fn thumbs(&mut self, ui: &mut Ui, t: &Tokens, chat: &str, entry: u64) {
+    /// Thumbs up and down on what it found (`Feedback` on its message in your chat); `kept`:
+    /// the thumb the engine says it has (given here or in the chat).
+    fn thumbs(&mut self, ui: &mut Ui, t: &Tokens, chat: &str, entry: u64, kept: Option<&str>) {
         use egui_phosphor::regular;
         let key = egui::Id::unique(("found-thumb", chat, entry));
-        let given: Option<String> = ui.ctx().data(|d| d.get_temp(key));
+        let given: Option<String> = ui.ctx().data(|d| d.get_temp(key)).or_else(|| kept.map(str::to_owned));
         for (signal, glyph, tip) in [("up", regular::THUMBS_UP, "Good: more like this"), ("down", regular::THUMBS_DOWN, "Not useful: it learns from this")] {
             let on = given.as_deref() == Some(signal);
             let (r, resp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());

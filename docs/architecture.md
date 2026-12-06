@@ -803,8 +803,10 @@ plugin. Switched off, the feature is hidden and nothing gets looser. The user's 
   `byob_types::companion::words`, status words included). `Companions` keeps the engine's
   list, the activity asked for, what each found (`CompanionFound`, cap `companion_found`: the
   engine keeps what a companion posts for the user in `found.jsonl`, apart from its activity,
-  so a busy day of its own work doesn't push it out; older engines: the `posted_*` lines of
-  its activity), the steps waiting (from `CompanionEvent` Waiting, and
+  so a busy day of its own work doesn't push it out, and sends each item with the thumb on
+  its message and, for a question the user wrote back to, `status: "answered"`; an item whose
+  message is gone isn't sent, and deleting a chat drops what was posted there from the file;
+  older engines: the `posted_*` lines of its activity), the steps waiting (from `CompanionEvent` Waiting, and
   `CompanionState.waiting` for steps no event here named) and which companions did something
   unseen. `companions::live` turns a view into what it's doing now ("Working on: …",
   "Resting until 3:10 PM", "Waiting for you: Run date", "Paused") for the page, its cards,

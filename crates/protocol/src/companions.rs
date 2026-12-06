@@ -183,6 +183,9 @@ pub struct ActivityItem {
     /// The message it posted in `chat` (13.27+; a posted update's), for feedback on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<u64>,
+    /// The thumb the user gave that message (`up`, `down`; 13.27+, what it found).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<String>,
 }
 
 /// What a [`crate::ServerMsg::CompanionEvent`] is about.

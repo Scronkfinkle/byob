@@ -227,6 +227,7 @@ fn record(e: &mut Engine, id: &str, chat: &str, entry: u64, signal: &str, text: 
             chat: Some(chat.to_owned()),
             status: Some(signal.to_owned()),
             entry: None,
+            feedback: None,
         },
     );
     Ok(())
@@ -347,6 +348,7 @@ fn fold(e: &mut Engine, id: &str, chat: &str, entry: u64, signal: &str, text: &s
                 chat: Some(chat.to_owned()),
                 status: Some(new_signal.clone()),
                 entry: None,
+                feedback: None,
             },
         );
     }
@@ -554,6 +556,7 @@ pub(crate) fn on_turn_finished(e: &mut Engine, outcome: &WakeOutcome) {
                 chat: Some(outcome.chat.clone()),
                 status: None,
                 entry: None,
+                feedback: None,
             },
         );
         return;

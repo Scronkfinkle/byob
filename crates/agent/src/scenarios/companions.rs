@@ -437,6 +437,49 @@ fn what_it_found_outlives_a_busy_day() {
     assert!(!w.activity("wren").iter().any(|i| i.title == "Two shed kits under budget"), "its activity rolled past it");
 }
 
+/// What it found follows its chat: a question you answered there is answered (it leaves
+/// "Needs you"), a thumb you gave there shows, and deleting the chat takes what it posted
+/// there with it (not brought back from its activity, where the post is a title only).
+#[test]
+fn what_it_found_follows_its_chat() {
+    let mut w = World::new();
+    let v = w.save_companion(wren());
+    let home = v.companion.home.clone().unwrap();
+    let post = |kind: &str, title: &str| {
+        let (home, kind, title) = (home.clone(), kind.to_owned(), title.to_owned());
+        move |e: &mut crate::Engine| {
+            let update = Update { actor: Some("wren".into()), kind, title, body: "Two work days.".into(), link: None };
+            e.post_update(&home, update)
+        }
+    };
+    let found = |w: &mut World, ok: &dyn Fn(&[ActivityItem]) -> bool| {
+        w.wait(|m| match m {
+            ServerMsg::CompanionFound { companion, items } if companion == "wren" && ok(items) => Some(items.clone()),
+            _ => None,
+        })
+    };
+    w.engine.probe(post("question", "Which Saturday suits you?")).unwrap();
+    found(&mut w, &|i| i.len() == 1);
+    let finding = w.engine.probe(post("finding", "Two shed kits under budget")).unwrap();
+    let items = found(&mut w, &|i| i.len() == 2);
+    assert_eq!(items[1].status, None, "not answered yet");
+    w.tell(ClientMsg::Feedback { chat: home.clone(), entry: finding, signal: "up".into(), text: String::new() });
+    w.open_chat(&home);
+    w.model.says("Noted.");
+    w.send("The first one.");
+    w.tell(ClientMsg::ListCompanionFound { id: "wren".into() });
+    let items = found(&mut w, &|i| i.len() == 2 && i[1].status.is_some());
+    assert_eq!((items[1].title.as_str(), items[1].status.as_deref()), ("Which Saturday suits you?", Some("answered")));
+    assert_eq!((items[0].entry, items[0].feedback.as_deref()), (Some(finding), Some("up")), "the thumb given in the chat");
+    w.tell(ClientMsg::DeleteChat { id: home.clone() });
+    found(&mut w, &|i| i.is_empty());
+    w.tell(ClientMsg::ListCompanionFound { id: "wren".into() });
+    assert!(found(&mut w, &|_| true).is_empty(), "not brought back from its activity");
+    let text = std::fs::read_to_string(w.home.path().join("companions").join("wren").join("found.jsonl")).unwrap();
+    assert!(!text.contains("Two work days."), "its words went with the chat: {text}");
+    assert!(w.activity("wren").iter().all(|i| i.body.is_empty() || !i.kind.starts_with("posted_")), "a post is a title in its activity");
+}
+
 /// Plugins hear which companion: engine events and tool requests in its chat carry `actor`;
 /// elsewhere they don't.
 #[test]

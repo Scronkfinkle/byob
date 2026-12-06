@@ -461,17 +461,21 @@ impl ByobApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
             let room_w = ui.available_width() - 40.0;
             if let Some(r) = &room {
-                let names: Vec<String> = r.room.members.iter().filter_map(|m| self.companions.get(m)).map(|v| format!("@{}", v.companion.name)).collect();
-                let lead = r
+                let lead_id = r.room.lead.as_deref().or(r.room.members.first().map(String::as_str));
+                let lead = lead_id.and_then(|l| self.companions.get(l)).map(|v| v.companion.name.clone());
+                // The others, to @mention (the one who answers anyway isn't among them).
+                let others: Vec<String> = r
                     .room
-                    .lead
-                    .as_deref()
-                    .or(r.room.members.first().map(String::as_str))
-                    .and_then(|l| self.companions.get(l))
-                    .map(|v| v.companion.name.clone());
+                    .members
+                    .iter()
+                    .filter(|m| lead.is_none() || Some(m.as_str()) != lead_id)
+                    .filter_map(|m| self.companions.get(m))
+                    .map(|v| format!("@{}", v.companion.name))
+                    .collect();
                 let text = match lead {
-                    Some(l) if names.len() > 1 => format!("{l} answers; or {}", names.join(", ")),
-                    _ => names.join(", "),
+                    Some(l) if !others.is_empty() => format!("{l} answers, or ask {}", others.join(", ")),
+                    Some(l) => format!("{l} answers"),
+                    None => others.join(", "),
                 };
                 crate::tip::note(
                     chip(ui, t, Lead::Icon(icons::users), &text, None, false, room_w),

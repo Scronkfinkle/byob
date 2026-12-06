@@ -428,7 +428,7 @@ fn a_rooms_header_and_footer_say_who_answers() {
     texts(&ctx, &mut app, 1100.0, vec![]);
     let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
     assert!(has(&drawn, "Wren answers unless you @mention someone"), "{:?}", names(&drawn));
-    assert!(has(&drawn, "Wren answers; or @Wren, @Robin"), "{:?}", names(&drawn));
+    assert!(has(&drawn, "Wren answers, or ask @Robin"), "the one who answers anyway isn't offered to @mention: {:?}", names(&drawn));
     for not in ["Edit members", "No folder", "yet-another-extremely-long-model-name"] {
         assert!(!has(&drawn, not), "{not}: {:?}", names(&drawn));
     }
@@ -557,9 +557,18 @@ fn what_needs_you_is_answered_on_its_page() {
         entry: Some(12),
         ..Default::default()
     };
-    fake.inbox.lock().unwrap().push(ServerMsg::CompanionFound { companion: "wren".into(), items: vec![question] });
+    // One you already answered in its chat (the engine says) doesn't need you.
+    let answered = byob_protocol::ActivityItem {
+        at: sidebar::now_ms() - 120_000,
+        title: "Cedar or pine?".into(),
+        entry: Some(10),
+        status: Some("answered".into()),
+        ..question.clone()
+    };
+    fake.inbox.lock().unwrap().push(ServerMsg::CompanionFound { companion: "wren".into(), items: vec![question, answered] });
     app.open_companions(Some("wren"));
     let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(!has(&page, "Wren asks: Cedar or pine?"), "{:?}", names(&page));
     for want in
         ["Needs you", "Waiting for you: Send an email to the club", "Send an email to the club", "Allow", "Deny", "Wren asks: Which Saturday suits you?"]
     {

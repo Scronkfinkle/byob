@@ -358,11 +358,17 @@ impl Companions {
             .collect()
     }
 
-    /// Questions it asked you lately (the last three days) that you haven't set aside.
+    /// Questions it asked you lately (the last three days) that you haven't answered in its
+    /// chat (the engine says) or set aside.
     pub fn questions(&self, id: &str, now_ms: i64) -> Vec<ActivityItem> {
         self.found(id)
             .into_iter()
-            .filter(|i| i.kind == "question" && now_ms.saturating_sub(i.at) < 3 * 24 * 3_600_000 && !self.dismissed.contains(&(id.to_owned(), i.at)))
+            .filter(|i| {
+                i.kind == "question"
+                    && i.status.as_deref() != Some("answered")
+                    && now_ms.saturating_sub(i.at) < 3 * 24 * 3_600_000
+                    && !self.dismissed.contains(&(id.to_owned(), i.at))
+            })
             .collect()
     }
 
@@ -708,7 +714,9 @@ pub fn live(v: &CompanionView, now_ms: i64, chat_title: Option<&str>, waiting_on
                     ("Your turn goes first", _) => "Letting your chats go first".into(),
                     ("Waiting for a free slot", _) => "Waiting for another companion to finish".replace("companion", words::ONE),
                     (_, Some(at)) => format!("{} until {}", words::RESTING, next_words(at, now_ms)),
-                    ("", None) | ("Starting", _) => "About to start on something".into(),
+                    ("Starting" | "Busy", _) => "About to start on something".into(),
+                    // No work of its own here (this byob doesn't run it): its check-ins.
+                    ("", None) => check_in.clone().unwrap_or_else(|| words::RESTING.into()),
                     (note, None) => note.to_owned(),
                 },
                 None => check_in.clone().unwrap_or_else(|| words::RESTING.into()),
@@ -904,6 +912,13 @@ mod tests {
         assert_eq!(live(&v, now, None, None).line, "Done for today: its budget is used up");
         v.work = Some(work("Your turn goes first", None));
         assert_eq!(live(&v, now, None, None).line, "Letting your chats go first");
+        // Regression: with no work of its own running in this byob (no note, no next), it
+        // said "About to start on something" forever; and "Busy" showed as the engine's word.
+        v.state.next_wake = Some(now + 60_000);
+        v.work = Some(work("", None));
+        assert!(live(&v, now, None, None).line.starts_with("Next check-in "), "{:?}", live(&v, now, None, None));
+        v.work = Some(work("Busy", None));
+        assert_eq!(live(&v, now, None, None).line, "About to start on something");
     }
 
     #[test]

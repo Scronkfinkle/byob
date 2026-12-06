@@ -261,9 +261,11 @@ working, resting, quiet or paused.
   opens the chat it works in), with **Talk**, **Check in now** and a ⋯ menu (Pause or
   Resume, Settings, Delete). Its **Overview** tab has:
   - **Needs you**: what it waits on, answered right there, and questions it asked you
-    (**Answer** in its chat, or **Not now**);
-  - **Found for you**: what it posted for you, newest first, with thumbs up and down and
-    Open in chat;
+    (**Answer** in its chat, or **Not now**); a question you've written back to in its chat
+    leaves on its own;
+  - **Found for you**: what it posted for you, newest first, with thumbs up and down (a thumb
+    you gave in the chat shows here too) and Open in chat. Deleting the chat takes what it
+    posted there off this list;
   - **Up next**: its agenda (see Its own work);
   - **Everything it did**, folded: one line a run in plain words ("Looked at its watch
     Clock check: nothing new"); a line opens its chat.

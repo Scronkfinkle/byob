@@ -208,6 +208,33 @@ impl JsonlLog {
         self.all().into_iter().rev().filter(|v| before.is_none_or(|b| v.get("at").and_then(Value::as_i64).is_some_and(|at| at < b))).take(n).collect()
     }
 
+    /// Whether it was ever written (in memory: always, as it starts with its owner).
+    pub fn exists(&self) -> bool {
+        self.path.as_ref().is_none_or(|p| p.exists())
+    }
+
+    /// Keep only the values `keep` says; how many went.
+    pub fn retain(&mut self, keep: impl Fn(&Value) -> bool) -> Result<usize, String> {
+        let Some(path) = &self.path else {
+            let before = self.memory.len();
+            self.memory.retain(|v| keep(v));
+            return Ok(before.saturating_sub(self.memory.len()));
+        };
+        let Ok(text) = std::fs::read_to_string(path) else { return Ok(0) };
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        // A line that can't be read stays (it's skipped when read, as ever).
+        let kept: Vec<&str> = lines.iter().copied().filter(|l| serde_json::from_str::<Value>(l).map_or(true, |v| keep(&v))).collect();
+        let gone = lines.len().saturating_sub(kept.len());
+        if gone > 0 {
+            let mut out = kept.join("\n");
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            write_atomic(path, out.as_bytes(), None).map_err(|e| e.to_string())?;
+        }
+        Ok(gone)
+    }
+
     /// Delete the log.
     pub fn clear(&mut self) {
         self.memory.clear();
@@ -299,5 +326,26 @@ mod tests {
         assert_eq!(mem.read_last(10, None).len(), 3);
         log.clear();
         assert!(!path.exists());
+    }
+
+    /// Some lines go (what came of a deleted chat); a log emptied that way still exists, so
+    /// it isn't mistaken for one never written.
+    #[test]
+    fn jsonl_logs_drop_lines_and_remember_they_were_written() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("wren").join("found.jsonl");
+        let mut log = JsonlLog::open(Some(path.clone()), 20);
+        assert!(!log.exists());
+        for (i, chat) in ["a", "b", "a"].iter().enumerate() {
+            log.append(&serde_json::json!({"at": i, "chat": chat})).unwrap();
+        }
+        assert_eq!(log.retain(|v| v["chat"] != "a").unwrap(), 2);
+        assert_eq!(log.all().iter().map(|v| v["at"].as_i64().unwrap()).collect::<Vec<_>>(), [1]);
+        assert_eq!(log.retain(|v| v["chat"] != "b").unwrap(), 1);
+        assert!(log.all().is_empty() && log.exists(), "emptied, not gone");
+        let mut mem = JsonlLog::open(None, 3);
+        mem.append(&serde_json::json!({"chat": "a"})).unwrap();
+        assert_eq!(mem.retain(|v| v["chat"] != "a").unwrap(), 1);
+        assert!(mem.all().is_empty() && mem.exists());
     }
 }

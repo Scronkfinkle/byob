@@ -730,7 +730,19 @@ pub(crate) fn on_turn_finished(e: &mut Engine, outcome: &WakeOutcome) {
         let last = outcome.answer.trim().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
         (outcome.status.word(), cut(last, 300))
     };
-    e.activity(&id, ActivityItem { at: now, kind: "worked".into(), title, body, chat: Some(outcome.chat.clone()), status: Some(status.into()), entry: None });
+    e.activity(
+        &id,
+        ActivityItem {
+            at: now,
+            kind: "worked".into(),
+            title,
+            body,
+            chat: Some(outcome.chat.clone()),
+            status: Some(status.into()),
+            entry: None,
+            feedback: None,
+        },
+    );
     // What passed its second look reaches you even when the run was stopped afterwards (your
     // turn, a check-in) or failed: it was promised to go when the run ends.
     if let (Some(kind), Some(report)) = (told, outcome.report.as_ref()) {
@@ -1022,6 +1034,7 @@ pub(crate) fn tell(e: &mut Engine, chat: Option<&str>, kind: String, title: Stri
                 chat: Some(chat.to_owned()),
                 status: Some("held".into()),
                 entry: None,
+                feedback: None,
             },
         );
         e.broadcast_companions();
