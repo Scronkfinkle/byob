@@ -376,8 +376,10 @@ impl Background {
         while let Some(msg) = conn.try_recv() {
             match msg {
                 ServerMsg::Welcome(w) => {
+                    // A new connection: what each found is asked for again.
                     self.engine.found_cap = w.caps.iter().any(|c| c == byob_protocol::companions::CAP_COMPANION_FOUND);
                     self.engine.questions_cap = w.caps.iter().any(|c| c == byob_protocol::companions::CAP_COMPANION_QUESTIONS);
+                    self.engine.found_asked.clear();
                 }
                 ServerMsg::State(s) => self.engine.paused = s.routines_paused.unwrap_or(false),
                 ServerMsg::Routines { items } => {
@@ -1110,6 +1112,14 @@ mod tests {
         bus.send(Event::Engine);
         pass(&ctx, &mut bg, &mut ui, false);
         assert!(!bg.menu().attention && bg.menu().waiting_label().is_none());
+        // A new connection asks again (a question asked meanwhile isn't missed).
+        engine.sent.lock().unwrap().clear();
+        let mut welcome = byob_protocol::Welcome::current();
+        welcome.caps = vec![byob_protocol::companions::CAP_COMPANIONS.into(), byob_protocol::companions::CAP_COMPANION_FOUND.into()];
+        engine.inbox.lock().unwrap().push(ServerMsg::Welcome(welcome));
+        bus.send(Event::Engine);
+        pass(&ctx, &mut bg, &mut ui, false);
+        assert!(engine.sent.lock().unwrap().contains(&ClientMsg::ListCompanionFound { id: "wren".into() }), "asked again after a reconnect");
     }
 
     /// In its quiet hours a companion's digests and approvals are held (the tray's dot says

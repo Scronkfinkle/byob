@@ -545,6 +545,8 @@ pub fn one_line(s: &str, max: usize) -> String {
 /// garden." is "Helps with your garden."; "You are a …" and other instructions aren't.
 fn about_line(about: &str, name: &str) -> Option<String> {
     let first = about.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let first = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    let first = first.as_str();
     // The first sentence: up to a full stop, question or exclamation mark followed by a space.
     let end = first.char_indices().find(|&(i, c)| matches!(c, '.' | '!' | '?') && first.get(i + 1..).is_some_and(|r| r.is_empty() || r.starts_with(' ')));
     let sentence = end.and_then(|(i, _)| first.get(..=i)).unwrap_or(first).trim();
@@ -557,7 +559,10 @@ fn about_line(about: &str, name: &str) -> Option<String> {
         format!("{verb} {rest}")
     } else if !name.trim().is_empty() && lead_bare.eq_ignore_ascii_case(name.trim()) && rest.starts_with(|c: char| c.is_lowercase()) {
         rest.to_owned()
-    } else if matches!(lead_bare.to_ascii_lowercase().as_str(), "your" | "you're" | "as" | "act" | "be" | "always" | "never" | "do" | "don't" | "please") {
+    } else if matches!(
+        lead_bare.to_ascii_lowercase().as_str(),
+        "your" | "you're" | "you'll" | "you've" | "you'd" | "as" | "act" | "be" | "always" | "never" | "do" | "don't" | "please"
+    ) {
         return None;
     } else {
         sentence.to_owned()
@@ -570,8 +575,35 @@ fn about_line(about: &str, name: &str) -> Option<String> {
 
 /// Words a model wrote about "the user", said to the user: "the user's plan" is "your plan",
 /// "the user" is "you".
+/// Only the whole words: "the users" and "the username" stay as they are.
 pub fn to_you(s: &str) -> String {
-    s.replace("the user's", "your").replace("The user's", "Your").replace("the user", "you").replace("The user", "You")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    let mut before: Option<char> = None;
+    while !rest.is_empty() {
+        let lead = rest.get(..8).filter(|w| w.eq_ignore_ascii_case("the user"));
+        let starts_word = before.is_none_or(|c| !c.is_alphanumeric());
+        if let (Some(w), true) = (lead, starts_word) {
+            let after = rest.get(8..).unwrap_or_default();
+            let capital = w.starts_with('T');
+            let (said, used) = match after.strip_prefix("'s").or_else(|| after.strip_prefix("\u{2019}s")) {
+                Some(tail) if !tail.starts_with(char::is_alphanumeric) => (if capital { "Your" } else { "your" }, after.len() - tail.len()),
+                _ if !after.starts_with(char::is_alphanumeric) => (if capital { "You" } else { "you" }, 0),
+                _ => ("", usize::MAX),
+            };
+            if used != usize::MAX {
+                out.push_str(said);
+                rest = after.get(used..).unwrap_or_default();
+                before = said.chars().last();
+                continue;
+            }
+        }
+        let Some(c) = rest.chars().next() else { break };
+        out.push(c);
+        before = Some(c);
+        rest = rest.get(c.len_utf8()..).unwrap_or_default();
+    }
+    out
 }
 
 /// "help" said of someone else: "helps" ("watch": "watches", "carry": "carries"); `None` for
@@ -996,6 +1028,10 @@ mod tests {
         assert_eq!(c("Your job: watch the mail.", "").line(), "");
         // A goal a model wrote about "the user" reads as said to you on its page.
         assert_eq!(to_you("Keep the user's running plan on track for the user"), "Keep your running plan on track for you");
+        // Only the whole words: other users and a username stay as they were.
+        assert_eq!(to_you("Tell the users; the username; The user\u{2019}s plan. Ask the user."), "Tell the users; the username; Your plan. Ask you.");
+        assert_eq!(c("You'll watch the mail.", "").line(), "");
+        assert_eq!(c("You  watch\tthe club mail.", "").line(), "Watches the club mail.");
         // One short line, however it's written.
         let t =
             Companion { name: "A".into(), tagline: format!("  Keeps\nan eye {}", "on everything ".repeat(20)), ..Companion::default() }.validated().unwrap();

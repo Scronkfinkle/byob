@@ -886,6 +886,7 @@ impl ByobApp {
             match msg {
                 ServerMsg::Welcome(w) => {
                     self.chat_config.reset();
+                    self.companions.reconnected();
                     log::info!("engine speaks protocol {}.{} with caps {:?}", w.protocol, w.minor, w.caps);
                     self.engine = Some(w);
                     self.layout_seen = false;

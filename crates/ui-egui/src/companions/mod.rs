@@ -401,6 +401,12 @@ impl Companions {
         }
     }
 
+    /// A new connection to the engine (it may have restarted, or this tab reconnected):
+    /// what each companion found is asked for again.
+    pub fn reconnected(&mut self) {
+        self.found_asked.clear();
+    }
+
     /// Set a question aside (it stays in its chat).
     pub(crate) fn dismiss(&mut self, id: &str, at: i64) {
         self.dismissed.insert((id.to_owned(), at));

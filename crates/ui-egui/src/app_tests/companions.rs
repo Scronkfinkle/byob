@@ -763,6 +763,20 @@ fn an_open_question_needs_you_everywhere() {
     fake.inbox.lock().unwrap().push(ServerMsg::CompanionFound { companion: "wren".into(), items: vec![answered] });
     fake_list(&fake, vec![wren(), robin()]);
     texts(&ctx, &mut app, 1100.0, vec![]);
+    // Regression: after a reconnect (the engine restarted, or the tab came back) nothing was
+    // asked again until a companion's state moved, so a question asked meanwhile went unseen.
+    sent(&fake);
+    let mut welcome = Welcome::current();
+    welcome.caps.retain(|c| !ALL.contains(&c.as_str()) || ["companions", "companion_feedback", "rooms", "companion_found"].contains(&c.as_str()));
+    fake.inbox.lock().unwrap().push(ServerMsg::Welcome(welcome));
+    fake_list(&fake, vec![wren(), robin()]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let again = sent(&fake);
+    for id in ["wren", "robin"] {
+        assert!(again.iter().any(|m| matches!(m, ClientMsg::ListCompanionFound { id: i } if i == id)), "{id} asked again: {again:?}");
+    }
+    texts(&ctx, &mut app, 1100.0, vec![]);
     let page = texts(&ctx, &mut app, 1100.0, vec![]);
     assert!(!has(&page, "Asks you") && !app.sidebar.companions_waiting, "{:?}", names(&page));
 }
