@@ -522,6 +522,19 @@ mod tests {
         has("last 30 work chats".to_owned());
         has("At most two companions work on their own at once".to_owned());
         has("byob --check-in NAME".to_owned());
+        // its own work: the agenda, the pace and the day's budget on a paid model
+        has(format!("at most {} items ({} open at once)", c::MAX_AGENDA, 8));
+        has(format!(
+            "**{} runs** and **{}K tokens** by default (up to {} runs and {}M tokens)",
+            c::DEFAULT_WORK_RUNS,
+            c::DEFAULT_WORK_TOKENS / 1000,
+            c::MAX_WORK_RUNS,
+            c::MAX_WORK_TOKENS / 1_000_000
+        ));
+        for p in c::Pace::ALL {
+            has(format!("**{}**", p.label()));
+        }
+        assert_eq!((b.work_runs, b.work_tokens), (c::DEFAULT_WORK_RUNS, c::DEFAULT_WORK_TOKENS));
         // what it may do alone: the default and the bounds, in the words the app uses
         use byob_types::config::Approvals;
         has(format!("{} (the default)", Approvals::ReadOnly.label()));

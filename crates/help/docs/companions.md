@@ -5,8 +5,9 @@ A companion is a named helper that lives in byob and keeps working toward goals 
 while byob runs, in the window or in the tray. You make one in a minute ("Wren: keeps an eye on
 the garden club mail and my reading list, checks in every morning"), give it a look, a few goals
 and what it may do on its own, and it checks in each morning, watches what you asked it to,
-and tells you what matters in one short digest. Anything it wants to change, send or spend
-while you aren't watching waits for you.
+and tells you what matters in one short digest. Between your messages it works on an agenda
+of its own, and tells you only what's worth it. Anything it wants to change, send or spend
+outside its own computer while you aren't watching waits for you.
 
 ## What a companion is
 
@@ -20,6 +21,7 @@ Each companion has:
 - **A home chat.** One long conversation with it. Its messages carry its avatar and name.
 - **A computer of its own** and its own model (see below).
 - **A heartbeat**: a morning check-in and any watches you or it set up.
+- **An agenda of its own**: work it sets itself between your messages (see Its own work).
 - **What it may do alone**, and how it reaches you (desktop notifications, My phone).
 - **Its own memory** of what it has learned from your feedback.
 
@@ -81,11 +83,55 @@ never removed, and if you delete it, it gets a new, empty one.
   includes My phone, as a text. Only something a watch marks urgent reaches you at once.
 - **A wake that finds nothing stays quiet.**
 
-Each wake starts in a new work chat titled like "Wren · Check-in · Fri 8:00 AM".
+Each wake starts in a new work chat titled like "Wren · Check-in · Fri 8:00 AM". The digest
+also sums up what came of its own work since the last one.
+
+## Its own work
+
+Between check-ins a companion doesn't just wait. While byob runs, it is awake and it isn't in
+its quiet hours, whenever it has nothing else going it starts its next piece of work of its own
+("Working on: Compare shed kit prices"), in a work chat under it.
+
+- **Its agenda.** It keeps a list of work it set itself, each item with why (the goal, the
+  note it learned or the chat of yours it serves), its status and what it found so far. With
+  nothing open it plans: it looks at its goals, what it has learned and (see below) your recent
+  chats, and adds up to 3 items worth doing, or none. Then it works on the open item it has
+  worked on least. An item still open after 6 runs is set aside. The agenda keeps at most 24
+  items (8 open at once); the oldest finished ones go first. On its page, **Its work** shows
+  the agenda: **Done**, **Drop** or **Open again** any item.
+- **Learn from my chats** (in Settings; on by default, and it stays on this computer). To
+  find work worth doing, a planning run may read the titles and first lines of your recent
+  ordinary chats (up to 12 from the last 30 days): never deleted ones, never other companions'
+  work. Deleting a chat makes it forget it: the items that came of it go, with the work chats
+  about them. Switched off, it reads none and drops what came of your chats.
+- **Real work, in its own computer.** It searches and reads the web, writes and runs code and
+  hands bigger jobs to `delegate`. In this work, writing files and running commands in its
+  own computer need no approval, whatever it may do alone: that computer is its sandbox.
+  Anything outside it (your own files, sending a message or an email, spending money) waits
+  for you as **What it may do alone** says.
+- **Low noise.** It tells you something only when it's worth it: a finding, a warning in time
+  to act, or a question only you can answer (at most one a run). A second look first checks
+  each one against your goals, what it learned from your feedback and what it told you lately,
+  and holds back what assumes things you never told it, what you wouldn't care about, routine
+  status updates and repeats. What passes is posted in its home chat and reaches you as its
+  Reach me says; the rest stays quiet, on its page (Activity, Its work). Your thumbs up and
+  down on what it posts steer this.
+- **Pace** (in Settings): **Always working**, **A few times a day** or **Only check-ins and
+  watches**. The default follows its model: Always working when the model runs on this
+  computer or your local network (it costs nothing per use), resting 2 minutes between runs;
+  A few times a day (every 3 hours) when it is a hosted API or a `cli://` agent, which bill
+  you. On a paid model its own work has a **day's budget** of its own: **6 runs** and
+  **300K tokens** by default (up to 200 runs and 50M tokens), shown on Its work and set in
+  Settings; at either limit it stops for the day. Check-ins and watches don't use it.
+- **You come first.** A message of yours (anywhere in byob) stops its own work at once (the
+  item stays open; it picks it up later), and none starts until a minute and a half after
+  your last. Check-ins, watches and hand-offs come before it too. A run that fails rests
+  longer each time. **Pause** stops it.
 
 ## Quiet hours and budgets
 
-- **Quiet hours** (22:00 to 07:00 by default; change them in Settings). Its desktop
+- **Quiet hours** (22:00 to 07:00 by default; change them in Settings). It does no work of
+  its own then. Its desktop
   notifications and texts wait and arrive together when they end ("Wren: 2 updates"); the
   tray's dot says something is waiting meanwhile. Approvals still reach your phone, and the
   card in its chat and "Waiting for you" still show them. A check-in or watch that falls due
@@ -95,8 +141,8 @@ Each wake starts in a new work chat titled like "Wren · Check-in · Fri 8:00 AM
   wakes at most **12 times a day** by default (up to 96); beyond that a wake is skipped and
   noted in its Activity. Reflecting on feedback uses one of them.
 - **Pause** (on its page, or in the tray) stops what it's doing on its own now, and its
-  check-ins and watches until you wake it again; you can still talk to it. While paused it
-  offers no Check in now.
+  check-ins, watches and own work until you wake it again; you can still talk to it. While
+  paused it offers no Check in now.
 - At most two companions work on their own at once (apart from your routines, so neither holds
   the other up); one waiting for you doesn't count. One companion does one thing at a time, and
   the rest wait their turn.
@@ -200,9 +246,9 @@ seen) opens the page:
 - A card for each companion: what it's doing or when it checks in next, **Talk** and **Check
   in now**. Then your rooms.
 - A companion's page: **Talk**, **Check in now**, **Pause**, and tabs **Activity** (what it
-  did; a line opens its chat), **Goals**, **Watches**, **What it has learned** and
-  **Settings** (model, computer, what it may do alone and its "Always" tools, Reach me, quiet
-  hours, budget, Delete).
+  did; a line opens its chat), **Its work** (what it works on, its day, its agenda),
+  **Goals**, **Watches**, **What it has learned** and **Settings** (model, computer, what it
+  may do alone and its "Always" tools, its own work, Reach me, quiet hours, budget, Delete).
 
 The tray menu has **Companions** (Talk, Check in now, Pause or Wake for each) and "N waiting
 for you".
@@ -225,6 +271,9 @@ byob running it says so.
 - **One phone**: companions share My phone and sign their texts with their name.
 - Waiting wakes and approvals live in memory: quitting byob stops what's running and says so.
 - At most 16 companions, 12 goals each, 32 rooms of up to 6.
+- Whether a model is free is byob's guess from its address (this computer, private network
+  addresses, `.local` and single-word host names count as free). A paid API behind such an
+  address works back to back: choose A few times a day for it.
 
 ## Turning it off
 
