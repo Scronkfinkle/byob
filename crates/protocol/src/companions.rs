@@ -42,6 +42,11 @@ pub const CAP_COMPANION_WORK: &str = "companion_work";
 pub const CAP_COMPANION_FOUND: &str = "companion_found";
 /// Most items in one [`crate::ServerMsg::CompanionFound`].
 pub const MAX_FOUND_ITEMS: usize = 30;
+/// Cap (13.28+): the engine counts a companion's open questions as waiting for you
+/// ([`CompanionState::questions`]) and takes [`crate::ClientMsg::DismissCompanionQuestion`].
+pub const CAP_COMPANION_QUESTIONS: &str = "companion_questions";
+/// How long a question it asked stays open (unanswered, not set aside), in ms.
+pub const QUESTION_OPEN_MS: i64 = 3 * 24 * 3_600_000;
 /// Cap: the engine takes [`crate::ClientMsg::Feedback`].
 pub const CAP_COMPANION_FEEDBACK: &str = "companion_feedback";
 /// Cap: the engine takes [`crate::ClientMsg::SaveRoom`] and [`crate::ClientMsg::DeleteRoom`].
@@ -119,6 +124,11 @@ pub struct CompanionState {
     /// Approval cards of its own work waiting for the user.
     #[serde(default)]
     pub waiting: u32,
+    /// Questions it asked the user (posted in its chat) that are still open: not answered in
+    /// that chat, not set aside, and from the last [`QUESTION_OPEN_MS`] (13.28+). With any,
+    /// its status is [`CompanionStatus::Waiting`] too.
+    #[serde(default)]
+    pub questions: u32,
     /// When it next wakes on its own (ms since the epoch), if it will.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_wake: Option<i64>,
@@ -142,7 +152,8 @@ pub enum CompanionStatus {
     Idle,
     /// A turn of it runs.
     Working,
-    /// It waits for the user to answer an approval.
+    /// It waits for the user: an approval, or a question it asked (see
+    /// [`CompanionState::questions`]).
     Waiting,
     /// Paused (no wakes).
     Asleep,
@@ -243,7 +254,8 @@ pub(crate) fn check_sizes(msg: &ClientMsg) -> Result<(), String> {
         ClientMsg::DeleteCompanion { id: i, .. }
         | ClientMsg::SetCompanionAwake { id: i, .. }
         | ClientMsg::ListCompanionActivity { id: i, .. }
-        | ClientMsg::ListCompanionFound { id: i } => id(i),
+        | ClientMsg::ListCompanionFound { id: i }
+        | ClientMsg::DismissCompanionQuestion { companion: i, .. } => id(i),
         ClientMsg::WakeCompanion { id: i, text } => {
             id(i)?;
             if text.chars().count() > MAX_WAKE_TEXT_CHARS { Err("what you ask is too long".into()) } else { Ok(()) }
@@ -295,6 +307,7 @@ mod tests {
             ClientMsg::DeleteRoom { id: "garden".into() },
             ClientMsg::SetAgendaItem { companion: "wren".into(), item: "a1".into(), status: AgendaStatus::Dropped },
             ClientMsg::ListCompanionFound { id: "wren".into() },
+            ClientMsg::DismissCompanionQuestion { companion: "wren".into(), at: 6 },
         ];
         for m in msgs {
             assert!(m.check_sizes().is_ok(), "{}", m.to_json());
@@ -311,6 +324,7 @@ mod tests {
                 status: CompanionStatus::Waiting,
                 chat: Some("c2".into()),
                 waiting: 1,
+                questions: 1,
                 next_wake: Some(9),
                 last_active: Some(3),
                 wakes_today: 2,
@@ -323,6 +337,7 @@ mod tests {
                 why: "Goal g1".into(),
                 status: AgendaStatus::Doing,
                 from: "goal".into(),
+                last_run: "Stopped so your turn could go first.".into(),
                 ..AgendaItem::default()
             }],
             work: Some(WorkState {
@@ -401,6 +416,7 @@ mod tests {
             ClientMsg::DeleteRoom { id: String::new() },
             ClientMsg::SetAgendaItem { companion: "wren".into(), item: "../a1".into(), status: AgendaStatus::Done },
             ClientMsg::ListCompanionFound { id: "../wren".into() },
+            ClientMsg::DismissCompanionQuestion { companion: "../wren".into(), at: 1 },
         ] {
             assert!(m.check_sizes().is_err(), "{m:?}");
         }
@@ -437,7 +453,7 @@ mod tests {
     fn a_13_24_engine_leaves_the_caps_off() {
         let old: crate::Welcome = serde_json::from_str(r#"{"protocol":13,"minor":24,"caps":["views","plugin_channel","routines","phone","steer"]}"#).unwrap();
         let ours = crate::version::client_caps();
-        for cap in [CAP_COMPANIONS, CAP_COMPANION_FEEDBACK, CAP_ROOMS, CAP_COMPANION_WORK, CAP_COMPANION_FOUND] {
+        for cap in [CAP_COMPANIONS, CAP_COMPANION_FEEDBACK, CAP_ROOMS, CAP_COMPANION_WORK, CAP_COMPANION_FOUND, CAP_COMPANION_QUESTIONS] {
             assert!(ours.iter().any(|c| c == cap), "{cap}");
             assert!(!crate::version::shared(&ours, &old.caps, cap), "{cap}");
             assert!(crate::version::shared(&ours, &crate::Welcome::current().caps, cap), "{cap}");

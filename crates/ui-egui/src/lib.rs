@@ -1240,6 +1240,7 @@ impl ByobApp {
                     return false;
                 }
                 self.companions.found_cap = self.engine_has(byob_protocol::companions::CAP_COMPANION_FOUND);
+                self.companions.questions_cap = self.engine_has(byob_protocol::companions::CAP_COMPANION_QUESTIONS);
                 self.open_companions(Some(id));
                 if let Some((tab, history)) = tab {
                     self.companions.tab = tab;
@@ -1573,6 +1574,7 @@ impl ByobApp {
         self.sidebar.routines_dot = self.routines.any_unseen();
         self.sidebar.companions = self.engine_has(byob_protocol::companions::CAP_COMPANIONS);
         self.companions.found_cap = self.engine_has(byob_protocol::companions::CAP_COMPANION_FOUND);
+        self.companions.questions_cap = self.engine_has(byob_protocol::companions::CAP_COMPANION_QUESTIONS);
         self.sidebar.companions_waiting = self.companions.any_waiting();
         self.sidebar.companions_unseen = !self.companions.unseen.is_empty();
         self.sidebar.roster = if self.sidebar.companions { self.companions.roster() } else { Vec::new() };

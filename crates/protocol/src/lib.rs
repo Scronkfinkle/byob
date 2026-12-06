@@ -595,6 +595,13 @@ pub enum ClientMsg {
     ListCompanionFound {
         id: String,
     },
+    /// Set aside the question companion `companion` posted at `at` (ms; its found item's
+    /// `at`): "Not now". It stays in its chat; it no longer waits for you (13.28+, cap
+    /// [`companions::CAP_COMPANION_QUESTIONS`]).
+    DismissCompanionQuestion {
+        companion: String,
+        at: i64,
+    },
     /// A message from a newer client this engine doesn't know (answered with a notice).
     #[serde(other)]
     Unknown,

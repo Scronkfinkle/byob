@@ -411,6 +411,10 @@ pub struct AgendaItem {
     /// How many runs worked on it.
     #[serde(default)]
     pub runs: u32,
+    /// How its last run on it ended, in plain words (byob's note: "Stopped so your turn could
+    /// go first", or its last line), so the next run carries on from there.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_run: String,
     #[serde(default)]
     pub created_at: i64,
     #[serde(default)]

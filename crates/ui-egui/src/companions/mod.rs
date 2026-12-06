@@ -133,6 +133,8 @@ pub struct Companions {
     found: BTreeMap<String, Vec<ActivityItem>>,
     /// The engine keeps what they found apart (cap `companion_found`; the app says).
     pub found_cap: bool,
+    /// The engine counts open questions and takes "Not now" (cap `companion_questions`).
+    pub questions_cap: bool,
     /// Questions it asked you that you set aside: (companion, when it asked).
     dismissed: BTreeSet<(String, i64)>,
     /// Everything it did, unfolded; the done part of its agenda, unfolded.
@@ -365,7 +367,7 @@ impl Companions {
             .into_iter()
             .filter(|i| {
                 i.kind == "question"
-                    && i.status.as_deref() != Some("answered")
+                    && !matches!(i.status.as_deref(), Some("answered" | "dismissed"))
                     && now_ms.saturating_sub(i.at) < 3 * 24 * 3_600_000
                     && !self.dismissed.contains(&(id.to_owned(), i.at))
             })
@@ -375,6 +377,10 @@ impl Companions {
     /// Set a question aside (it stays in its chat).
     pub(crate) fn dismiss(&mut self, id: &str, at: i64) {
         self.dismissed.insert((id.to_owned(), at));
+        // The engine keeps it too, so it no longer waits for you anywhere.
+        if self.questions_cap {
+            self.out.push(ClientMsg::DismissCompanionQuestion { companion: id.to_owned(), at });
+        }
     }
 
     /// Answer step `step` it waits on, from its page (the row goes at once; the engine's
