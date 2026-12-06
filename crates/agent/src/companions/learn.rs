@@ -276,8 +276,9 @@ const GIVEN: [&str; 3] = ["up", "down", "note"];
 
 /// Fold feedback (`signal`, `text`) on entry `entry` of `chat` into companion `id`'s latest
 /// line about the same message, if one is still to be reflected on: the latest thumb wins
-/// (a note keeps the thumb), and a why fills in or replaces the text. Returns the line's
-/// signal, or `None` when there's nothing to fold into.
+/// (a note keeps the thumb), and a why fills in or replaces the text (a thumb turned the
+/// other way without one drops the old why). Returns the line's signal, or `None` when
+/// there's nothing to fold into.
 fn fold(e: &mut Engine, id: &str, chat: &str, entry: u64, signal: &str, text: &str) -> Result<Option<String>, String> {
     if !GIVEN.contains(&signal) {
         return Ok(None);
@@ -298,6 +299,9 @@ fn fold(e: &mut Engine, id: &str, chat: &str, entry: u64, signal: &str, text: &s
     line["signal"] = json!(new_signal);
     if !text.trim().is_empty() {
         line["text"] = json!(cut(text.trim(), MAX_TEXT_CHARS));
+    } else if THUMBS.contains(&old_signal.as_str()) && new_signal != old_signal {
+        // The why was about the other thumb.
+        line["text"] = json!("");
     }
     line["at"] = json!(at);
     let n = line["n"].as_u64();

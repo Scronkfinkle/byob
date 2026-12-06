@@ -1857,7 +1857,8 @@ impl Engine {
     fn answer(&mut self, step_id: u64, answer: ApprovalAnswer) {
         let Some(Pending { entry, mut step, reply, child, .. }) = self.pending.remove(&step_id) else { return };
         let chat = self.turns.get(&entry).map(|t| t.chat.clone());
-        let always = step.ask.is_none() && matches!(answer, ApprovalAnswer::Always | ApprovalAnswer::AlwaysEverywhere);
+        // Never for a question, a must-confirm call or a handed task's card.
+        let always = step.always_offered() && matches!(answer, ApprovalAnswer::Always | ApprovalAnswer::AlwaysEverywhere);
         // In a companion's own work, "always" is for that companion only ("Always for Wren"),
         // never a stored grant: the user's other chats don't get it.
         let companion = self.unattended_companion(entry);
@@ -1983,7 +1984,10 @@ impl Engine {
         };
         let always = step.ask.as_ref().map(|a| a.always);
         // Where "Always" would land, for the card's words.
+        // A handed task's: nowhere (its taker's "Always" doesn't count there, and the one who
+        // handed it isn't the one working).
         let always_for = match (&unattended, &run.routine) {
+            (Some(_), _) if handed => Some(String::new()),
             (Some(c), _) => self.companion(c).map(|c| c.name.clone()),
             (None, Some(_)) => Some(ALWAYS_FOR_ROUTINE.to_owned()),
             (None, None) => None,

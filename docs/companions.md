@@ -41,8 +41,9 @@ Making one creates its computer and its home chat.
 **Deleting** a companion keeps its files (its project becomes an ordinary one) and its home
 chat (as an ordinary chat); you choose whether its work chats stay too. Tick **Also delete its
 notes, history and files** and nothing of it stays: its notes, activity and feedback, its
-computer and every chat of it go for good. A new companion with the same name starts fresh: it
-doesn't inherit the old one's notes, feedback or files.
+computer and every chat of it go for good (a chat still stopping in its computer keeps that
+project and its files, as an ordinary project). A new companion with the same name starts
+fresh: it doesn't inherit the old one's notes, feedback or files.
 
 ## Its home chat and its computer
 
@@ -151,8 +152,8 @@ With My phone set up (see the byob topic, My phone):
 Give its messages and digests a **thumbs up or down** under them, with **Tell it why** if you
 like ("skip the book sales"); on the phone a digest has 👍 / 👎, and a reply to the thanks says
 why. A thumb and its why are one piece of feedback (the latest thumb on a message counts), and
-the thumb stays on the message in every window. Rewriting your message in its chat, undoing its changes and denying a step count as
-feedback too.
+the thumb stays on the message in every window. Rewriting your message in its chat, undoing
+its changes and denying a step count as feedback too.
 
 Once it has five new pieces of feedback (or fewer, a day after it last looked back, or a day
 after the first one if it never has), outside its quiet hours, it looks back on its own and
@@ -177,10 +178,11 @@ lead).
 - Any companion can **hand off** a task to another (`hand_off`, in a room or in its own chat).
   In a room, only to the room's other members. The other works on it alone in a work chat of
   its own, under the stricter of the two companions' rules (what either may not do alone waits
-  for you; its own "Always" tools don't count there), and its result comes back where the task came from as a message
-  from it. A task is handed on at most 3 times, one chat hands off at most 10 tasks an hour,
-  and a companion never hands a task to itself. If the other never gets to it (paused,
-  deleted, out of wakes), you hear "Wren didn't get to it", and why.
+  for you, and its card offers no "Always"; its own "Always" tools don't count there), and its
+  result comes back where the task came from as a message from it. A task is handed on at
+  most 3 times, one chat hands off at most 10 tasks an hour, and a companion never hands a
+  task to itself. If the other never gets to it (paused, deleted, out of wakes), you hear
+  "Wren didn't get to it", and why.
 
 Deleting a room deletes it for good, with its chat (not while a reply runs there). A room
 whose last member is deleted goes too.

@@ -763,7 +763,8 @@ plugin. Switched off, the feature is hidden and nothing gets looser. The user's 
 - **Rooms and hand-offs** (`companions/rooms.rs`). `SaveRoom` checks the room (known
   members, at most 6, a lead among them) and makes its chat (origin `room:<id>`, a folder of
   its own, titled with its name); `DeleteRoom` deletes the room with its chat (refused while a
-  reply runs there), and a room whose last member is deleted goes too. `rooms::route` picks who answers a message in a room chat: the first `@Name` (whole name, any case), else
+  reply runs there), and a room whose last member is deleted goes too. `rooms::route` picks
+  who answers a message in a room chat: the first `@Name` (whole name, any case), else
   the lead, else the first member; further mentions (three speakers in all) wait in
   `Rooms::pending` and each gets `room_turn` when the one before ends: an attended turn
   through `begin_turn_with` with no user entry, only a hidden note

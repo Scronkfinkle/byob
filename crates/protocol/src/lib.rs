@@ -987,12 +987,19 @@ pub struct Step {
     pub views: Vec<View>,
     /// Where "Always" on this approval card lands when it isn't the chat (13.25+): a
     /// companion's own work (its name, "Always for Wren") or a routine's runs ("this
-    /// routine"). Such a card offers that one "Always" and no every-chat button.
+    /// routine"). Such a card offers that one "Always" and no every-chat button. Empty: nothing
+    /// may be allowed for good here (a task one companion handed another): Allow once or Deny.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always_for: Option<String>,
 }
 
 impl Step {
+    /// Whether its approval card may offer "Always" (not for a question or a must-confirm call,
+    /// nor where [`Self::always_for`] is empty).
+    pub fn always_offered(&self) -> bool {
+        self.ask.is_none() && self.always_for.as_deref() != Some("")
+    }
+
     /// The step's first view of type `T` this build can read.
     pub fn view<T: ViewData>(&self) -> Option<T> {
         self.views.iter().find_map(View::get)

@@ -623,6 +623,8 @@ fn approval_card(ui: &mut egui::Ui, t: &Tokens, step: &Step, agent: Option<&str>
             // that says so, none for every chat.
             match (&step.ask, &step.always_for) {
                 (Some(_), _) => {}
+                // A task one companion handed another: allowed once at most.
+                (None, Some(whom)) if whom.is_empty() => {}
                 (None, Some(whom)) => {
                     if ui.button(format!("Always for {whom}")).on_hover_text(format!("Don't ask again for {} in {whom}'s own work", step.tool)).clicked() {
                         answer = Some(ApprovalAnswer::Always);
@@ -1077,6 +1079,20 @@ mod tests {
         let labels: Vec<&str> = texts.iter().map(|(s, _)| s.as_str()).collect();
         assert!(labels.contains(&"Always for Wren"), "{labels:?}");
         assert!(!labels.iter().any(|l| l.contains("every chat") || l.starts_with("Always allow")), "{labels:?}");
+        // A task one companion handed another: no "Always" at all.
+        let mut handed = step(3, StepStatus::Waiting);
+        handed.tool = "write_file".into();
+        handed.always_for = Some(String::new());
+        let e = entry(vec![handed]);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                body(ui, &Tokens::dark(), &e, false, &mut cache, &mut |_, _| {});
+            });
+            out.textures_delta.clear();
+            texts = crate::plugins::tests::texts_of(&out);
+        }
+        let labels: Vec<&str> = texts.iter().map(|(s, _)| s.as_str()).collect();
+        assert!(labels.contains(&"Allow") && !labels.iter().any(|l| l.starts_with("Always") || l.contains("every chat")), "{labels:?}");
     }
 
     #[test]

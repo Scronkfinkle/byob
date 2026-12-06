@@ -236,6 +236,44 @@ fn a_handed_task_keeps_to_the_stricter_rules_and_comes_back_when_nobody_answers(
     assert_eq!(w.model.unused(), 0);
 }
 
+/// Regression: a handed task's card offered "Always for Wren", which gave Wren the tool for its
+/// own work and did nothing for the task (its grants don't count there). Now the card offers
+/// no "Always", and an "Always" answer (an old client's) allows it once.
+#[test]
+fn a_handed_tasks_card_offers_no_always() {
+    let (mut w, _chat) = garden();
+    let wren = "wren".to_owned();
+    let mut c = w.companions_now().into_iter().find(|v| v.companion.id == wren).unwrap().companion;
+    c.unattended = byob_types::config::Approvals::AllowEdits;
+    w.tell(ClientMsg::SaveCompanion { companion: c });
+    w.companions_where(|items| items.iter().any(|v| v.companion.unattended == byob_types::config::Approvals::AllowEdits));
+    for _ in 0..4 {
+        w.model.answers(|r| match (who(r), r.tool_results().is_empty()) {
+            ("Ada", true) => Answer::call("hand_off", json!({"to": "wren", "task": "Write down the shed date."})),
+            ("Ada", false) => Answer::text("Handed."),
+            ("Wren", true) => Answer::call("write_file", json!({"path": "shed.md", "content": "May"})),
+            ("Wren", false) => Answer::text("Wrote it down."),
+            (other, _) => panic!("unexpected request from {other}"),
+        });
+    }
+    w.tell(ClientMsg::SendMessage { text: "Have Wren note the shed date.".into(), attachments: vec![] });
+    let step = w.wait(|m| match m {
+        ServerMsg::CompanionEvent { companion, kind: CompanionEventKind::Waiting, step, .. } if *companion == wren => *step,
+        _ => None,
+    });
+    let always_for = w.engine.probe(move |e| e.pending.get(&step).map(|p| (p.step.always_for.clone(), p.step.always_offered())));
+    assert_eq!(always_for, Some((Some(String::new()), false)));
+    w.tell(ClientMsg::Approve { step, answer: ApprovalAnswer::Always });
+    w.wait(|m| match m {
+        ServerMsg::EntryAdded(e) if e.actor.as_deref() == Some("wren") && e.content.contains("Wrote it down") => Some(()),
+        _ => None,
+    });
+    w.model.check();
+    let grants = w.companions_now().into_iter().find(|v| v.companion.id == wren).map(|v| v.companion.grants);
+    assert_eq!(grants, Some(vec![]), "nothing granted for good");
+    assert_eq!(w.model.unused(), 0);
+}
+
 /// Regression: with the companions plugin off, `hand_off` was still offered in a companion's
 /// turn (the face goes with the plugin, like `update_goal`).
 #[test]

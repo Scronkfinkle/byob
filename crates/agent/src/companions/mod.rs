@@ -656,15 +656,19 @@ impl Engine {
         }
         let own_computer =
             c.project.as_deref().filter(|p| self.workspaces.get(p).is_some_and(|w| w.extra.get(COMPUTER_FIELD).and_then(Value::as_str) == Some(id)));
+        // A chat still in its computer (one still stopping, or one of yours) keeps the project
+        // and its files, as an ordinary project.
+        let mut files_stay = false;
         if let Some(p) = own_computer.map(str::to_owned) {
-            if forget {
+            files_stay = forget && self.workspaces.get(&p).map(|w| w.folder.clone()).is_some_and(|f| self.chats_in(&f).map_or(true, |chats| !chats.is_empty()));
+            if forget && !files_stay {
                 self.forget_computer(&p);
             } else if let Err(e) = self.workspaces.set_extra(&p, COMPUTER_FIELD, None) {
                 log::warn!("companion {id}: couldn't free its computer: {e}");
             }
         }
         if forget {
-            self.forget_companion_data(id);
+            self.forget_companion_data(id, files_stay);
         }
         rooms::companion_deleted(self, id);
         self.companions.list.companions.retain(|x| x.id != id);
@@ -680,6 +684,13 @@ impl Engine {
         self.refresh_folder_stats();
         self.broadcast_companions();
         self.broadcast_workspaces();
+        if forget && files_stay {
+            return Ok(format!(
+                "Deleted the {} {:?} with its notes and history; a chat still in its computer keeps that project and its files.",
+                words::ONE,
+                c.name
+            ));
+        }
         if forget {
             return Ok(format!("Deleted the {} {:?} with its notes, history, files and chats.", words::ONE, c.name));
         }
@@ -714,17 +725,34 @@ impl Engine {
 
     /// What byob keeps of companion `id` besides its computer goes: its activity, feedback
     /// and what it learned (`<data>/companions/<id>`), and its notes (`<config>/companions/<id>`).
-    fn forget_companion_data(&mut self, id: &str) {
+    /// `files_stay`: its computer's folder (`<data>/companions/<id>/files`) is still a project's
+    /// and stays.
+    fn forget_companion_data(&mut self, id: &str, files_stay: bool) {
         if !companion::id_ok(id) {
             return;
         }
         self.companions.logs.remove(id);
         learn::forget(self, id);
+        let files = self.companions.files(id);
         let mut dirs = vec![self.companions.data.as_ref().unwrap_or(&self.companions.scratch).join(id)];
-        if let Some(p) = &self.paths {
+        // (One folder when byob keeps everything in one place, `BYOB_HOME`.)
+        if let Some(p) = &self.paths
+            && !dirs.contains(&p.config_dir.join("companions").join(id))
+        {
             dirs.push(p.config_dir.join("companions").join(id));
         }
         for d in dirs {
+            // Everything in it but the computer's folder that stays.
+            if files_stay && files.starts_with(&d) {
+                let Ok(list) = std::fs::read_dir(&d) else { continue };
+                for x in list.flatten().map(|x| x.path()).filter(|x| *x != files) {
+                    let gone = if x.is_dir() { std::fs::remove_dir_all(&x) } else { std::fs::remove_file(&x) };
+                    if let Err(e) = gone {
+                        log::warn!("couldn't delete {}: {e}", x.display());
+                    }
+                }
+                continue;
+            }
             if let Err(e) = std::fs::remove_dir_all(&d)
                 && e.kind() != std::io::ErrorKind::NotFound
             {

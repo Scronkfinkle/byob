@@ -522,6 +522,14 @@ fn a_chat_opened_it_didnt_ask_for_leaves_the_page_alone() {
     fake.inbox.lock().unwrap().push(ServerMsg::ChatOpened { chat: None, workspace: None });
     texts(&ctx, &mut app, 1100.0, vec![]);
     assert_eq!(app.page, Page::Companions, "nothing here asked for a chat");
+    // A chat it asked for that never came (deleted meanwhile) doesn't make the next one it
+    // didn't ask for its answer.
+    app.talk_to("robin");
+    sent(&fake);
+    assert!(app.open_panel("companions"));
+    fake.inbox.lock().unwrap().push(ServerMsg::ChatOpened { chat: Some(summary("elsewhere", "Other", None)), workspace: None });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert_eq!(app.page, Page::Companions, "not the chat it asked for");
     // Talk asks for its home chat: that one takes the space.
     app.talk_to("wren");
     assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "home-wren")));

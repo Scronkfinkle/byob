@@ -422,7 +422,8 @@ fn a_thumb_and_its_why_are_one_line_and_the_thumb_stays() {
     w.wait(thumb("up"));
     let lines = w.learning_lines("wren", 1);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!((lines[0]["signal"].as_str(), lines[0]["text"].as_str()), (Some("up"), Some("skip the book sales")));
+    // The why was about the thumb down: it goes with it.
+    assert_eq!((lines[0]["signal"].as_str(), lines[0]["text"].as_str()), (Some("up"), Some("")));
     let items = w.learning_activity("wren");
     assert_eq!(items.iter().filter(|i| i.kind == "feedback").count(), 2, "thumbs down, then up: {items:?}");
     w.restart();

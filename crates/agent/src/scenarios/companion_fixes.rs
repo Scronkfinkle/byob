@@ -254,3 +254,31 @@ fn deleting_a_companion_can_take_everything_of_it() {
     assert!(listed.iter().all(|c| c.origin.is_none()), "{listed:?}");
     assert!(w.engine.probe(move |e| e.workspaces.get(&project).is_none()), "its computer went");
 }
+
+/// Regression: deleting everything of a companion while its wake still stopped deleted its
+/// computer's project and folder from under the chat that stays. Now a chat still in its
+/// computer keeps that project and its files (an ordinary project); its notes and history go.
+#[test]
+fn deleting_everything_while_it_works_keeps_the_computer_its_chat_is_in() {
+    let mut w = World::new();
+    let v: CompanionView = w.save_companion(named("Wren"));
+    let project = v.companion.project.clone().unwrap();
+    w.model.answers(|_| Answer::text("reading the mail ".repeat(500)).slowly(Duration::from_millis(20)));
+    w.tell(ClientMsg::WakeCompanion { id: "wren".into(), text: String::new() });
+    w.companions_where(|items| items[0].state.status == CompanionStatus::Working);
+    let data = w.home.path().join("companions").join("wren");
+    std::fs::write(data.join("files").join("notes.md"), "mine").unwrap();
+    std::fs::write(data.join("memory.md"), "# Memory\n").unwrap();
+    w.tell(ClientMsg::DeleteCompanion { id: "wren".into(), keep_chats: false, forget: true });
+    w.companions_where(<[CompanionView]>::is_empty);
+    w.settle();
+    assert!(data.join("files").join("notes.md").exists(), "the chat still in it keeps its files");
+    assert!(!data.join("memory.md").exists() && !data.join("activity.jsonl").exists(), "its history goes");
+    let p = project.clone();
+    let row = w.engine.probe(move |e| e.workspaces.get(&p).cloned());
+    let row = row.expect("its computer stays, as an ordinary project");
+    assert!(row.extra.get(crate::companions::COMPUTER_FIELD).is_none_or(Value::is_null), "{:?}", row.extra);
+    let listed = w.store().list_chats(100, None).unwrap().chats;
+    assert_eq!(listed.len(), 1, "the work chat that was stopping: {listed:?}");
+    assert!(listed[0].origin.is_none());
+}

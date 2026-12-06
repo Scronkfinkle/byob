@@ -1110,7 +1110,7 @@ impl Engine {
                 let answer = match pressed {
                     "y" => ApprovalAnswer::Allow,
                     // Never for a question or a must-confirm call (an old or forged button).
-                    "a" if step.ask.is_none() => ApprovalAnswer::Always,
+                    "a" if step.always_offered() => ApprovalAnswer::Always,
                     "a" => ApprovalAnswer::Allow,
                     _ => ApprovalAnswer::Deny,
                 };
@@ -1610,8 +1610,8 @@ impl Engine {
                     let allow = card.and_then(|c| c.allow.as_deref()).unwrap_or("Allow");
                     let deny = card.and_then(|c| c.deny.as_deref()).unwrap_or("Deny");
                     let mut buttons = vec![(format!("{t}:y"), format!("✅ {allow}")), (format!("{t}:n"), format!("❌ {deny}"))];
-                    // Questions and must-confirm calls are never granted for good.
-                    if ask.is_none() {
+                    // Questions, must-confirm calls and handed tasks are never granted for good.
+                    if step.always_offered() {
                         let always = match (&alone, &companion, &routine) {
                             // "Always for Wren": its own work only, never the user's other chats.
                             (Some(_), Some(c), _) => format!("🔓 Always for {}", ch::cut(&c.name, 40)),

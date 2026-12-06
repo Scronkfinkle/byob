@@ -249,26 +249,42 @@ fn draft_key(chat: Option<&str>, workspace: Option<&str>) -> String {
 /// Drafts kept across launches, at most.
 const MAX_DRAFTS: usize = 100;
 
-/// The connection, counting the requests the engine answers with `ChatOpened` (opening a chat,
-/// a new one), so the window knows which `ChatOpened` it asked for. (The answer to its hello
-/// comes while it shows the chat anyway, and a page opened meanwhile stays.)
+/// The connection, remembering the requests the engine answers with `ChatOpened` (opening a
+/// chat, a new one), so the window knows which `ChatOpened` it asked for. (The answer to its
+/// hello comes while it shows the chat anyway, and a page opened meanwhile stays.)
 struct Asking {
     inner: Box<dyn Connection>,
-    /// Requests still to be answered with `ChatOpened`.
-    opens: u32,
+    /// Requests still to be answered, oldest first: the chat asked for (`None`: a new one).
+    opens: std::collections::VecDeque<Option<String>>,
 }
 
+/// Requests [`Asking`] remembers at most (an engine that never answers can't grow it).
+const MAX_OPENS: usize = 16;
+
 impl Asking {
-    /// A `ChatOpened` came: whether it answers a request of this window.
-    fn answered_open(&mut self) -> bool {
-        let asked = self.opens > 0;
-        self.opens = self.opens.saturating_sub(1);
-        asked
+    fn new(inner: Box<dyn Connection>) -> Self {
+        Self { inner, opens: std::collections::VecDeque::new() }
+    }
+
+    /// A `ChatOpened` with `chat` came: whether it answers a request of this window. Requests
+    /// before the one it answers were refused (a chat gone, a project gone) and are dropped.
+    fn answered_open(&mut self, chat: Option<&str>) -> bool {
+        let Some(at) = self.opens.iter().position(|o| o.as_deref() == chat) else { return false };
+        self.opens.drain(..=at);
+        true
     }
 
     fn send(&mut self, msg: ClientMsg) {
-        if matches!(msg, ClientMsg::OpenChat { .. } | ClientMsg::NewChat { .. } | ClientMsg::NewUnattachedChat) {
-            self.opens = self.opens.saturating_add(1);
+        let open = match &msg {
+            ClientMsg::OpenChat { id } => Some(Some(id.clone())),
+            ClientMsg::NewChat { .. } | ClientMsg::NewUnattachedChat => Some(None),
+            _ => None,
+        };
+        if let Some(o) = open {
+            if self.opens.len() >= MAX_OPENS {
+                self.opens.pop_front();
+            }
+            self.opens.push_back(o);
         }
         self.inner.send(msg);
     }
@@ -292,7 +308,7 @@ impl ByobApp {
     pub fn new(mut conn: Box<dyn Connection>, client: &str) -> Self {
         conn.send(ClientMsg::hello(client));
         Self {
-            conn: Asking { inner: conn, opens: 0 },
+            conn: Asking::new(conn),
             tokens: theme::Tokens::dark(),
             prefs: theme::Prefs::default(),
             prefs_gen: 0,
@@ -841,8 +857,8 @@ impl ByobApp {
             // A chat this window opened (from the list, the palette, a page) takes the space;
             // one the engine moved it to on its own (its chat was deleted elsewhere, say)
             // leaves the page it's on.
-            if let ServerMsg::ChatOpened { .. } = &msg
-                && self.conn.answered_open()
+            if let ServerMsg::ChatOpened { chat, .. } = &msg
+                && self.conn.answered_open(chat.as_ref().map(|c| c.id.as_str()))
             {
                 self.page = Page::Chat;
             }
