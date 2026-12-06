@@ -22,6 +22,9 @@ pub struct Script {
     pub send: Vec<String>,
     /// Sent while the first reply runs, so they queue (`--queue`).
     pub queue: Vec<String>,
+    /// Sent while the first reply runs, to steer it (`--steer`): it reads them at its next
+    /// step.
+    pub steer: Vec<String>,
     /// Press Stop this long after the queued messages went out (`--stop-after`).
     pub stop_after: Option<Duration>,
     /// Take the screenshot as soon as the queued messages show, while the reply runs
@@ -174,6 +177,12 @@ impl Runner {
             }
             self.queued_at = Some(Instant::now());
         }
+        if !self.script.steer.is_empty() && app.busy() {
+            for text in std::mem::take(&mut self.script.steer) {
+                app.steer(text);
+            }
+            self.queued_at = Some(Instant::now());
+        }
         if let (Some(after), Some(at)) = (self.script.stop_after, self.queued_at)
             && !self.stopped
             && at.elapsed() >= after
@@ -192,7 +201,7 @@ impl Runner {
             self.shoot(ctx);
             return;
         }
-        if self.waiting.is_some() || !self.script.send.is_empty() || !self.script.queue.is_empty() {
+        if self.waiting.is_some() || !self.script.send.is_empty() || !self.script.queue.is_empty() || !self.script.steer.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }

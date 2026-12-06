@@ -113,7 +113,7 @@
 
         byob-artifact-host = rustPlatform.buildRustPackage {
           pname = "byob-artifact-host";
-          version = "0.3.12";
+          version = "0.3.13";
           src = lib.fileset.toSource {
             root = ./.;
             fileset = lib.fileset.unions [

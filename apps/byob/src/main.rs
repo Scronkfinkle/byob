@@ -279,6 +279,8 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--send" => args.script.send.push(it.next().ok_or("--send needs text")?),
             // Hidden, for testing: send TEXT while the first reply runs, so it queues.
             "--queue" => args.script.queue.push(it.next().ok_or("--queue needs text")?),
+            // Hidden, for testing: send TEXT while the first reply runs, to steer it.
+            "--steer" => args.script.steer.push(it.next().ok_or("--steer needs text")?),
             // Hidden, for testing: press Stop SECS after the queued messages went out.
             "--stop-after" => {
                 let v = it.next().ok_or("--stop-after needs seconds")?;

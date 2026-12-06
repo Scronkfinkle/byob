@@ -328,6 +328,9 @@ fn import_keeps_everything(s: &dyn ChatStore) {
     reply.stats = Some(MessageStats { prompt_tokens: 5, completion_tokens: 6, elapsed_ms: 7, model_calls: 1, context_tokens: 0 });
     reply.undone = true;
     reply.steps = vec![step(1, Some(StepResult { output: "a\nb".into(), failed: true, changes: vec![], card: None, title: None })), step(2, None)];
+    // The part of a reply before the user steered it: finished, but neither failed nor with
+    // stats (they go to the reply's last part); it must come back finished.
+    let steered = msg("Reading first.", Role::Assistant, 1_700_000_002_700);
     let mut streaming = msg("half", Role::Assistant, 1_700_000_003_000);
     streaming.done = false;
     let mut question = msg("Q?", Role::User, 1_700_000_001_000);
@@ -344,7 +347,7 @@ fn import_keeps_everything(s: &dyn ChatStore) {
             archived_at: None,
             origin: None,
         },
-        messages: vec![question, reply, streaming],
+        messages: vec![question, reply, steered, streaming],
         grants: vec!["a_tool".into(), "b_tool".into()],
         undo: vec![("imp-t".into(), vec![UndoOp::Created { path: "/w/x".into() }])],
         compactions: vec![

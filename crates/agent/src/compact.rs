@@ -187,8 +187,16 @@ pub fn history(
         // A reply that wrote nothing but used tools (the part before the user steered it,
         // typically) lists them: skipped, the user's next message would follow a stand-in that
         // says it failed.
-        if e.role == EntryRole::Assistant && e.error.is_none() && e.content.trim().is_empty() && !e.steps.is_empty() {
-            let mut text = tool_list(e, "(Tools used:)");
+        // The same for one that wrote a little first ("I'll read them in order"): a part the
+        // user steered ends without stats (the turn's stats go to its last part), and its text
+        // alone wouldn't say what it had done (tool calls aren't sent back).
+        let steered_part = e.stats.is_none() && !e.content.trim().is_empty();
+        if e.role == EntryRole::Assistant && e.error.is_none() && (e.content.trim().is_empty() || steered_part) && !e.steps.is_empty() {
+            let mut text = e.content.trim_end().to_owned();
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&tool_list(e, TOOLS_USED));
             if e.undone {
                 text = format!("{text}\n\n{UNDONE_NOTE}");
             }
@@ -213,6 +221,11 @@ pub fn history(
     }
     (out, ids)
 }
+
+/// Heads the tools a reply part ran before the user's next message (see [`history`]). Said
+/// as byob's record: a model reading a plain list in its own reply took it for something it
+/// had only claimed, and said it had read nothing.
+pub const TOOLS_USED: &str = "(byob's record, not written by you: you ran these tools here, before the user's next message. Their results aren't repeated.)";
 
 /// After a reply the user undid (see [`history`]).
 pub const UNDONE_NOTE: &str = "(The user undid this reply's file changes: the files are back as they were before it.)";
@@ -801,7 +814,8 @@ mod tests {
         let entries = vec![entry(1, EntryRole::User, "a"), part, entry(3, EntryRole::User, "not that one"), entry(4, EntryRole::Assistant, "ok")];
         let (h, ids) = history(&entries, None, &BTreeMap::new(), Some("next"), "sys");
         assert!(roles_alternate(&h), "{:?}", texts(&h));
-        assert_eq!(texts(&h)[1..], ["a", "(Tools used:)\n- Read notes.md", "not that one", "ok", "next"]);
+        let part = format!("{TOOLS_USED}\n- Read notes.md");
+        assert_eq!(texts(&h)[1..], ["a", part.as_str(), "not that one", "ok", "next"]);
         assert_eq!(ids, [0, 1, 2, 3, 4, 0]);
     }
 
