@@ -579,6 +579,7 @@ impl ByobApp {
             routines: self.routines.items.clone(),
             chat_titles: self.sidebar.chat_titles(),
             rooms: self.engine_has(byob_protocol::companions::CAP_ROOMS),
+            feedback: self.engine_has(byob_protocol::companions::CAP_COMPANION_FEEDBACK),
             narrow,
         };
         let action = egui::CentralPanel::default().frame(frame).show(ui, |ui| self.companions.ui(ui, t, &ctx)).inner;
@@ -898,7 +899,7 @@ impl ByobApp {
                 // Handled by the routines above.
                 ServerMsg::Routines { .. } | ServerMsg::RoutineRuns { .. } | ServerMsg::Phone(_) => {}
                 // Handled by the companions above.
-                ServerMsg::Companions { .. } | ServerMsg::CompanionActivity { .. } | ServerMsg::CompanionEvent { .. } => {}
+                ServerMsg::Companions { .. } | ServerMsg::CompanionActivity { .. } | ServerMsg::CompanionFound { .. } | ServerMsg::CompanionEvent { .. } => {}
                 ServerMsg::RoutineEvent { routine, name, chat, kind, title, body } => {
                     // The desktop app shows these as notifications; a browser tab says them here.
                     if self.desktop.is_none() {
@@ -1193,7 +1194,9 @@ impl ByobApp {
     /// into its search), `palette` / `palette:<text>` (the search palette), `footer-menu`,
     /// `routines` (the Routines page), `new-routine`, `routine:<id>` (a routine's page),
     /// `companions` (the Companions page), `companion-new` (its New flow), `companion:<id>`
-    /// (a companion's page), `room:<id>` (a room's chat),
+    /// (a companion's page; `companion:<id>:<tab>` at that tab: `overview`, `history`
+    /// (everything it did, unfolded), `goals`, `watches`, `learned`, `settings`),
+    /// `room:<id>` (a room's chat),
     /// `chat:<id>` (that chat, e.g. a routine's run),
     /// `projects` / `projects-grid` (the Projects page), `new-project-empty` (New project,
     /// started empty), and `new-workspace-folder:<path>` (the form as if that folder was
@@ -1226,11 +1229,22 @@ impl ByobApp {
                 self.close_settings();
             }
             _ if name.starts_with("companion:") => {
-                let id = name.trim_start_matches("companion:");
-                if self.companions.get(id).is_none() {
+                // `companion:<id>`, or `companion:<id>:<tab>` (overview, history, goals,
+                // watches, learned, settings).
+                let rest = name.trim_start_matches("companion:");
+                let (id, tab) = match rest.split_once(':') {
+                    Some((id, tab)) => (id, companions::Tab::named(tab)),
+                    None => (rest, None),
+                };
+                if self.companions.get(id).is_none() || rest.contains(':') && tab.is_none() {
                     return false;
                 }
+                self.companions.found_cap = self.engine_has(byob_protocol::companions::CAP_COMPANION_FOUND);
                 self.open_companions(Some(id));
+                if let Some((tab, history)) = tab {
+                    self.companions.tab = tab;
+                    self.companions.history_open = history;
+                }
             }
             _ if name.starts_with("room:") => {
                 let id = name.trim_start_matches("room:");
@@ -1558,6 +1572,7 @@ impl ByobApp {
         self.sidebar.routines = self.engine_has(byob_protocol::routines::CAP_ROUTINES);
         self.sidebar.routines_dot = self.routines.any_unseen();
         self.sidebar.companions = self.engine_has(byob_protocol::companions::CAP_COMPANIONS);
+        self.companions.found_cap = self.engine_has(byob_protocol::companions::CAP_COMPANION_FOUND);
         self.sidebar.companions_waiting = self.companions.any_waiting();
         self.sidebar.companions_unseen = !self.companions.unseen.is_empty();
         self.sidebar.roster = if self.sidebar.companions { self.companions.roster() } else { Vec::new() };

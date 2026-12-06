@@ -425,6 +425,10 @@ impl ByobApp {
         let h = icons::button_height(ui);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         let narrow = row.width() < 460.0;
+        // A room's chat: each member answers with its own model and rules, and the room has
+        // no folder of its own; what's worth saying there is who answers.
+        let origin = self.sidebar.current().and_then(|c| c.origin.clone());
+        let room = self.companions.room_of_origin(origin.as_deref()).cloned();
         // The right side first: it keeps its size, the place on the left takes what's left.
         let left_edge = ui
             .scope_builder(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
@@ -432,8 +436,10 @@ impl ByobApp {
                 if let Some(msg) = self.usage.ring(ui, t) {
                     self.conn.send(msg);
                 }
-                self.mode_chip(ui, t, narrow);
-                self.model_chip(ui, t, narrow);
+                if room.is_none() {
+                    self.mode_chip(ui, t, narrow);
+                    self.model_chip(ui, t, narrow);
+                }
                 ui.min_rect().left()
             })
             .inner;
@@ -453,14 +459,35 @@ impl ByobApp {
             self.voice_note = None;
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            let room = ui.available_width() - 40.0;
-            if chat.is_none() && self.queue.editing.is_none() {
-                self.where_picker(ui, t, room);
+            let room_w = ui.available_width() - 40.0;
+            if let Some(r) = &room {
+                let names: Vec<String> = r.room.members.iter().filter_map(|m| self.companions.get(m)).map(|v| format!("@{}", v.companion.name)).collect();
+                let lead = r
+                    .room
+                    .lead
+                    .as_deref()
+                    .or(r.room.members.first().map(String::as_str))
+                    .and_then(|l| self.companions.get(l))
+                    .map(|v| v.companion.name.clone());
+                let text = match lead {
+                    Some(l) if names.len() > 1 => format!("{l} answers; or {}", names.join(", ")),
+                    _ => names.join(", "),
+                };
+                crate::tip::note(
+                    chip(ui, t, Lead::Icon(icons::users), &text, None, false, room_w),
+                    t,
+                    "Who answers",
+                    "Type @ and a name to ask one of them; each answers with its own model and rules",
+                );
+            } else if chat.is_none() && self.queue.editing.is_none() {
+                self.where_picker(ui, t, room_w);
             } else {
                 // Fixed by the first message: a plain label.
                 let ws = self.sidebar.current_workspace().map(|w| (w.name.clone(), w.folder.clone()));
+                // A companion's chat works in its computer: say so (its project is named after it).
+                let own = self.companions.of_origin(origin.as_deref()).map(|v| format!("{}'s computer", v.companion.name));
                 let (paint, name): (Paint, String) = match &ws {
-                    Some((name, _)) => (icons::folder, name.clone()),
+                    Some((name, _)) => (icons::folder, own.unwrap_or_else(|| name.clone())),
                     None => (icons::compose, "No folder".to_owned()),
                 };
                 let tip = match &ws {
@@ -469,7 +496,7 @@ impl ByobApp {
                 };
                 let sub = if ws.is_some() { tip.as_str() } else { "Nothing on your disk is touched" };
                 crate::tip::note(
-                    chip(ui, t, Lead::Icon(paint), &name, None, false, room),
+                    chip(ui, t, Lead::Icon(paint), &name, None, false, room_w),
                     t,
                     if ws.is_some() { "Works in this project" } else { "No folder" },
                     sub,

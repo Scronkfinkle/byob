@@ -199,6 +199,7 @@ impl ClientMsg {
             | Self::SetCompanionAwake { .. }
             | Self::WakeCompanion { .. }
             | Self::ListCompanionActivity { .. }
+            | Self::ListCompanionFound { .. }
             | Self::Feedback { .. }
             | Self::SaveRoom { .. }
             | Self::DeleteRoom { .. }

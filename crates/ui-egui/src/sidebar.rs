@@ -2383,14 +2383,25 @@ impl Sidebar {
                 if c.status == CompanionStatus::Working {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
                 }
+                // How it's doing at a glance: needs you, working (a dot that breathes),
+                // resting, quiet, paused.
                 let (what, color) = match c.status {
-                    _ if c.waiting => ("waiting", t.warning),
-                    CompanionStatus::Working => ("working", t.accent),
-                    CompanionStatus::Asleep => ("asleep", t.text_faint),
-                    _ => ("", t.text_faint),
+                    _ if c.waiting => (words::NEEDS_YOU, t.warning),
+                    CompanionStatus::Working => (words::WORKING, t.accent),
+                    CompanionStatus::Asleep => (words::PAUSED, t.text_faint),
+                    CompanionStatus::Quiet => (words::QUIET, t.text_faint),
+                    _ => (words::RESTING, t.text_faint),
                 };
-                let trail = ui.painter().layout_no_wrap(what.to_owned(), egui::TextStyle::Small.resolve(ui.style()), color);
-                let room = (rect.width() - INDENT - PAD - trail.size().x - 8.0).max(20.0);
+                let what = what.to_lowercase();
+                let trail = ui.painter().layout_no_wrap(what, egui::TextStyle::Small.resolve(ui.style()), color);
+                let dot = c.waiting || c.status == CompanionStatus::Working;
+                let trail_w = trail.size().x + if dot { 10.0 } else { 0.0 };
+                if dot {
+                    let at = pos2(rect.right() - PAD - trail.size().x - 7.0, rect.center().y);
+                    let k = if c.waiting { 1.0 } else { (0.5 + 0.5 * (time * 2.4).sin()) as f32 };
+                    ui.painter().circle_filled(at, 3.0, color.gamma_multiply(0.45 + 0.55 * k));
+                }
+                let room = (rect.width() - INDENT - PAD - trail_w - 8.0).max(20.0);
                 let mut job = egui::text::LayoutJob::simple_singleline(
                     c.name.clone(),
                     egui::TextStyle::Body.resolve(ui.style()),

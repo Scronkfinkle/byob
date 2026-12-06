@@ -394,6 +394,49 @@ fn a_posted_update_stays_and_is_context() {
     w.model.check();
 }
 
+/// What a companion posts for you is kept apart from its activity: clients hear it at once
+/// (with the message's id, for thumbs on its page), and a busy day of its own work (more
+/// activity than the log keeps) or a restart doesn't push it out. A hand-off's result for a
+/// room isn't something it found for you.
+#[test]
+fn what_it_found_outlives_a_busy_day() {
+    let mut w = World::new();
+    let v = w.save_companion(wren());
+    let home = v.companion.home.clone().unwrap();
+    let post = |kind: &str, title: &str| {
+        let (home, kind, title) = (home.clone(), kind.to_owned(), title.to_owned());
+        move |e: &mut crate::Engine| {
+            let update = Update { actor: Some("wren".into()), kind, title, body: "Both fit the slab.".into(), link: Some("c-work".into()) };
+            e.post_update(&home, update)
+        }
+    };
+    let id = w.engine.probe(post("finding", "Two shed kits under budget")).unwrap();
+    let items = w.wait(|m| match m {
+        ServerMsg::CompanionFound { companion, items } if companion == "wren" => Some(items.clone()),
+        _ => None,
+    });
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0].kind.as_str(), items[0].entry, items[0].chat.as_deref()), ("finding", Some(id), Some(home.as_str())));
+    assert_eq!(items[0].body, "Both fit the slab.");
+    w.engine.probe(post("handoff", "Robin's answer")).unwrap();
+    // A busy day: more activity than its log keeps.
+    w.engine.probe(|e| {
+        for i in 0..(crate::companions::ACTIVITY_LINES + 100) {
+            let at = e.now_ms();
+            e.activity("wren", ActivityItem { at, kind: "worked".into(), title: format!("Worked on: item {i}"), ..ActivityItem::default() });
+        }
+    });
+    w.restart();
+    w.tell(ClientMsg::ListCompanionFound { id: "wren".into() });
+    let items = w.wait(|m| match m {
+        ServerMsg::CompanionFound { companion, items } if companion == "wren" => Some(items.clone()),
+        _ => None,
+    });
+    assert_eq!(items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Two shed kits under budget"], "kept, and no hand-off");
+    assert_eq!(items[0].entry, Some(id));
+    assert!(!w.activity("wren").iter().any(|i| i.title == "Two shed kits under budget"), "its activity rolled past it");
+}
+
 /// Plugins hear which companion: engine events and tool requests in its chat carry `actor`;
 /// elsewhere they don't.
 #[test]

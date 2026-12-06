@@ -1,8 +1,10 @@
 //! Companions: named helpers that keep working toward goals you give them while byob runs
 //! (see `byob_types::companion`). The engine keeps them (cap `companions`); this keeps what it
-//! last said, what waits for you, which reports you haven't seen, and the Companions page's
-//! state: the list ("Waiting for you", a card each, rooms), a companion's page (Activity,
-//! Its work, Goals, Watches, What it has learned, Settings), the New flow and the room form.
+//! last said, what waits for you, what it found for you, which reports you haven't seen, and
+//! the Companions page's state: the list (what needs you, a card each, rooms), a companion's
+//! page (what it's doing now, then Overview: what needs you, what it found, what it does next
+//! and everything it did; Goals, Watches, What it has learned, Settings), the New flow and the
+//! room form.
 //!
 //! Every user-visible noun comes from [`words`], so renaming the feature is one edit.
 
@@ -16,7 +18,7 @@ pub mod settings;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use byob_protocol::companions::{ActivityItem, CompanionEventKind, CompanionStatus, CompanionView, Look, RoomView, words};
+use byob_protocol::companions::{ActivityItem, AgendaStatus, CompanionEventKind, CompanionStatus, CompanionView, Look, RoomView, words};
 use byob_protocol::{ClientMsg, ServerMsg};
 use byob_types::origin::Origin;
 
@@ -36,10 +38,9 @@ pub enum View {
 /// A companion page's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
+    /// What needs you, what it found, what it does next, and (folded) everything it did.
     #[default]
-    Activity,
-    /// Its own work: what it works on, its agenda, its day.
-    Work,
+    Overview,
     Goals,
     Watches,
     Learned,
@@ -47,14 +48,22 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [(Tab, &'static str); 6] = [
-        (Tab::Activity, "Activity"),
-        (Tab::Work, "Its work"),
-        (Tab::Goals, "Goals"),
-        (Tab::Watches, "Watches"),
-        (Tab::Learned, "What it has learned"),
-        (Tab::Settings, "Settings"),
-    ];
+    pub const ALL: [(Tab, &'static str); 5] =
+        [(Tab::Overview, "Overview"), (Tab::Goals, "Goals"), (Tab::Watches, "Watches"), (Tab::Learned, "What it has learned"), (Tab::Settings, "Settings")];
+
+    /// A tab by its short name (`overview`, `goals`, `watches`, `learned`, `settings`; and
+    /// `history`: Overview with everything it did unfolded), for `companion:<id>:<tab>`.
+    pub fn named(name: &str) -> Option<(Tab, bool)> {
+        Some(match name {
+            "overview" => (Tab::Overview, false),
+            "history" => (Tab::Overview, true),
+            "goals" => (Tab::Goals, false),
+            "watches" => (Tab::Watches, false),
+            "learned" => (Tab::Learned, false),
+            "settings" => (Tab::Settings, false),
+            _ => return None,
+        })
+    }
 }
 
 /// What the page asks of the app.
@@ -119,6 +128,16 @@ pub struct Companions {
     pub listed: bool,
     /// Activity asked for, by companion (newest first), and whether older items may follow.
     activity: BTreeMap<String, Vec<ActivityItem>>,
+    /// What each posted for you (newest first), as the engine last said (cap
+    /// `companion_found`; without it, from its activity).
+    found: BTreeMap<String, Vec<ActivityItem>>,
+    /// The engine keeps what they found apart (cap `companion_found`; the app says).
+    pub found_cap: bool,
+    /// Questions it asked you that you set aside: (companion, when it asked).
+    dismissed: BTreeSet<(String, i64)>,
+    /// Everything it did, unfolded; the done part of its agenda, unfolded.
+    pub history_open: bool,
+    pub done_open: bool,
     more: BTreeMap<String, bool>,
     /// The `before` of the last activity request, by companion (paging appends).
     asked_before: BTreeMap<String, Option<i64>>,
@@ -156,6 +175,9 @@ impl Companions {
                 self.rooms.clone_from(rooms);
                 self.listed = true;
                 self.on_list();
+            }
+            ServerMsg::CompanionFound { companion, items } => {
+                self.found.insert(companion.clone(), items.clone());
             }
             ServerMsg::CompanionActivity { companion, items } => {
                 let paged = self.asked_before.get(companion).copied().flatten().is_some();
@@ -198,7 +220,7 @@ impl Companions {
                         if step_title.is_empty() { format!("{name}: {}", crate::routines::short(body, 120)) } else { crate::routines::short(&step_title, 140) };
                     self.toast = Some(Toast { companion: companion.clone(), chat: chat.clone(), text, waiting, at: web_time::Instant::now() });
                 }
-                if self.view == View::Companion(companion.clone()) && self.tab == Tab::Activity {
+                if self.view == View::Companion(companion.clone()) && self.tab == Tab::Overview {
                     // From the newest again (not merged in as an older page).
                     self.ask_activity(companion, None);
                 }
@@ -307,13 +329,62 @@ impl Companions {
         self.room = None;
     }
 
-    /// Open companion `id`'s page (at Activity).
+    /// Open companion `id`'s page (at Overview).
     pub fn open(&mut self, id: &str) {
         self.view = View::Companion(id.to_owned());
-        self.tab = Tab::Activity;
+        self.tab = Tab::Overview;
+        self.history_open = false;
+        self.done_open = false;
         self.draft = self.get(id).map(|v| settings::Draft::of(&v.companion));
         self.unseen.remove(id);
         self.ask_activity(id, None);
+        if self.found_cap {
+            self.out.push(ClientMsg::ListCompanionFound { id: id.to_owned() });
+        }
+    }
+
+    /// What it posted for you, newest first: as the engine keeps it, or (an engine before
+    /// `companion_found`) what its activity says it posted.
+    pub fn found(&self, id: &str) -> Vec<ActivityItem> {
+        if let Some(f) = self.found.get(id) {
+            return f.clone();
+        }
+        self.activity(id)
+            .iter()
+            .filter_map(|i| {
+                let kind = i.kind.strip_prefix("posted_").filter(|k| *k != "handoff")?;
+                Some(ActivityItem { kind: kind.to_owned(), ..i.clone() })
+            })
+            .collect()
+    }
+
+    /// Questions it asked you lately (the last three days) that you haven't set aside.
+    pub fn questions(&self, id: &str, now_ms: i64) -> Vec<ActivityItem> {
+        self.found(id)
+            .into_iter()
+            .filter(|i| i.kind == "question" && now_ms.saturating_sub(i.at) < 3 * 24 * 3_600_000 && !self.dismissed.contains(&(id.to_owned(), i.at)))
+            .collect()
+    }
+
+    /// Set a question aside (it stays in its chat).
+    pub(crate) fn dismiss(&mut self, id: &str, at: i64) {
+        self.dismissed.insert((id.to_owned(), at));
+    }
+
+    /// Answer step `step` it waits on, from its page (the row goes at once; the engine's
+    /// list confirms it).
+    pub(crate) fn answer(&mut self, step: u64, answer: byob_protocol::ApprovalAnswer) {
+        // Its count goes down too, so no "a step waits" row stands in for it meanwhile.
+        if let Some(id) = self.waiting.iter().find(|w| w.step == Some(step)).map(|w| w.companion.clone())
+            && let Some(v) = self.items.iter_mut().find(|v| v.companion.id == id)
+        {
+            v.state.waiting = v.state.waiting.saturating_sub(1);
+            if v.state.waiting == 0 && v.state.status == CompanionStatus::Waiting {
+                v.state.status = CompanionStatus::Working;
+            }
+        }
+        self.waiting.retain(|w| w.step != Some(step));
+        self.out.push(ClientMsg::Approve { step, answer });
     }
 
     /// The New flow.
@@ -563,6 +634,91 @@ fn delete_words(name: &str, forget: bool) -> String {
     }
 }
 
+/// How it's doing, in a word: the tone of its status line and marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Working,
+    Waiting,
+    Resting,
+    Paused,
+    Quiet,
+}
+
+/// What it's doing now, as its page, card and home chat say it: a line ("Working on: Compare
+/// shed kits", "Resting until 3:10 PM", "Waiting for you: Run date", "Paused") and what
+/// follows ("Then: Site inputs").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Live {
+    pub tone: Tone,
+    pub line: String,
+    pub then: String,
+}
+
+/// What a work chat's kind ("Check-in" of "Wren · Check-in · Fri 8:00 AM") means it does.
+fn doing_words(kind: &str) -> String {
+    match kind {
+        "Check-in" => "Checking in".into(),
+        "Asked" => "Looking into what you asked".into(),
+        "Watch" => "Looking at one of its watches".into(),
+        "Hand-off" => "On a task handed to it".into(),
+        "Reflection" => "Looking back at your feedback".into(),
+        "Work" => "Working on its own".into(),
+        "" => words::WORKING.into(),
+        other => format!("{}: {other}", words::WORKING),
+    }
+}
+
+/// What it's doing now (`waiting_on`: the step it waits for you on, if known).
+pub fn live(v: &CompanionView, now_ms: i64, chat_title: Option<&str>, waiting_on: Option<&str>) -> Live {
+    let next_item = v.agenda.iter().find(|i| i.status == AgendaStatus::Open).map(|i| format!("Then: {}", i.title)).unwrap_or_default();
+    let doing = v.work.as_ref().and_then(|w| w.doing.clone());
+    match shown_status(v) {
+        CompanionStatus::Asleep => Live { tone: Tone::Paused, line: words::PAUSED.into(), then: "Nothing runs on its own until you resume it".into() },
+        CompanionStatus::Waiting => Live {
+            tone: Tone::Waiting,
+            line: match waiting_on.filter(|w| !w.trim().is_empty()) {
+                Some(w) => format!("{}: {}", words::WAITING, crate::routines::short(w.trim(), 80)),
+                None => words::WAITING.into(),
+            },
+            then: doing.map(|d| format!("While working on {d}")).unwrap_or_default(),
+        },
+        CompanionStatus::Working => Live {
+            tone: Tone::Working,
+            line: match (doing, chat_title) {
+                (Some(d), _) => format!("{}: {d}", words::WORKING_ON),
+                (None, Some(t)) => doing_words(&work_name(t, &v.companion.name)),
+                (None, None) => words::WORKING.into(),
+            },
+            then: next_item,
+        },
+        CompanionStatus::Quiet => Live {
+            tone: Tone::Quiet,
+            line: match v.state.quiet_until {
+                Some(at) => format!("{} until {}", words::QUIET, next_words(at, now_ms)),
+                None => words::QUIET.into(),
+            },
+            then: next_item,
+        },
+        _ => {
+            let check_in = v.state.next_wake.map(|at| format!("Next check-in {}", next_words(at, now_ms)));
+            let line = match v.work.as_ref() {
+                Some(w) => match (w.note.as_str(), w.next.filter(|at| *at > now_ms)) {
+                    ("Only check-ins and watches", _) => check_in.clone().unwrap_or_else(|| words::RESTING.into()),
+                    ("Out of budget for today", _) => "Done for today: its budget is used up".into(),
+                    ("Your turn goes first", _) => "Letting your chats go first".into(),
+                    ("Waiting for a free slot", _) => "Waiting for another companion to finish".replace("companion", words::ONE),
+                    (_, Some(at)) => format!("{} until {}", words::RESTING, next_words(at, now_ms)),
+                    ("", None) | ("Starting", _) => "About to start on something".into(),
+                    (note, None) => note.to_owned(),
+                },
+                None => check_in.clone().unwrap_or_else(|| words::RESTING.into()),
+            };
+            let then = if next_item.is_empty() || line.starts_with("Next check-in") { check_in.filter(|c| *c != line).unwrap_or_default() } else { next_item };
+            Live { tone: Tone::Resting, line, then }
+        }
+    }
+}
+
 /// Its status as shown: asleep while paused, else what the engine says.
 pub fn shown_status(v: &CompanionView) -> CompanionStatus {
     if !v.companion.awake {
@@ -574,30 +730,15 @@ pub fn shown_status(v: &CompanionView) -> CompanionStatus {
     v.state.status
 }
 
-/// Its status line: "Working: Check-in", "Waiting for you", "Next check-in 8:00 AM", "Asleep".
+/// Its status line: "Working on: Compare shed kits", "Checking in", "Waiting for you",
+/// "Resting until 3:10 PM", "Next check-in 8:00 AM", "Paused".
 pub fn status_line(v: &CompanionView, now_ms: i64, chat_title: Option<&str>) -> String {
-    match shown_status(v) {
-        CompanionStatus::Asleep => "Asleep".to_owned(),
-        CompanionStatus::Waiting => "Waiting for you".to_owned(),
-        CompanionStatus::Working => match (v.work.as_ref().and_then(|w| w.doing.as_deref()), chat_title) {
-            (Some(d), _) => format!("Working on: {d}"),
-            (None, Some(t)) => format!("Working: {}", work_name(t, &v.companion.name)),
-            (None, None) => "Working".to_owned(),
-        },
-        CompanionStatus::Quiet => match v.state.next_wake {
-            Some(at) => format!("Quiet hours; next check-in {}", next_words(at, now_ms)),
-            None => "Quiet hours".to_owned(),
-        },
-        _ => match v.state.next_wake {
-            Some(at) => format!("Next check-in {}", next_words(at, now_ms)),
-            None => "Idle".to_owned(),
-        },
-    }
+    live(v, now_ms, chat_title, None).line
 }
 
 /// A work chat's title without the companion's name: "Wren · Check-in · Fri 8:00 AM" is
 /// "Check-in".
-fn work_name(title: &str, name: &str) -> String {
+pub(crate) fn work_name(title: &str, name: &str) -> String {
     let parts: Vec<&str> = title.split(" · ").collect();
     match parts.as_slice() {
         [who, what, ..] if who.eq_ignore_ascii_case(name) => (*what).to_owned(),
@@ -709,7 +850,7 @@ mod tests {
     fn status_lines_say_what_it_does() {
         let now = 1_700_000_000_000;
         let mut v = view("wren", CompanionState { status: CompanionStatus::Working, ..CompanionState::default() });
-        assert_eq!(status_line(&v, now, Some("Wren · Check-in · Fri 8:00 AM")), "Working: Check-in");
+        assert_eq!(status_line(&v, now, Some("Wren · Check-in · Fri 8:00 AM")), "Checking in");
         v.work = Some(byob_protocol::companions::WorkState {
             pace: byob_protocol::companions::Pace::Always,
             free: true,
@@ -726,12 +867,43 @@ mod tests {
         v.work = None;
         v.state = CompanionState { waiting: 1, ..CompanionState::default() };
         assert_eq!(status_line(&v, now, None), "Waiting for you");
+        assert_eq!(live(&v, now, None, Some("Run date")).line, "Waiting for you: Run date", "what it waits on, when known");
         v.state = CompanionState::default();
         v.companion.awake = false;
-        assert_eq!(status_line(&v, now, None), "Asleep");
+        assert_eq!(status_line(&v, now, None), "Paused");
         v.companion.awake = true;
         v.state.next_wake = Some(now + 60_000);
         assert!(status_line(&v, now, None).starts_with("Next check-in "));
+    }
+
+    /// Between runs of its own work it rests until a time, and says what's next; a reason
+    /// it can't work reads as words, not the engine's note.
+    #[test]
+    fn resting_says_until_when_and_what_next() {
+        let now = 1_700_000_000_000;
+        let mut v = view("wren", CompanionState::default());
+        let work = |note: &str, next: Option<i64>| byob_protocol::companions::WorkState {
+            pace: byob_protocol::companions::Pace::Always,
+            free: true,
+            doing: None,
+            next,
+            runs_today: 0,
+            tokens_today: 0,
+            run_budget: None,
+            token_budget: None,
+            held_today: 0,
+            note: note.into(),
+        };
+        v.work = Some(work("Resting", Some(now + 10 * 60_000)));
+        v.agenda = vec![byob_protocol::companions::AgendaItem { id: "a1".into(), title: "Site inputs".into(), ..Default::default() }];
+        let l = live(&v, now, None, None);
+        assert_eq!(l.tone, Tone::Resting);
+        assert!(l.line.starts_with("Resting until "), "{l:?}");
+        assert_eq!(l.then, "Then: Site inputs");
+        v.work = Some(work("Out of budget for today", None));
+        assert_eq!(live(&v, now, None, None).line, "Done for today: its budget is used up");
+        v.work = Some(work("Your turn goes first", None));
+        assert_eq!(live(&v, now, None, None).line, "Letting your chats go first");
     }
 
     #[test]

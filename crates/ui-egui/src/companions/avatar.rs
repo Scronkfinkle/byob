@@ -178,7 +178,16 @@ pub fn paint(p: &egui::Painter, r: Rect, look: &Look, name: &str, status: Option
 
 /// A companion's avatar, `size` points square, with its status ring; hover shows its name.
 pub fn avatar(ui: &mut Ui, look: &Look, name: &str, size: f32, status: Option<CompanionStatus>) -> Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    sensed(ui, look, name, size, status, Sense::click())
+}
+
+/// [`avatar`] that takes no clicks (on a card that opens on a click anywhere).
+pub fn face(ui: &mut Ui, look: &Look, name: &str, size: f32, status: Option<CompanionStatus>) -> Response {
+    sensed(ui, look, name, size, status, Sense::hover())
+}
+
+fn sensed(ui: &mut Ui, look: &Look, name: &str, size: f32, status: Option<CompanionStatus>, sense: Sense) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(size, size), sense);
     if ui.is_rect_visible(r) {
         let v = ui.visuals();
         let (accent, attention) = (v.selection.bg_fill, v.warn_fg_color);
@@ -189,6 +198,32 @@ pub fn avatar(ui: &mut Ui, look: &Look, name: &str, size: f32, status: Option<Co
         }
     }
     resp
+}
+
+/// Several avatars overlapping (a room's members), each `size` points, with a ring of the
+/// page's color between them; hover names them all.
+pub fn stack(ui: &mut Ui, t: &crate::theme::Tokens, people: &[(Look, String, CompanionStatus)], size: f32) -> Response {
+    let step = size * 0.68;
+    #[allow(clippy::cast_precision_loss)] // a handful
+    let w = if people.is_empty() { size } else { size + step * (people.len() - 1) as f32 };
+    let (r, resp) = ui.allocate_exact_size(vec2(w, size), Sense::hover());
+    if ui.is_rect_visible(r) {
+        let bg = crate::form::card_fill(t);
+        let time = ui.input(|i| i.time);
+        // The first on top: drawn last.
+        for (i, (look, name, status)) in people.iter().enumerate().rev() {
+            #[allow(clippy::cast_precision_loss)]
+            let at = Rect::from_min_size(pos2(r.left() + step * i as f32, r.top()), vec2(size, size));
+            ui.painter().circle_filled(at.center(), size / 2.0 + 1.5, bg);
+            let status = matches!(status, CompanionStatus::Working | CompanionStatus::Waiting | CompanionStatus::Asleep).then_some(*status);
+            paint(ui.painter(), at, look, name, status, t.accent, t.warning, time);
+        }
+        if people.iter().any(|p| p.2 == CompanionStatus::Working) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    }
+    let names: Vec<&str> = people.iter().map(|p| p.1.as_str()).collect();
+    resp.on_hover_text(names.join(", "))
 }
 
 #[cfg(test)]

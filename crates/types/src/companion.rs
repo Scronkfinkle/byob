@@ -21,6 +21,19 @@ pub mod words {
     pub const TITLE_MANY: &str = "Companions";
     pub const ROOM: &str = "room";
     pub const TITLE_ROOM: &str = "Room";
+    /// How a companion is doing, as the window, the sidebar and the tray say it.
+    pub const WORKING_ON: &str = "Working on";
+    pub const WORKING: &str = "Working";
+    pub const WAITING: &str = "Waiting for you";
+    pub const NEEDS_YOU: &str = "Needs you";
+    pub const RESTING: &str = "Resting";
+    pub const PAUSED: &str = "Paused";
+    pub const QUIET: &str = "Quiet hours";
+    /// The parts of a companion's page: what waits for you, what it found, what it does next,
+    /// and everything it did.
+    pub const FOUND: &str = "Found for you";
+    pub const UP_NEXT: &str = "Up next";
+    pub const HISTORY: &str = "Everything it did";
 }
 
 /// Most companions one byob keeps.

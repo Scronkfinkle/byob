@@ -226,6 +226,7 @@ fn record(e: &mut Engine, id: &str, chat: &str, entry: u64, signal: &str, text: 
             body: cut(text.trim(), 300),
             chat: Some(chat.to_owned()),
             status: Some(signal.to_owned()),
+            entry: None,
         },
     );
     Ok(())
@@ -345,6 +346,7 @@ fn fold(e: &mut Engine, id: &str, chat: &str, entry: u64, signal: &str, text: &s
                 body: cut(&body, 300),
                 chat: Some(chat.to_owned()),
                 status: Some(new_signal.clone()),
+                entry: None,
             },
         );
     }
@@ -551,6 +553,7 @@ pub(crate) fn on_turn_finished(e: &mut Engine, outcome: &WakeOutcome) {
                 body: "Nothing new to keep.".into(),
                 chat: Some(outcome.chat.clone()),
                 status: None,
+                entry: None,
             },
         );
         return;

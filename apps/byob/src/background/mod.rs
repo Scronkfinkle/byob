@@ -478,6 +478,7 @@ impl Background {
                 name: v.companion.name.clone(),
                 status: if v.companion.awake { v.state.status } else { CompanionStatus::Asleep },
                 waiting: v.state.waiting,
+                doing: v.work.as_ref().and_then(|w| w.doing.clone()),
             })
             .collect();
         let attention = self.engine.routines.iter().any(|v| v.last_run.as_ref().is_some_and(|r| r.status == RunStatus::Waiting))
@@ -950,7 +951,10 @@ mod tests {
 
         // The tray: Wren, one waiting, the dot.
         let menu = bg.menu();
-        assert_eq!(menu.companions, vec![tray::TrayCompanion { id: "wren".into(), name: "Wren".into(), status: CompanionStatus::Waiting, waiting: 1 }]);
+        assert_eq!(
+            menu.companions,
+            vec![tray::TrayCompanion { id: "wren".into(), name: "Wren".into(), status: CompanionStatus::Waiting, waiting: 1, doing: None }]
+        );
         assert_eq!(menu.waiting_label().as_deref(), Some("1 waiting for you"));
         assert!(menu.attention);
         // "1 waiting for you" opens the chat that waits; Talk its home chat.

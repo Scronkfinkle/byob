@@ -177,8 +177,9 @@ fn an_empty_home_chat_introduces_its_companion() {
     );
 }
 
-/// The engine's list fills the page: a card each with its status line, Talk and Check in
-/// now; a card opens the companion's page with its tabs.
+/// The engine's list fills the page: a card each with what it's doing and one action (Talk),
+/// rooms as cards; a card opens the companion's page: what it's doing now, Talk and Check
+/// in now, its tabs; everything it did, folded, in plain words, opens its chat.
 #[test]
 fn the_page_lists_companions_and_opens_one() {
     let ctx = egui::Context::default();
@@ -187,32 +188,46 @@ fn the_page_lists_companions_and_opens_one() {
     assert!(app.open_panel("companions"));
     let page = texts(&ctx, &mut app, 1100.0, vec![]);
     assert_eq!(app.page, Page::Companions);
-    for want in ["Wren", "Robin", "Next check-in", "Working", "Talk", "Check in now", "New companion", "Rooms", "Garden", "Edit members"] {
+    for want in ["Wren", "Robin", "Next check-in", "Working", "Talk", "New companion", "Rooms", "Garden", "Wren answers first", "Open"] {
+        assert!(has(&page, want), "{want}: {:?}", names(&page));
+    }
+    assert!(!has(&page, "Edit members") && !has(&page, "Check in now"), "one action a card: {:?}", names(&page));
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Talk");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "home-robin")), "Talk opens its home chat");
+    app.open_companions(None);
+    let page = click_text(&ctx, &mut app, 1100.0, "Wren");
+    assert_eq!(app.page, Page::Companions, "{:?}", names(&page));
+    assert_eq!(app.companions.view, View::Companion("wren".into()));
+    let asked = sent(&fake);
+    assert!(asked.iter().any(|m| matches!(m, ClientMsg::ListCompanionActivity { id, before: None } if id == "wren")), "its activity is asked for");
+    assert!(asked.iter().any(|m| matches!(m, ClientMsg::ListCompanionFound { id } if id == "wren")), "and what it found");
+    for want in ["Overview", "Goals", "Watches", "What it has learned", "Settings", "Talk", "Check in now", "Found for you", "Up next", "Everything Wren did"] {
         assert!(has(&page, want), "{want}: {:?}", names(&page));
     }
     sent(&fake);
     click_text(&ctx, &mut app, 1100.0, "Check in now");
     assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::WakeCompanion { .. })));
-    let page = click_text(&ctx, &mut app, 1100.0, "Wren");
-    assert_eq!(app.companions.view, View::Companion("wren".into()));
-    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::ListCompanionActivity { id, before: None } if id == "wren")), "its activity is asked for");
-    for want in ["Activity", "Goals", "Watches", "What it has learned", "Settings", "Pause"] {
-        assert!(has(&page, want), "{want}: {:?}", names(&page));
-    }
-    // Its activity arrives; an item opens its chat.
+    // Its activity arrives: folded until asked for, then in plain words; a line opens its chat.
+    let item = |at: i64, kind: &str, title: &str| byob_protocol::ActivityItem {
+        at,
+        kind: kind.into(),
+        title: title.into(),
+        chat: Some("work-1".into()),
+        ..Default::default()
+    };
+    let now = sidebar::now_ms();
     fake.inbox.lock().unwrap().push(ServerMsg::CompanionActivity {
         companion: "wren".into(),
-        items: vec![byob_protocol::ActivityItem {
-            at: sidebar::now_ms(),
-            kind: "reported".into(),
-            title: "Club work day Sat".into(),
-            chat: Some("work-1".into()),
-            ..Default::default()
-        }],
+        items: vec![item(now, "reported", "Club work day Sat"), item(now - 1000, "woke", "Wren woke: it's time for your check-in")],
     });
-    texts(&ctx, &mut app, 1100.0, vec![]);
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(!has(&page, "Checked in"), "folded: {:?}", names(&page));
+    let page = click_text(&ctx, &mut app, 1100.0, "Everything Wren did");
+    assert!(has(&page, "Checked in") && has(&page, "Told you: Club work day Sat"), "{:?}", names(&page));
+    assert!(!page.iter().any(|(t, _)| t.contains("woke")), "in plain words: {:?}", names(&page));
     sent(&fake);
-    click_text(&ctx, &mut app, 1100.0, "Club work day Sat");
+    click_text(&ctx, &mut app, 1100.0, "Checked in");
     assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "work-1")));
     // Goals: its progress shows; a changed goal saves.
     app.open_companions(Some("wren"));
@@ -394,9 +409,29 @@ fn mentions_complete_member_names_in_a_room() {
     app.set_draft("hi @wr");
     let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
     assert!(has(&drawn, "@Wren") && !has(&drawn, "@Robin"), "{:?}", names(&drawn));
-    assert!(has(&drawn, "Edit members"), "the room's header");
     click_text(&ctx, &mut app, 1100.0, "@Wren");
     assert_eq!(app.input, "hi @Wren ");
+}
+
+/// A room's header shows its members' faces and who answers (no "Edit members" link: that's
+/// in the title's menu); its footer says who answers instead of a folder, a model and
+/// approvals, which mean nothing there (each member answers with its own).
+#[test]
+fn a_rooms_header_and_footer_say_who_answers() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    open_chat(&fake, summary("plain", "Plain", None), vec![]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let plain = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&plain, "No folder") && has(&plain, "yet-another-extremely-long-model-name"), "an ordinary chat: {:?}", names(&plain));
+    open_chat(&fake, summary("room-chat", "Garden", Some("room:garden")), vec![]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let drawn = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(has(&drawn, "Wren answers unless you @mention someone"), "{:?}", names(&drawn));
+    assert!(has(&drawn, "Wren answers; or @Wren, @Robin"), "{:?}", names(&drawn));
+    for not in ["Edit members", "No folder", "yet-another-extremely-long-model-name"] {
+        assert!(!has(&drawn, not), "{not}: {:?}", names(&drawn));
+    }
 }
 
 /// A companion's watches aren't on the Routines page (they're on its page), and its
@@ -463,12 +498,177 @@ fn on_a_phone_the_page_is_full_screen() {
     app.open_companions(None);
     app.sidebar.set_open(false);
     let page = texts(&ctx, &mut app, 400.0, vec![]);
-    assert!(has(&page, "← Chat") && has(&page, "Wren") && has(&page, "Check in now"), "{:?}", names(&page));
+    assert!(has(&page, "← Chat") && has(&page, "Wren") && has(&page, "Talk"), "{:?}", names(&page));
     assert!(!has(&page, "Search"), "no chat list beside it");
-    let card = page.iter().find(|(t, _)| t == "Check in now").map(|(_, r)| *r);
+    let card = page.iter().find(|(t, _)| t == "Talk").map(|(_, r)| *r);
     assert!(card.is_some_and(|r| r.right() <= 400.0), "inside the screen: {card:?}");
+    // A companion's page: its actions and what needs you stay inside the screen too.
+    let mut w = wren();
+    w.state.waiting = 1;
+    fake_list(&_fake, vec![w, robin()]);
+    texts(&ctx, &mut app, 400.0, vec![]);
+    app.companions.apply(&waiting_event(7, "Send an email to the club"), false);
+    app.open_companions(Some("wren"));
+    let page = texts(&ctx, &mut app, 400.0, vec![]);
+    for want in ["Allow", "Deny", "Check in now", "Talk"] {
+        let r = page.iter().find(|(t, _)| t == want).map(|(_, r)| *r);
+        assert!(r.is_some_and(|r| r.right() <= 400.0), "{want} inside the screen: {r:?} {:?}", names(&page));
+    }
+    click_text(&ctx, &mut app, 400.0, "← Companions");
     click_text(&ctx, &mut app, 400.0, "← Chat");
     assert_eq!(app.page, Page::Chat);
+}
+
+fn fake_list(fake: &Fake, items: Vec<CompanionView>) {
+    fake.inbox.lock().unwrap().push(ServerMsg::Companions { items, rooms: vec![garden()] });
+}
+
+/// As the engine says it: who waits in the title, the step in the body.
+fn waiting_event(step: u64, what: &str) -> ServerMsg {
+    ServerMsg::CompanionEvent {
+        companion: "wren".into(),
+        name: "Wren".into(),
+        chat: Some("work-7".into()),
+        kind: CompanionEventKind::Waiting,
+        title: "Wren is waiting for you".into(),
+        body: what.into(),
+        step: Some(step),
+    }
+}
+
+/// What needs you leads its page: what it waits on (in its status too), answered right there
+/// with Allow or Deny; a question it asked, answered in its chat or set aside.
+#[test]
+fn what_needs_you_is_answered_on_its_page() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    let mut w = wren();
+    w.state.waiting = 1;
+    fake_list(&fake, vec![w, robin()]);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    fake.inbox.lock().unwrap().push(waiting_event(7, "Send an email to the club"));
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    let question = byob_protocol::ActivityItem {
+        at: sidebar::now_ms() - 60_000,
+        kind: "question".into(),
+        title: "Which Saturday suits you?".into(),
+        body: "The club has two work days.".into(),
+        chat: Some("home-wren".into()),
+        entry: Some(12),
+        ..Default::default()
+    };
+    fake.inbox.lock().unwrap().push(ServerMsg::CompanionFound { companion: "wren".into(), items: vec![question] });
+    app.open_companions(Some("wren"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    for want in
+        ["Needs you", "Waiting for you: Send an email to the club", "Send an email to the club", "Allow", "Deny", "Wren asks: Which Saturday suits you?"]
+    {
+        assert!(has(&page, want), "{want}: {:?}", names(&page));
+    }
+    sent(&fake);
+    let page = click_text(&ctx, &mut app, 1100.0, "Allow");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::Approve { step: 7, answer: byob_protocol::ApprovalAnswer::Allow })));
+    assert!(!has(&page, "Allow"), "answered: the row goes at once: {:?}", names(&page));
+    click_text(&ctx, &mut app, 1100.0, "Answer");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "home-wren")), "Answer goes to its chat");
+    app.open_companions(Some("wren"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(!has(&page, "Needs you"), "answered, the question is set aside: {:?}", names(&page));
+}
+
+/// What it found for you, newest first, with thumbs (feedback on its message in your chat)
+/// and Open in chat; what it does next, with Not interested and Done; what it's doing now.
+#[test]
+fn its_page_shows_what_it_found_and_does_next() {
+    let ctx = egui::Context::default();
+    let (fake, mut app) = with_companions(&ALL);
+    let mut w = wren();
+    w.state.status = CompanionStatus::Working;
+    w.state.chat = Some("work-9".into());
+    w.agenda = vec![
+        byob_protocol::companions::AgendaItem {
+            id: "a1".into(),
+            title: "Compare shed kits".into(),
+            why: "You want a shed by spring".into(),
+            from: "goal".into(),
+            status: byob_protocol::companions::AgendaStatus::Doing,
+            findings: "Two fit the slab".into(),
+            ..Default::default()
+        },
+        byob_protocol::companions::AgendaItem { id: "a2".into(), title: "Site inputs".into(), ..Default::default() },
+    ];
+    w.work = Some(byob_protocol::companions::WorkState {
+        pace: byob_protocol::companions::Pace::Always,
+        free: true,
+        doing: Some("Compare shed kits".into()),
+        next: None,
+        runs_today: 3,
+        tokens_today: 120_000,
+        run_budget: None,
+        token_budget: None,
+        held_today: 0,
+        note: String::new(),
+    });
+    fake_list(&fake, vec![w, robin()]);
+    let found = byob_protocol::ActivityItem {
+        at: sidebar::now_ms() - 3_600_000,
+        kind: "finding".into(),
+        title: "Two shed kits under budget".into(),
+        body: "Both fit the slab by the fence.".into(),
+        chat: Some("home-wren".into()),
+        entry: Some(12),
+        ..Default::default()
+    };
+    fake.inbox.lock().unwrap().push(ServerMsg::CompanionFound { companion: "wren".into(), items: vec![found] });
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    app.open_companions(Some("wren"));
+    let page = texts(&ctx, &mut app, 1100.0, vec![]);
+    for want in [
+        "Working on: Compare shed kits",
+        "Then: Site inputs",
+        "Watch it work",
+        "Finding",
+        "Two shed kits under budget",
+        "Both fit the slab by the fence.",
+        "Open in chat",
+        "Compare shed kits (working on it)",
+        "From its goals: You want a shed by spring",
+        "So far: Two fit the slab",
+        "Not interested",
+        "Always working",
+    ] {
+        assert!(has(&page, want), "{want}: {:?}", names(&page));
+    }
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, regular::THUMBS_UP);
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::Feedback { chat, entry: 12, signal, .. } if chat == "home-wren" && signal == "up")));
+    click_text(&ctx, &mut app, 1100.0, "Open in chat");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "home-wren")));
+    app.open_companions(Some("wren"));
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Not interested");
+    assert!(
+        sent(&fake)
+            .iter()
+            .any(|m| matches!(m, ClientMsg::SetAgendaItem { item, status: byob_protocol::companions::AgendaStatus::Dropped, .. } if item == "a2"))
+    );
+    click_text(&ctx, &mut app, 1100.0, "Watch it work");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::OpenChat { id } if id == "work-9")));
+}
+
+/// A script (or a screenshot) opens a companion's page at a tab.
+#[test]
+fn a_companions_page_opens_at_a_tab() {
+    let ctx = egui::Context::default();
+    let (_fake, mut app) = with_companions(&ALL);
+    texts(&ctx, &mut app, 1100.0, vec![]);
+    assert!(app.open_panel("companion:wren:settings"));
+    assert_eq!((app.companions.view.clone(), app.companions.tab), (View::Companion("wren".into()), Tab::Settings));
+    assert!(app.open_panel("companion:wren:history"));
+    assert!(app.companions.tab == Tab::Overview && app.companions.history_open);
+    assert!(!app.open_panel("companion:wren:nonsense"));
+    assert!(!app.open_panel("companion:nobody:goals"));
 }
 
 /// Regression: a paused companion's card and page still offered Check in now (it looked
@@ -483,10 +683,13 @@ fn a_paused_companion_offers_no_check_in_now() {
     texts(&ctx, &mut app, 1100.0, vec![]);
     assert!(app.open_panel("companions"));
     let page = texts(&ctx, &mut app, 1100.0, vec![]);
-    assert_eq!(page.iter().filter(|(t, _)| t == "Check in now").count(), 1, "only Robin's: {:?}", names(&page));
+    assert!(has(&page, "Paused") && has(&page, "Resume"), "its card offers Resume: {:?}", names(&page));
     app.open_companions(Some("wren"));
     let page = texts(&ctx, &mut app, 1100.0, vec![]);
-    assert!(has(&page, "Wake") && !page.iter().any(|(t, _)| t == "Check in now"), "{:?}", names(&page));
+    assert!(has(&page, "Paused") && has(&page, "Resume") && !page.iter().any(|(t, _)| t == "Check in now"), "{:?}", names(&page));
+    sent(&fake);
+    click_text(&ctx, &mut app, 1100.0, "Resume");
+    assert!(sent(&fake).iter().any(|m| matches!(m, ClientMsg::SetCompanionAwake { awake: true, .. })));
 }
 
 /// Deleting a companion can take everything of it (notes, history, files and chats); then

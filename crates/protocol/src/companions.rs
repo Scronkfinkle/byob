@@ -36,6 +36,12 @@ pub const CAP_COMPANIONS: &str = "companions";
 /// [`CompanionView::agenda`] and [`CompanionView::work`] and takes
 /// [`crate::ClientMsg::SetAgendaItem`].
 pub const CAP_COMPANION_WORK: &str = "companion_work";
+/// Cap (13.27+): the engine keeps what each companion posted for the user apart from its
+/// activity (so a busy day doesn't push it out) and answers
+/// [`crate::ClientMsg::ListCompanionFound`] with [`crate::ServerMsg::CompanionFound`].
+pub const CAP_COMPANION_FOUND: &str = "companion_found";
+/// Most items in one [`crate::ServerMsg::CompanionFound`].
+pub const MAX_FOUND_ITEMS: usize = 30;
 /// Cap: the engine takes [`crate::ClientMsg::Feedback`].
 pub const CAP_COMPANION_FEEDBACK: &str = "companion_feedback";
 /// Cap: the engine takes [`crate::ClientMsg::SaveRoom`] and [`crate::ClientMsg::DeleteRoom`].
@@ -174,6 +180,9 @@ pub struct ActivityItem {
     /// How it ended (open), for wakes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// The message it posted in `chat` (13.27+; a posted update's), for feedback on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<u64>,
 }
 
 /// What a [`crate::ServerMsg::CompanionEvent`] is about.
@@ -228,7 +237,10 @@ pub(crate) fn check_sizes(msg: &ClientMsg) -> Result<(), String> {
     let id = |s: &str| if id_ok(s) { Ok(()) } else { Err(format!("{:?} isn't a {} id", s.chars().take(80).collect::<String>(), words::ONE)) };
     match msg {
         ClientMsg::SaveCompanion { companion } => companion.clone().validated().map(|_| ()),
-        ClientMsg::DeleteCompanion { id: i, .. } | ClientMsg::SetCompanionAwake { id: i, .. } | ClientMsg::ListCompanionActivity { id: i, .. } => id(i),
+        ClientMsg::DeleteCompanion { id: i, .. }
+        | ClientMsg::SetCompanionAwake { id: i, .. }
+        | ClientMsg::ListCompanionActivity { id: i, .. }
+        | ClientMsg::ListCompanionFound { id: i } => id(i),
         ClientMsg::WakeCompanion { id: i, text } => {
             id(i)?;
             if text.chars().count() > MAX_WAKE_TEXT_CHARS { Err("what you ask is too long".into()) } else { Ok(()) }
@@ -279,6 +291,7 @@ mod tests {
             ClientMsg::SaveRoom { room: room.clone() },
             ClientMsg::DeleteRoom { id: "garden".into() },
             ClientMsg::SetAgendaItem { companion: "wren".into(), item: "a1".into(), status: AgendaStatus::Dropped },
+            ClientMsg::ListCompanionFound { id: "wren".into() },
         ];
         for m in msgs {
             assert!(m.check_sizes().is_ok(), "{}", m.to_json());
@@ -343,6 +356,17 @@ mod tests {
                 body: "Send an email to the club".into(),
                 step: Some(7),
             },
+            ServerMsg::CompanionFound {
+                companion: "wren".into(),
+                items: vec![ActivityItem {
+                    at: 6,
+                    kind: "finding".into(),
+                    title: "Two shed kits under budget".into(),
+                    chat: Some("c1".into()),
+                    entry: Some(12),
+                    ..ActivityItem::default()
+                }],
+            },
         ];
         for m in server {
             let json = serde_json::to_string(&m).unwrap();
@@ -373,6 +397,7 @@ mod tests {
             ClientMsg::SaveRoom { room: Room { name: "R".into(), members: (0..10).map(|i| format!("c{i}")).collect(), ..Room::default() } },
             ClientMsg::DeleteRoom { id: String::new() },
             ClientMsg::SetAgendaItem { companion: "wren".into(), item: "../a1".into(), status: AgendaStatus::Done },
+            ClientMsg::ListCompanionFound { id: "../wren".into() },
         ] {
             assert!(m.check_sizes().is_err(), "{m:?}");
         }
@@ -409,7 +434,7 @@ mod tests {
     fn a_13_24_engine_leaves_the_caps_off() {
         let old: crate::Welcome = serde_json::from_str(r#"{"protocol":13,"minor":24,"caps":["views","plugin_channel","routines","phone","steer"]}"#).unwrap();
         let ours = crate::version::client_caps();
-        for cap in [CAP_COMPANIONS, CAP_COMPANION_FEEDBACK, CAP_ROOMS, CAP_COMPANION_WORK] {
+        for cap in [CAP_COMPANIONS, CAP_COMPANION_FEEDBACK, CAP_ROOMS, CAP_COMPANION_WORK, CAP_COMPANION_FOUND] {
             assert!(ours.iter().any(|c| c == cap), "{cap}");
             assert!(!crate::version::shared(&ours, &old.caps, cap), "{cap}");
             assert!(crate::version::shared(&ours, &crate::Welcome::current().caps, cap), "{cap}");

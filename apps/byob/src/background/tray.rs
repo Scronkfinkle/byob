@@ -9,7 +9,7 @@
 //! - macOS and Windows: tray-icon on the main thread (made from `App::logic`, inside the
 //!   event loop); its clicks come through its global handlers onto the [`Bus`].
 
-use byob_protocol::companions::CompanionStatus;
+use byob_protocol::companions::{CompanionStatus, words};
 
 use super::{Bus, Event};
 
@@ -63,17 +63,25 @@ pub struct TrayCompanion {
     pub status: CompanionStatus,
     /// Approvals it waits on.
     pub waiting: u32,
+    /// What it works on now, if it works on an item of its own.
+    pub doing: Option<String>,
 }
 
 impl TrayCompanion {
-    /// Its submenu's label: its name, and whether it waits or sleeps.
+    /// Its submenu's label: its name, and how it's doing ("needs you", "working on …",
+    /// "paused"; resting says nothing).
     pub fn label(&self) -> String {
-        match self.status {
-            _ if self.waiting > 0 => format!("{} · waiting for you", self.name),
-            CompanionStatus::Working => format!("{} · working", self.name),
-            CompanionStatus::Asleep => format!("{} · paused", self.name),
-            _ => self.name.clone(),
-        }
+        let how = match self.status {
+            _ if self.waiting > 1 => format!("{} ({})", words::NEEDS_YOU.to_lowercase(), self.waiting),
+            _ if self.waiting > 0 => words::NEEDS_YOU.to_lowercase(),
+            CompanionStatus::Working => match &self.doing {
+                Some(d) => format!("{} {}", words::WORKING_ON.to_lowercase(), short_words(d, 40)),
+                None => words::WORKING.to_lowercase(),
+            },
+            CompanionStatus::Asleep => words::PAUSED.to_lowercase(),
+            _ => return self.name.clone(),
+        };
+        format!("{} · {how}", self.name)
     }
 
     /// Whether it may check in now (not while paused).
@@ -81,10 +89,16 @@ impl TrayCompanion {
         self.status != CompanionStatus::Asleep
     }
 
-    /// Pause or Wake.
+    /// Pause or Resume.
     pub fn toggle_label(&self) -> &'static str {
-        if self.status == CompanionStatus::Asleep { "Wake" } else { "Pause" }
+        if self.status == CompanionStatus::Asleep { "Resume" } else { "Pause" }
     }
+}
+
+/// `s` in at most `max` characters (an ellipsis when cut).
+fn short_words(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= max { s.to_owned() } else { format!("{}…", s.chars().take(max.saturating_sub(1)).collect::<String>().trim_end()) }
 }
 
 impl Menu {
@@ -519,16 +533,19 @@ mod tests {
     /// wait, all together.
     #[test]
     fn the_menu_lists_companions_and_the_waiting_count() {
-        let c = |id: &str, status, waiting| TrayCompanion { id: id.into(), name: id.to_uppercase(), status, waiting };
+        let c = |id: &str, status, waiting| TrayCompanion { id: id.into(), name: id.to_uppercase(), status, waiting, doing: None };
+        let mut working = c("ada", CompanionStatus::Working, 0);
+        working.doing = Some("Compare two shed kits that fit the slab by the fence".into());
         let menu = Menu {
-            companions: vec![c("wren", CompanionStatus::Waiting, 2), c("robin", CompanionStatus::Asleep, 0), c("finch", CompanionStatus::Idle, 1)],
+            companions: vec![c("wren", CompanionStatus::Waiting, 2), c("robin", CompanionStatus::Asleep, 0), c("finch", CompanionStatus::Idle, 1), working],
             ..Menu::default()
         };
         assert_eq!(menu.waiting(), 3);
         assert_eq!(menu.waiting_label().as_deref(), Some("3 waiting for you"));
-        assert_eq!(menu.companions[0].label(), "WREN · waiting for you");
-        assert_eq!((menu.companions[1].label().as_str(), menu.companions[1].toggle_label()), ("ROBIN · paused", "Wake"));
+        assert_eq!(menu.companions[0].label(), "WREN · needs you (2)");
+        assert_eq!((menu.companions[1].label().as_str(), menu.companions[1].toggle_label()), ("ROBIN · paused", "Resume"));
         assert_eq!((menu.companions[2].toggle_label()), "Pause");
+        assert_eq!(menu.companions[3].label(), "ADA · working on Compare two shed kits that fit the slab…", "what it works on, short");
         assert_eq!(Menu::default().waiting_label(), None, "nothing waits: no item");
     }
 

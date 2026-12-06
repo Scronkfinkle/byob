@@ -350,7 +350,8 @@ start at login and nothing else):
   zone) Reported, Message and Waiting notes are held, the tray's dot is on, and a minute's
   `Tick` shows each companion's as one summary ("Wren: 2 updates") once they end.
   `Companions` fill the tray's Companions ▸ (`tray::TrayCompanion`: Talk opens its home chat,
-  Check in now sends `WakeCompanion`, Pause/Wake `SetCompanionAwake`), the "N waiting for
+  Check in now sends `WakeCompanion`, Pause/Resume `SetCompanionAwake`; its label says how it is:
+  needs you, working on what, paused), the "N waiting for
   you" item (opens the first waiting chat) and the attention dot; their names answer another
   launch's `wake <name>` (`Bus::find_companion`, `byob --check-in NAME`).
 - **One byob per data folder.** `<data>/instance.lock` is held with an OS file lock
@@ -799,13 +800,21 @@ plugin. Switched off, the feature is hidden and nothing gets looser. The user's 
   message, at most 60 an hour per plugin) that starts the routines and watches waiting on
   `Trigger::Plugin`; and manifest `triggers` (at most 16), offered in the routine editor.
 - **The client** (`crates/ui-egui/src/companions/`, wasm-safe; every noun from
-  `byob_types::companion::words`). `Companions` keeps the engine's list, the activity asked for,
-  the steps waiting (from `CompanionEvent` Waiting, and `CompanionState.waiting` for steps no
-  event here named) and which companions did something unseen. `Page::Companions` (deep links
-  `companions`, `companion:<id>`, `companion-new`; `room:<id>` opens a room's chat) is the list
-  ("Waiting for you", cards, rooms) and a companion's page (`page.rs`: Activity paged by
-  `before` in `activity.rs`, Goals and Settings as one draft in `settings.rs`, Watches are the
-  routines it owns, opened in the routines editor), the New flow (`new.rs`: Look, Purpose,
+  `byob_types::companion::words`, status words included). `Companions` keeps the engine's
+  list, the activity asked for, what each found (`CompanionFound`, cap `companion_found`: the
+  engine keeps what a companion posts for the user in `found.jsonl`, apart from its activity,
+  so a busy day of its own work doesn't push it out; older engines: the `posted_*` lines of
+  its activity), the steps waiting (from `CompanionEvent` Waiting, and
+  `CompanionState.waiting` for steps no event here named) and which companions did something
+  unseen. `companions::live` turns a view into what it's doing now ("Working on: …",
+  "Resting until 3:10 PM", "Waiting for you: Run date", "Paused") for the page, its cards,
+  the sidebar and its chat's header. `Page::Companions` (deep links `companions`,
+  `companion:<id>`, `companion:<id>:<tab>`, `companion-new`; `room:<id>` opens a room's chat)
+  is the list (Needs you with Allow and Deny, cards, rooms as cards) and a companion's page
+  (`page.rs`: what it's doing now; Overview with Needs you, Found for you, Up next and,
+  folded, Everything it did, which `activity.rs` tells as one plain line a run; Goals and
+  Settings as one draft in `settings.rs`, Watches are the routines it owns, opened in the
+  routines editor), the New flow (`new.rs`: Look, Purpose,
   Freedom and reach, Summary; a check-in time other than 8:00 moves its Check-in watch once
   listed) and the room form (`rooms.rs`, with @mention completion for the composer).
   `avatar::avatar(ui, look, name, size, status)` draws every avatar (shape, color from the

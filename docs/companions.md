@@ -69,8 +69,7 @@ never removed, and if you delete it, it gets a new, empty one.
 
 - **Check-in.** Every companion checks in each morning at **8:00** (in its time zone). It's
   on by default; change the time or turn it off on its **Watches** tab, like any routine.
-  **Check in now** (on its card, its page, the tray, or `byob --check-in NAME`) wakes it at
-  once.
+  **Check in now** (on its page, the tray, or `byob --check-in NAME`) wakes it at once.
 - **Watches** are routines of its own: "look at the overnight test results at 7:00", or one a
   plugin's trigger starts. Ask for one in its chat and it makes one (never with more freedom
   than the companion itself), or press **Add watch** on its Watches tab. A companion's watches
@@ -96,8 +95,9 @@ its quiet hours, whenever it has nothing else going it starts its next piece of 
   nothing open it plans: it looks at its goals, what it has learned and (see below) your recent
   chats, and adds up to 3 items worth doing, or none. Then it works on the open item it has
   worked on least. An item still open after 6 runs is set aside. The agenda keeps at most 24
-  items (8 open at once); the oldest finished ones go first. On its page, **Its work** shows
-  the agenda: **Done**, **Drop** or **Open again** any item.
+  items (8 open at once); the oldest finished ones go first. On its page, **Up next** shows
+  the agenda, with why each item is there and what it found so far: **Done** or **Not
+  interested** (it drops the item) on any open one, and **Open again** on one done lately.
 - **Learn from my chats** (in Settings; on by default, and it stays on this computer). To
   find work worth doing, a planning run may read the titles and first lines of your recent
   ordinary chats (up to 12 from the last 30 days): never deleted ones, never other companions'
@@ -117,15 +117,15 @@ its quiet hours, whenever it has nothing else going it starts its next piece of 
   each one against your goals, what it learned from your feedback and what it told you lately,
   and holds back what assumes things you never told it, what you wouldn't care about, routine
   status updates and repeats. What passes is posted in its home chat and reaches you as its
-  Reach me says, even if its run is stopped afterwards; the rest stays quiet, on its page
-  (Activity, Its work). Your thumbs up and
-  down on what it posts steer this.
+  Reach me says, even if its run is stopped afterwards, and is listed under **Found for you**
+  on its page; the rest stays quiet (Everything it did, on its page). Your thumbs up and down
+  on what it posts, in its chat or under Found for you, steer this.
 - **Pace** (in Settings): **Always working**, **A few times a day** or **Only check-ins and
   watches**. The default follows its model: Always working when the model runs on this
   computer or your local network (it costs nothing per use), resting 2 minutes between runs;
   A few times a day (every 3 hours) when it is a hosted API or a `cli://` agent, which bill
   you. On a paid model its own work has a **day's budget** of its own: **6 runs** and
-  **300K tokens** by default (up to 200 runs and 50M tokens), shown on Its work and set in
+  **300K tokens** by default (up to 200 runs and 50M tokens), shown on its page and set in
   Settings; at either limit it stops for the day. What it hands to `delegate` counts too.
   Check-ins and watches don't use it.
 - **You come first.** A message of yours (anywhere in byob) stops its own work at once (the
@@ -144,10 +144,10 @@ its quiet hours, whenever it has nothing else going it starts its next piece of 
 - **Budget** (in Settings). Each wake may work for **20 minutes** by default (5 to 60; time
   spent waiting for you doesn't count); past it, byob stops it ("ran too long"). Each companion
   wakes at most **12 times a day** by default (up to 96); beyond that a wake is skipped and
-  noted in its Activity. Reflecting on feedback uses one of them.
-- **Pause** (on its page, or in the tray) stops what it's doing on its own now, and its
-  check-ins, watches and own work until you wake it again; you can still talk to it. While
-  paused it offers no Check in now.
+  noted in Everything it did. Reflecting on feedback uses one of them.
+- **Pause** (in the ⋯ menu on its page, or in the tray) stops what it's doing on its own now,
+  and its check-ins, watches and own work until you **Resume** it; you can still talk to it.
+  While paused it offers no Check in now.
 - At most two companions work on their own at once (apart from your routines, so neither holds
   the other up); one waiting for you doesn't count. One companion does one thing at a time, and
   the rest wait their turn.
@@ -221,8 +221,10 @@ too. **Notes never change what a companion may do**: only you change that, in it
 ## Rooms and hand-offs
 
 A **room** puts several companions (up to 6) in one chat with you. Make one on the Companions
-page; **Edit members** in the room chat's header changes who's in it and which one leads (Make
-lead).
+page; **Members…** in the room chat's title menu (or in the ⋯ menu on its card) changes who's
+in it and which one leads (Make lead). The room's header shows its members' faces and who
+answers; its footer has no folder, model or approvals, because each member answers with its
+own.
 
 - Write `@Wren` to ask Wren (type @ and the start of a name; Tab completes it). Name a few
   (`@wren and @ada ...`) and they answer one after the other, up to three; otherwise the room's
@@ -245,18 +247,34 @@ and coding subagents (`delegate`).
 ## The Companions page
 
 **Companions** in the sidebar (a dot when one waits for you or did something you haven't
-seen) opens the page:
+seen) opens the page. Under it, each companion says how it is at a glance: needs you,
+working, resting, quiet or paused.
 
-- **Waiting for you** on top: each step that waits for your answer, with Open.
-- A card for each companion: what it's doing or when it checks in next, **Talk** and **Check
-  in now**. Then your rooms.
-- A companion's page: **Talk**, **Check in now**, **Pause**, and tabs **Activity** (what it
-  did; a line opens its chat), **Its work** (what it works on, its day, its agenda),
-  **Goals**, **Watches**, **What it has learned** and **Settings** (model, computer, what it
-  may do alone and its "Always" tools, its own work, Reach me, quiet hours, budget, Delete).
+- **Needs you** on top: each step that waits for your answer, with **Allow**, **Deny** and
+  Open.
+- A card for each companion: what it's doing now ("Working on: …", "Resting until 3:10 PM",
+  "Waiting for you: …", "Paused") and what's next, and one action: **Talk**, **Review** when
+  it waits for you, **Resume** when paused. A click anywhere else opens its page. Then your
+  rooms, a card each with its members' faces and who answers first.
+- A companion's page leads with what it's doing now, in its own color (**Watch it work**
+  opens the chat it works in), with **Talk**, **Check in now** and a ⋯ menu (Pause or
+  Resume, Settings, Delete). Its **Overview** tab has:
+  - **Needs you**: what it waits on, answered right there, and questions it asked you
+    (**Answer** in its chat, or **Not now**);
+  - **Found for you**: what it posted for you, newest first, with thumbs up and down and
+    Open in chat;
+  - **Up next**: its agenda (see Its own work);
+  - **Everything it did**, folded: one line a run in plain words ("Looked at its watch
+    Clock check: nothing new"); a line opens its chat.
 
-The tray menu has **Companions** (Talk, Check in now, Pause or Wake for each) and "N waiting
-for you".
+  Beside it: **Goals**, **Watches**, **What it has learned** and **Settings** (model,
+  computer, what it may do alone and its "Always" tools, its own work, Reach me, quiet hours,
+  budget, Delete).
+
+A companion's chat shows what it's doing next to its name, and its title menu opens its page.
+
+The tray menu has **Companions** (each with how it is: needs you, working on …, paused; and
+Talk, Check in now, Pause or Resume) and "N waiting for you".
 
 ## From the command line
 

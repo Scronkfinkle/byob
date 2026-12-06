@@ -589,6 +589,12 @@ pub enum ClientMsg {
         item: String,
         status: companions::AgendaStatus,
     },
+    /// What a companion posted for the user (its findings, digests, questions), newest first
+    /// (13.27+, cap [`companions::CAP_COMPANION_FOUND`]); answered with
+    /// [`ServerMsg::CompanionFound`].
+    ListCompanionFound {
+        id: String,
+    },
     /// A message from a newer client this engine doesn't know (answered with a notice).
     #[serde(other)]
     Unknown,
@@ -748,6 +754,10 @@ pub enum ServerMsg {
     },
     /// Answer to [`ClientMsg::ListCompanionActivity`]: newest first.
     CompanionActivity { companion: String, items: Vec<ActivityItem> },
+    /// What a companion posted for the user, newest first (at most
+    /// [`companions::MAX_FOUND_ITEMS`]): the answer to [`ClientMsg::ListCompanionFound`], and
+    /// sent again whenever it posts something (13.27+, cap [`companions::CAP_COMPANION_FOUND`]).
+    CompanionFound { companion: String, items: Vec<ActivityItem> },
     /// A companion reported, waits for the user, failed, sent a message, handed off or
     /// learned (to every client with the cap; the desktop shows a notification). `step` is
     /// the approval it waits for (`Waiting`), answered with [`ClientMsg::Approve`].

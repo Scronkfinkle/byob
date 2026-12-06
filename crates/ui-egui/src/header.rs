@@ -82,6 +82,16 @@ enum ChatAction {
     Settings,
     Archive,
     Delete,
+    /// A companion's chat: its page.
+    Page,
+    /// A room's chat: who is in it.
+    Members,
+}
+
+/// The chat in view is a companion's or a room's.
+enum ChatKind {
+    Companion { id: String, name: String, live: crate::companions::Live },
+    Room { id: String, note: String, busy: bool },
 }
 
 /// A dialog the title's menu opened.
@@ -535,38 +545,35 @@ impl ByobApp {
         }
     }
 
-    /// Before the title of a companion's chat: its avatar and name (a click opens its page);
-    /// of a room's: its members' avatars, its name and Edit members. True when drawn.
-    fn companion_header(&mut self, ui: &mut egui::Ui, t: &theme::Tokens) -> bool {
+    /// Before the title of a companion's chat: its avatar (a click opens its page); of a
+    /// room's: its members' faces, overlapping. What the title's menu adds and what follows
+    /// the title, or `None` for another chat.
+    fn companion_header(&mut self, ui: &mut egui::Ui, t: &theme::Tokens) -> Option<ChatKind> {
         let origin = self.sidebar.current().and_then(|c| c.origin.clone());
         if let Some(v) = self.companions.of_origin(origin.as_deref()).cloned() {
             let status = crate::companions::shown_status(&v);
-            let a = crate::companions::avatar::avatar(ui, &v.companion.look, &v.companion.name, 22.0, Some(status));
-            let n = ui.add(egui::Label::new(egui::RichText::new(&v.companion.name).strong().color(t.text_strong)).sense(egui::Sense::click()));
-            let open = a.clicked() || n.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Its page: activity, goals, watches, settings").clicked();
-            ui.label(egui::RichText::new("·").color(t.text_faint));
-            if open {
+            let a = crate::companions::avatar::avatar(ui, &v.companion.look, &v.companion.name, 24.0, Some(status));
+            if a.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{}'s page", v.companion.name)).clicked() {
                 self.open_companions(Some(&v.companion.id));
             }
-            return true;
+            let title = v.state.chat.as_ref().and_then(|c| self.sidebar.chat_titles().get(c).cloned());
+            let waiting = self.companions.waiting.iter().find(|w| w.companion == v.companion.id).map(|w| w.title.clone());
+            let live = crate::companions::live(&v, crate::sidebar::now_ms(), title.as_deref(), waiting.as_deref());
+            return Some(ChatKind::Companion { id: v.companion.id.clone(), name: v.companion.name.clone(), live });
         }
-        let Some(r) = self.companions.room_of_origin(origin.as_deref()).cloned() else { return false };
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for m in &r.room.members {
-            if let Some(v) = self.companions.get(m).cloned() {
-                let status = crate::companions::shown_status(&v);
-                crate::companions::avatar::avatar(ui, &v.companion.look, &v.companion.name, 20.0, Some(status)).on_hover_text(&v.companion.name);
+        let r = self.companions.room_of_origin(origin.as_deref()).cloned()?;
+        let people = self.companions.people(&r.room.members);
+        crate::companions::avatar::stack(ui, t, &people, 22.0);
+        let lead = r.room.lead.as_deref().or(r.room.members.first().map(String::as_str)).and_then(|l| self.companions.get(l)).map(|v| v.companion.name.clone());
+        let note = if r.busy {
+            "Someone is answering…".to_owned()
+        } else {
+            match lead {
+                Some(l) if people.len() > 1 => format!("{l} answers unless you @mention someone"),
+                _ => String::new(),
             }
-        }
-        ui.spacing_mut().item_spacing.x = 6.0;
-        if self.engine_has(byob_protocol::companions::CAP_ROOMS) {
-            let e = ui.add(egui::Label::new(egui::RichText::new("Edit members").small().color(t.text_dim).underline()).sense(egui::Sense::click()));
-            if e.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.companions.open_room(Some(&r.room.id));
-                self.page = crate::Page::Companions;
-            }
-        }
-        true
+        };
+        Some(ChatKind::Room { id: r.room.id.clone(), note, busy: r.busy })
     }
 
     /// Where the chat runs and what it is: the workspace's environment icon, "workspace /
@@ -600,9 +607,11 @@ impl ByobApp {
             self.header_rects.title = Rect::NOTHING;
             return;
         }
-        // A companion's chat: its avatar and name first (its computer's name isn't the
-        // chat's place); a room's: its members and name, and Edit members.
-        let ws = if self.companion_header(ui, t) { None } else { ws };
+        // A companion's chat: its avatar first (its computer's name isn't the chat's place),
+        // what it's doing after the title; a room's: its members' faces, who answers, and
+        // Members in the title's menu.
+        let kind = self.companion_header(ui, t);
+        let ws = if kind.is_some() { None } else { ws };
         let room = ui.available_width();
         let chat = self.sidebar.current().cloned();
         // The title, and a chevron when there is a chat to act on: its menu. All the room
@@ -645,12 +654,34 @@ impl ByobApp {
             })
             .inner;
         self.header_rects.title = title_resp.rect;
+        // What a companion is doing, or who answers in a room, after the title (when it fits).
+        let after = match &kind {
+            Some(ChatKind::Companion { live, .. }) => Some((live.line.clone(), live.tone)),
+            Some(ChatKind::Room { note, busy, .. }) if !note.is_empty() => {
+                Some((note.clone(), if *busy { crate::companions::Tone::Working } else { crate::companions::Tone::Resting }))
+            }
+            _ => None,
+        };
+        if let Some((text, tone)) = after {
+            let left = ui.available_width() - 8.0;
+            if left > 80.0 {
+                let color = match tone {
+                    crate::companions::Tone::Working => t.accent,
+                    crate::companions::Tone::Waiting => t.warning,
+                    _ => t.text_faint,
+                };
+                let mut job = egui::text::LayoutJob::simple_singleline(text, egui::FontId::proportional(t.text_size(12.5)), color);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(left.min(360.0));
+                ui.add(egui::Label::new(job).selectable(false));
+            }
+        }
         let Some(chat) = chat else { return };
         let title_resp = crate::tip::note(title_resp.on_hover_cursor(egui::CursorIcon::PointingHand), t, &title, "Rename, pin, archive or delete this chat");
         let pinned = chat.pinned_at.is_some();
         let can_project = self.engine_has(byob_protocol::version::CAP_UNATTACHED) && chat.workspace.is_none();
         let can_archive = self.engine_has(byob_protocol::version::CAP_ARCHIVE);
         let archived = chat.archived_at.is_some();
+        let can_rooms = self.engine_has(byob_protocol::companions::CAP_ROOMS);
         let mut chosen = None;
         crate::menu::below_left(&title_resp, t, 230.0).show(|ui| {
             use crate::menu;
@@ -671,6 +702,23 @@ impl ByobApp {
             {
                 chosen = Some(ChatAction::Project);
                 ui.close();
+            }
+            match &kind {
+                Some(ChatKind::Companion { name, .. }) => {
+                    menu::separator(ui, t);
+                    if menu::item(ui, t, Some(icons::users), &format!("{name}'s page"), Some("O")).clicked() || menu::key(ui, egui::Key::O) {
+                        chosen = Some(ChatAction::Page);
+                        ui.close();
+                    }
+                }
+                Some(ChatKind::Room { .. }) if can_rooms => {
+                    menu::separator(ui, t);
+                    if menu::item(ui, t, Some(icons::users), "Members…", Some("M")).clicked() || menu::key(ui, egui::Key::M) {
+                        chosen = Some(ChatAction::Members);
+                        ui.close();
+                    }
+                }
+                _ => {}
             }
             menu::separator(ui, t);
             if menu::item(ui, t, Some(icons::sliders), "Chat settings", Some("S")).clicked() || menu::key(ui, egui::Key::S) {
@@ -696,6 +744,17 @@ impl ByobApp {
             Some(ChatAction::Settings) if self.workspaces.chat.is_none() => self.workspaces.toggle_chat(),
             Some(ChatAction::Archive) => self.conn.send(byob_protocol::ClientMsg::ArchiveChat { id: chat.id.clone(), archived: !archived }),
             Some(ChatAction::Delete) => self.chat_edit = Some(ChatEdit::Delete { id: chat.id.clone(), title: chat.title.clone() }),
+            Some(ChatAction::Page) => {
+                if let Some(ChatKind::Companion { id, .. }) = &kind {
+                    self.open_companions(Some(id));
+                }
+            }
+            Some(ChatAction::Members) => {
+                if let Some(ChatKind::Room { id, .. }) = &kind {
+                    self.companions.open_room(Some(id));
+                    self.page = crate::Page::Companions;
+                }
+            }
             Some(ChatAction::Settings) | None => {}
         }
     }

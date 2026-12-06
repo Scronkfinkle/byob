@@ -20,7 +20,8 @@
 //! - **Posted updates** ([`Engine::post_update`]): a message from a companion appended to a
 //!   chat without a turn (digests, hand-off results).
 //! - **Activity** (`<data>/companions/<id>/activity.jsonl`, the last 500) and
-//!   [`ServerMsg::CompanionEvent`]s.
+//!   [`ServerMsg::CompanionEvent`]s; what it posted for the user (digests, findings,
+//!   questions) also goes to `found.jsonl` ([`ServerMsg::CompanionFound`]).
 //!
 //! The face (tools, the persona's prompt part binding, guidance) is the bundled `companions`
 //! plugin; switching it off hides the feature but loosens nothing. Later parts plug in at
@@ -56,6 +57,11 @@ pub(crate) use wake::{Wake, WakeCause, WakeChat, WakeOutcome, WakeStatus};
 
 /// Lines kept in a companion's activity log.
 pub const ACTIVITY_LINES: usize = 500;
+/// Lines kept of what a companion posted for the user (`found.jsonl`), apart from its
+/// activity so a busy day of its own work doesn't push its findings out.
+pub const FOUND_LINES: usize = 100;
+/// Longest body kept with a found item (characters; the whole message is in its chat).
+pub const MAX_FOUND_BODY: usize = 1200;
 /// The workspace field that makes a project a companion's computer.
 pub const COMPUTER_FIELD: &str = "companion";
 /// Longest answer kept in a [`WakeOutcome`] (characters).
@@ -144,6 +150,8 @@ pub(crate) struct Companions {
     /// Where computers' folders go when there's no data folder (tests, throwaway runs).
     scratch: PathBuf,
     pub(crate) logs: BTreeMap<String, JsonlLog>,
+    /// What each posted for the user (`found.jsonl`).
+    pub(crate) found: BTreeMap<String, JsonlLog>,
     pub(crate) wakes: wake::Wakes,
     /// What the turn in a chat reported (`report`), by chat.
     pub(crate) reports: BTreeMap<String, Report>,
@@ -169,6 +177,7 @@ impl Companions {
             data,
             scratch,
             logs: BTreeMap::new(),
+            found: BTreeMap::new(),
             wakes: wake::Wakes::default(),
             reports: BTreeMap::new(),
             last_active: BTreeMap::new(),
@@ -196,6 +205,12 @@ impl Companions {
     fn log(&mut self, id: &str) -> &mut JsonlLog {
         let path = self.data.as_ref().filter(|_| companion::id_ok(id)).map(|d| d.join(id).join("activity.jsonl"));
         self.logs.entry(id.to_owned()).or_insert_with(|| JsonlLog::open(path, ACTIVITY_LINES))
+    }
+
+    /// What companion `id` posted for the user.
+    fn found_log(&mut self, id: &str) -> &mut JsonlLog {
+        let path = self.data.as_ref().filter(|_| companion::id_ok(id)).map(|d| d.join(id).join("found.jsonl"));
+        self.found.entry(id.to_owned()).or_insert_with(|| JsonlLog::open(path, FOUND_LINES))
     }
 
     /// The folder of companion `id`'s computer.
@@ -399,7 +414,7 @@ impl Engine {
         self.companion_phone_event(id, kind, chat, &title, &body);
         let kind_word = serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "other".into());
         let at = self.now_ms();
-        self.activity(id, ActivityItem { at, kind: kind_word, title, body, chat: chat.map(str::to_owned), status: None });
+        self.activity(id, ActivityItem { at, kind: kind_word, title, body, chat: chat.map(str::to_owned), status: None, entry: None });
     }
 
     /// Note something in companion `id`'s activity.
@@ -420,6 +435,34 @@ impl Engine {
         }
         let max = byob_protocol::companions::MAX_ACTIVITY_ITEMS;
         self.companions.log(id).read_last(max, before).into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()
+    }
+
+    /// What companion `id` posted for the user, newest first (at most
+    /// [`byob_protocol::companions::MAX_FOUND_ITEMS`]). Before byob kept them apart, they're
+    /// read from its activity (without their messages' ids).
+    pub(crate) fn found_page(&mut self, id: &str) -> Vec<ActivityItem> {
+        if self.companion(id).is_none() {
+            return Vec::new();
+        }
+        let max = byob_protocol::companions::MAX_FOUND_ITEMS;
+        let items: Vec<ActivityItem> = self.companions.found_log(id).read_last(max, None).into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+        if !items.is_empty() {
+            return items;
+        }
+        self.companions
+            .log(id)
+            .read_last(ACTIVITY_LINES, None)
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<ActivityItem>(v).ok())
+            .filter_map(|mut i| {
+                let kind = i.kind.strip_prefix("posted_")?.to_owned();
+                (kind != "handoff").then(|| {
+                    i.kind = kind;
+                    i
+                })
+            })
+            .take(max)
+            .collect()
     }
 
     // ---- saving ----------------------------------------------------------------------------
@@ -754,6 +797,7 @@ impl Engine {
             return;
         }
         self.companions.logs.remove(id);
+        self.companions.found.remove(id);
         learn::forget(self, id);
         let files = self.companions.files(id);
         let mut dirs = vec![self.companions.data.as_ref().unwrap_or(&self.companions.scratch).join(id)];
@@ -817,6 +861,11 @@ impl Engine {
             ClientMsg::ListCompanionActivity { id, before } => {
                 let items = self.activity_page(&id, before);
                 self.send_to(client, ServerMsg::CompanionActivity { companion: id, items });
+                Ok(())
+            }
+            ClientMsg::ListCompanionFound { id } => {
+                let items = self.found_page(&id);
+                self.send_to(client, ServerMsg::CompanionFound { companion: id, items });
                 Ok(())
             }
             ClientMsg::Feedback { chat, entry, signal, text } => learn::feedback(self, &chat, entry, &signal, &text),
@@ -1116,16 +1165,27 @@ impl Engine {
         self.chat_changed(chat);
         if let Some(a) = &update.actor {
             let at = self.now_ms();
-            self.activity(
-                a,
-                ActivityItem {
-                    at,
-                    kind: format!("posted_{}", update.kind),
-                    title: update.title.clone(),
-                    chat: Some(chat.to_owned()),
-                    ..ActivityItem::default()
-                },
-            );
+            let item = ActivityItem {
+                at,
+                kind: format!("posted_{}", update.kind),
+                title: update.title.clone(),
+                body: cut(update.body.trim(), MAX_FOUND_BODY),
+                chat: Some(chat.to_owned()),
+                status: None,
+                entry: Some(id),
+            };
+            self.activity(a, item.clone());
+            // What it posted for the user (not a hand-off's result for another companion's
+            // room) is kept apart, and clients hear at once.
+            if update.kind != "handoff" {
+                let found = ActivityItem { kind: update.kind.clone(), ..item };
+                let v = serde_json::to_value(&found).unwrap_or(Value::Null);
+                if let Err(e) = self.companions.found_log(a).append(&v) {
+                    log::warn!("companion {a}: couldn't keep what it found: {e}");
+                }
+                let items = self.found_page(a);
+                self.send_companion_clients(&ServerMsg::CompanionFound { companion: a.clone(), items });
+            }
         }
         Ok(id)
     }

@@ -521,8 +521,13 @@ mod tests {
         let (rows, _) = menu_rows(&Menu::default());
         assert!(!rows.iter().any(|r| matches!(r, Row::Heading(_))));
         // Companions: what waits, then each one's Talk, Check in now, Pause.
-        let wren =
-            crate::background::tray::TrayCompanion { id: "wren".into(), name: "Wren".into(), status: byob_protocol::CompanionStatus::Waiting, waiting: 1 };
+        let wren = crate::background::tray::TrayCompanion {
+            id: "wren".into(),
+            name: "Wren".into(),
+            status: byob_protocol::CompanionStatus::Waiting,
+            waiting: 1,
+            doing: None,
+        };
         let (rows, events) = menu_rows(&Menu { companions: vec![wren], ..Default::default() });
         assert_eq!(rows[1], Row::Item { label: "1 waiting for you".into(), checked: None });
         assert_eq!(rows[2], Row::Heading(byob_types::companion::words::TITLE_MANY.into()));
@@ -531,8 +536,13 @@ mod tests {
             [Some(Event::OpenWaiting), None, Some(Event::Talk("wren".into())), Some(Event::CheckIn("wren".into())), Some(Event::ToggleAwake("wren".into()))]
         );
         // Regression: a paused one offered Check in now (and the engine refused it).
-        let robin =
-            crate::background::tray::TrayCompanion { id: "robin".into(), name: "Robin".into(), status: byob_protocol::CompanionStatus::Asleep, waiting: 0 };
+        let robin = crate::background::tray::TrayCompanion {
+            id: "robin".into(),
+            name: "Robin".into(),
+            status: byob_protocol::CompanionStatus::Asleep,
+            waiting: 0,
+            doing: None,
+        };
         let (_, events) = menu_rows(&Menu { companions: vec![robin], ..Default::default() });
         assert!(events.contains(&Some(Event::ToggleAwake("robin".into()))) && !events.contains(&Some(Event::CheckIn("robin".into()))), "{events:?}");
     }

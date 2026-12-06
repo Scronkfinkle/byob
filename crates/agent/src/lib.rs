@@ -1575,6 +1575,7 @@ impl Engine {
             | ClientMsg::SetCompanionAwake { .. }
             | ClientMsg::WakeCompanion { .. }
             | ClientMsg::ListCompanionActivity { .. }
+            | ClientMsg::ListCompanionFound { .. }
             | ClientMsg::SetAgendaItem { .. }
             | ClientMsg::Feedback { .. }
             | ClientMsg::SaveRoom { .. }
