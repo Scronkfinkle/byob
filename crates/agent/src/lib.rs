@@ -584,6 +584,8 @@ struct Running {
     owners: BTreeMap<String, extensions::Owner>,
     /// Tools made for this turn (`delegate`), kept when plugins change its tools.
     turn_tools: Vec<Arc<dyn byob_tools::Tool>>,
+    /// Only these tools are offered, whatever plugins change ([`RunSetup::only_tools`]).
+    only_tools: Option<Vec<String>>,
     /// The routine whose unattended run this turn is.
     routine: Option<String>,
     /// The companion whose turn this is, and whether the user is there (see [`companions`]).
@@ -596,6 +598,7 @@ struct Running {
 
 /// What makes a turn unattended: a routine's run (see [`routines`]), a companion's wake or
 /// watch (see [`companions`]).
+#[derive(Default)]
 pub(crate) struct RunSetup {
     /// The routine whose run it is.
     pub(crate) routine: Option<String>,
@@ -609,6 +612,15 @@ pub(crate) struct RunSetup {
     pub(crate) policy: Policy,
     /// Tools only runs get (`report`).
     pub(crate) tools: Vec<Arc<dyn byob_tools::Tool>>,
+    /// Only these tools are offered (`None`: all of the chat's and the run's).
+    pub(crate) only_tools: Option<Vec<String>>,
+    /// At most this many tool calls, instead of the chat's limit (a run of its own shape).
+    pub(crate) max_calls: Option<usize>,
+    /// Its message isn't shown as the user's: the model gets it, the chat starts with the
+    /// reply (a companion's own work, whose instructions are byob's, not the user's).
+    pub(crate) hidden: bool,
+    /// See [`turn::Setup::budget_note`].
+    pub(crate) budget_note: Option<String>,
 }
 
 /// What a chat's last turn built its system prompt from (for the usage and compaction
@@ -1576,6 +1588,7 @@ impl Engine {
             | ClientMsg::WakeCompanion { .. }
             | ClientMsg::ListCompanionActivity { .. }
             | ClientMsg::ListCompanionFound { .. }
+            | ClientMsg::DismissCompanionQuestion { .. }
             | ClientMsg::SetAgendaItem { .. }
             | ClientMsg::Feedback { .. }
             | ClientMsg::SaveRoom { .. }
@@ -2221,7 +2234,11 @@ impl Engine {
         let from_phone = self.messaging.next_turn.take();
         // A room's next speaker: only a hidden note, no message from the user (`rooms::room_turn`).
         let room_note = companions::rooms::turn_note(self, &chat);
-        let note_only = text.is_empty() && attached.is_empty() && room_note.is_some();
+        let hidden = run.as_ref().is_some_and(|r| r.hidden);
+        let note_only = (text.is_empty() && attached.is_empty() && room_note.is_some()) || (hidden && attached.is_empty());
+        let only_tools = run.as_ref().and_then(|r| r.only_tools.clone());
+        let run_calls = run.as_ref().and_then(|r| r.max_calls);
+        let budget_note = run.as_ref().and_then(|r| r.budget_note.clone());
         let model_text = match (&run, &from_phone, room_note) {
             (Some(r), _, _) => format!("{}\n\n{model_text}", r.note),
             (None, Some(f), _) => format!("{}\n\n{model_text}", self.phone_note(f)),
@@ -2297,6 +2314,9 @@ impl Engine {
         for t in &extra {
             turn_tools.register(Arc::clone(t));
         }
+        if let Some(only) = &only_tools {
+            turn_tools.retain(|name| only.iter().any(|o| o == name));
+        }
         let tool_set = turn::ToolSet::new(turn_tools);
         let (mut history, mut ids, prior, workspace, first, inputs) = {
             let types = self.artifact_types.clone();
@@ -2360,6 +2380,7 @@ impl Engine {
                 tools: Arc::clone(&tool_set),
                 owners,
                 turn_tools: extra,
+                only_tools,
                 routine,
                 actor: actor.clone(),
                 phone: from_phone,
@@ -2388,7 +2409,7 @@ impl Engine {
             prior,
             child: None,
             parent_cancel: None,
-            max_calls: limits::call_limit(eff.max_tool_calls.value),
+            max_calls: run_calls.unwrap_or_else(|| limits::call_limit(eff.max_tool_calls.value)),
             env: Arc::new(env_plan),
             hooks: chat_prompt.hooks.clone().with_actor(actor.as_ref().map(|a| a.companion.as_str())),
             prompt: Some(inputs),
@@ -2396,6 +2417,7 @@ impl Engine {
             slot,
             scripted,
             steer: Some(steer),
+            budget_note,
         };
         if let Err(e) = turn::spawn(setup) {
             self.handle_turn(turn::TurnEvent::Finished { id: reply, error: Some(format!("could not start turn: {e}")), stats: None });

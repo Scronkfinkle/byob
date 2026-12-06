@@ -252,6 +252,11 @@ pub struct Setup {
     /// Set by the engine when the user sent a message for this turn ([`TurnEvent::Steer`]);
     /// checked after every round of tool calls. `None`: it can't be steered (a subagent).
     pub steer: Option<Arc<AtomicBool>>,
+    /// Keep the model aware of its budget (a companion's own work): when few tool calls or
+    /// little tool output are left, a result says how much is left and then this; once the
+    /// output is used up, short results (a file written, an agenda updated) still come
+    /// through. `None`: the usual turn.
+    pub budget_note: Option<String>,
 }
 
 /// A turn's tools, swappable between rounds (never during a call: a round works on the
@@ -401,6 +406,8 @@ struct Turn {
     calls: usize,
     /// Bytes of tool output given to the model this turn.
     output_used: usize,
+    /// The model was told it is running low on tool calls or output ([`Setup::budget_note`]).
+    budget_warned: bool,
     /// `name:args` → result text, for repeated-call detection.
     seen: BTreeMap<String, String>,
     repeats: usize,
@@ -494,6 +501,7 @@ impl Turn {
             reasoning_len: 0,
             calls: 0,
             output_used: 0,
+            budget_warned: false,
             seen: BTreeMap::new(),
             repeats: 0,
             nudged: false,
@@ -969,9 +977,25 @@ impl Turn {
     /// Bound a result (already within the per-call cap) by what is left of the turn's
     /// output budget.
     fn charge(&mut self, text: String) -> String {
-        let remaining = crate::limits::output_budget(self.s.max_calls).saturating_sub(self.output_used);
-        let text = cap(text, remaining, "this turn's tool output budget is used up; answer with what you have");
+        let budget = crate::limits::output_budget(self.s.max_calls);
+        let remaining = budget.saturating_sub(self.output_used);
+        // Watching its budget: a short result still gets through when the output is used up
+        // (so it can save its work), and it hears in time how much is left.
+        let Some(note) = self.s.budget_note.clone() else {
+            let text = cap(text, remaining, "this turn's tool output budget is used up; answer with what you have");
+            self.output_used = self.output_used.saturating_add(text.len());
+            return text;
+        };
+        let mut text = cap(text, remaining.max(crate::limits::SHORT_RESULT), "this run's tool output budget is used up; save your work now");
         self.output_used = self.output_used.saturating_add(text.len());
+        let calls_left = self.s.max_calls.saturating_sub(self.calls);
+        let output_left = budget.saturating_sub(self.output_used);
+        let low = calls_left <= crate::limits::LOW_CALLS || output_left < budget / 4;
+        if low && !self.budget_warned {
+            self.budget_warned = true;
+            // First, where a long result can't push it out of sight.
+            text.insert_str(0, &format!("[byob: {calls_left} tool calls and about {} KB of tool output are left this run. {note}]\n", output_left / 1024));
+        }
         text
     }
 

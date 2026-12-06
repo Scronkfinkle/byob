@@ -203,6 +203,9 @@ impl Engine {
                 for t in &run.turn_tools {
                     tools.register(Arc::clone(t));
                 }
+                if let Some(only) = &run.only_tools {
+                    tools.retain(|name| only.iter().any(|o| o == name));
+                }
                 run.tools.swap(tools);
                 run.owners = c.owners;
             }

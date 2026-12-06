@@ -482,6 +482,11 @@ impl Registry {
         self.tools.remove(name)
     }
 
+    /// Keep only the tools whose names `keep` says.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.tools.retain(|name, _| keep(name));
+    }
+
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.tools.values().map(|t| t.spec()).collect()
     }

@@ -131,6 +131,11 @@ pub(crate) struct Wake {
     pub(crate) cap: Option<crate::permissions::Policy>,
     /// What the model is told before the message instead of the usual note.
     pub(crate) note: Option<String>,
+    /// How its turn runs besides (its own work: see [`crate::RunSetup`]).
+    pub(crate) only_tools: Option<Vec<String>>,
+    pub(crate) max_calls: Option<usize>,
+    pub(crate) hidden: bool,
+    pub(crate) budget_note: Option<String>,
 }
 
 impl Wake {
@@ -141,7 +146,7 @@ impl Wake {
             WakeCause::Reflect => "Look back at the feedback since your last reflection and keep what you learn in your memory.".to_owned(),
             _ => "Check in: look at your goals and watches, see whether anything needs doing or telling, and do it.".to_owned(),
         };
-        Self { cause, text, chat, routine: None, tools: Vec::new(), cap: None, note: None }
+        Self { cause, text, chat, routine: None, tools: Vec::new(), cap: None, note: None, only_tools: None, max_calls: None, hidden: false, budget_note: None }
     }
 }
 
@@ -340,6 +345,14 @@ impl Wakes {
     }
 }
 
+/// Whether activity line `v` is a wake that counts toward `wakes_per_day` (rebuilding the
+/// count after a restart): a "woke" line, but not one of its own work's runs (earlier builds
+/// noted those as woke too).
+pub(crate) fn counts_as_wake(v: &serde_json::Value) -> bool {
+    let work = WakeCause::Work { item: None }.why();
+    v["kind"] == "woke" && !v["title"].as_str().is_some_and(|t| t.ends_with(&work))
+}
+
 /// A work chat's title: `Wren · Check-in · Fri 8:00 AM`.
 fn run_title(name: &str, cause: &WakeCause, zone: Option<&str>, now: i64) -> String {
     let t = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now).unwrap_or_default();
@@ -447,6 +460,10 @@ impl Engine {
             note: wake.note.clone().unwrap_or_else(|| persona::unattended_note(&c, &wake.cause, zone.as_deref(), now)),
             policy,
             tools,
+            only_tools: wake.only_tools.clone(),
+            max_calls: wake.max_calls,
+            hidden: wake.hidden,
+            budget_note: wake.budget_note.clone(),
         };
         let entry = match self.begin_turn_with(&chat, wake.text.clone(), Vec::new(), Some(setup)) {
             Ok(e) => e,
@@ -465,23 +482,24 @@ impl Engine {
                 too_long: false,
             },
         );
-        // Its own work has a budget of its own (see `work`).
-        if !wake.cause.is_work() {
-            self.companions.wakes.started(id, now);
-        }
         self.companions.last_active.insert(id.to_owned(), now);
         // A run of one of its routines (its check-in, a watch): the routine's run from here.
         self.routine_wake_started(wake.routine.as_deref(), &chat);
-        self.activity(
-            id,
-            ActivityItem {
-                at: now,
-                kind: "woke".into(),
-                title: format!("{} woke: {}", c.name, wake.cause.why()),
-                chat: Some(chat.clone()),
-                ..ActivityItem::default()
-            },
-        );
+        // Its own work has a budget of its own and notes its runs itself (see `work`): only
+        // other wakes are "woke" lines, which a restart counts toward `wakes_per_day` again.
+        if !wake.cause.is_work() {
+            self.companions.wakes.started(id, now);
+            self.activity(
+                id,
+                ActivityItem {
+                    at: now,
+                    kind: "woke".into(),
+                    title: format!("{} woke: {}", c.name, wake.cause.why()),
+                    chat: Some(chat.clone()),
+                    ..ActivityItem::default()
+                },
+            );
+        }
         self.emit(&chat, "companion_woke", json!({"companion": id, "cause": wake.cause.word()}));
         self.broadcast_companions();
         Ok(WakeTicket { chat, entry, wake: wid })
@@ -618,6 +636,15 @@ mod tests {
         assert_eq!(w.today("wren", 2000), 2);
         assert_eq!(w.today("wren", DAY_MS + 500), 1, "the first is more than a day old");
         assert_eq!(w.today("robin", 0), 0);
+    }
+
+    #[test]
+    fn its_own_work_doesnt_count_as_a_wake_after_a_restart() {
+        let line = |kind: &str, why: String| json!({"kind": kind, "title": format!("Wren woke: {why}"), "at": 1});
+        assert!(counts_as_wake(&line("woke", WakeCause::Manual { text: String::new() }.why())));
+        assert!(counts_as_wake(&line("woke", WakeCause::Schedule { routine: None }.why())));
+        assert!(!counts_as_wake(&line("woke", WakeCause::Work { item: Some("a1".into()) }.why())), "an earlier build's line of its own work");
+        assert!(!counts_as_wake(&line("working", WakeCause::Manual { text: String::new() }.why())));
     }
 
     #[test]

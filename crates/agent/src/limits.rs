@@ -28,6 +28,12 @@ pub fn output_budget(max_calls: usize) -> usize {
     }
     TURN_OUTPUT_BUDGET.saturating_mul(max_calls.max(default)) / default
 }
+/// A turn watching its budget ([`crate::turn::Setup::budget_note`]) hears it is running low
+/// with this many tool calls left (or a quarter of its tool output).
+pub const LOW_CALLS: usize = 5;
+/// What such a turn still sees of a result once its tool output is used up (bytes): enough
+/// for "Wrote notes.md" or "Updated a3".
+pub const SHORT_RESULT: usize = 400;
 /// After this many exact repeats of an earlier call, tools are switched off for the turn.
 pub const MAX_REPEATS: usize = 3;
 /// Longest step detail shown to clients.

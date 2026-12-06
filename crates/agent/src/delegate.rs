@@ -696,6 +696,7 @@ fn run(job: Job, l: &Launch, step: &mut Step, (slots, leases): (&Arc<Slots>, &Ar
         slot: leases.for_subagent(&job.model.plan, job.model.llm.config()),
         scripted: None,
         steer: None,
+        budget_note: None,
     };
     let out = turn::run_child(setup);
     done.store(true, Ordering::Relaxed);

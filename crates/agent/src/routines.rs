@@ -902,6 +902,7 @@ impl Engine {
                 Arc::new(crate::routine_tools::ReportTool { inbox: self.inbox.clone() }),
                 Arc::new(crate::messaging::TextMeTool { inbox: self.inbox.clone() }),
             ],
+            ..crate::RunSetup::default()
         };
         let message = run_message(&r, self.routines.logs.get(id), fired);
         if let Err(e) = self.begin_turn_with(&chat, message, Vec::new(), Some(run)) {
