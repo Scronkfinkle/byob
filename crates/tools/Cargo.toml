@@ -20,6 +20,7 @@ regex.workspace = true
 # GIF and WebP too for look_at_image (screenshots and downloads); re-encoded as PNG for the model.
 image = { workspace = true, features = ["gif", "webp"] }
 byob-docs.workspace = true
+resvg.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

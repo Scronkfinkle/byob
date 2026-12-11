@@ -25,7 +25,8 @@ pub const MAX_ATTACHMENTS: usize = 10;
 pub enum MediaKind {
     /// A `.chart.json` drawn natively.
     Chart,
-    /// A PNG or JPEG shown inline.
+    /// A PNG or JPEG shown inline; also an SVG, which the engine serves drawn as a PNG
+    /// (13.27; older engines call it a file).
     Image,
     /// Anything else (shown as a file chip), including kinds this client doesn't know.
     #[serde(other)]
@@ -38,7 +39,7 @@ impl MediaKind {
         let lower = path.to_ascii_lowercase();
         if lower.ends_with(".chart.json") {
             Self::Chart
-        } else if [".png", ".jpg", ".jpeg"].iter().any(|e| lower.ends_with(e)) {
+        } else if [".png", ".jpg", ".jpeg", ".svg"].iter().any(|e| lower.ends_with(e)) {
             Self::Image
         } else {
             Self::File
@@ -118,6 +119,7 @@ mod tests {
         assert_eq!(MediaKind::for_path("charts/Sales.chart.json"), MediaKind::Chart);
         assert_eq!(MediaKind::for_path("out/plot.PNG"), MediaKind::Image);
         assert_eq!(MediaKind::for_path("a.jpeg"), MediaKind::Image);
+        assert_eq!(MediaKind::for_path("logo.SVG"), MediaKind::Image);
         assert_eq!(MediaKind::for_path("data.json"), MediaKind::File);
         assert_eq!(MediaRef::new("uploads/sales.csv", 3).name(), "sales.csv");
         assert_eq!(MediaRef::new("x", 0).name(), "x");

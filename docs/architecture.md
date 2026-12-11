@@ -378,7 +378,8 @@ artifacts get the theme as `--byob-*` CSS variables (`THEME_VARS`, additive only
 Files the model makes to keep, beside the conversation, versioned and exportable. What one
 is, is an open **content type** that follows the file name: `.md` → `text/markdown` (rendered,
 Preview/Source), `.html` → `text/html` (single-file app), `.chart.json` →
-`application/vnd.byob.chart+json` (native chart), `image/png` / `image/jpeg`, anything else
+`application/vnd.byob.chart+json` (native chart), `image/png` / `image/jpeg`, `.svg` →
+`image/svg+xml` (text the model writes and edits, shown as a picture), anything else
 `text/plain` (shown as source). `create_artifact` / `update_artifact` (find/
 replace edits, each `find` must occur exactly once) / `read_artifact` write only new files
 under `.byob/artifacts/<id>/` in the chat's workspace — `artifact.json` (chat, content type,
@@ -431,7 +432,23 @@ the same API third parties (and, in P3, bundled plugins) use.
   by `create_artifact`/`update_artifact`'s `network` or the pane's switch
   (`ClientMsg::SetArtifactNetwork`), is served with HTTPS/WSS sources allowed and runs in a
   helper started with `BYOB_ARTIFACT_NETWORK=1`, `Features::NETWORK`), `chart` (spec validation), `image` (not writable;
-  downscaled for clients).
+  downscaled for clients), `svg` (below). A fourth hook, `picture`, draws a picture of a
+  version for clients (only `svg` has one).
+- **SVG pictures** (13.27). An `.svg` is text: `create_artifact` checks that it parses and
+  `update_artifact` edits it. To clients it is `ArtifactKind::Text`, so older ones (and any
+  client without the renderer) show its source. The engine draws it (`byob_tools::svg`:
+  resvg/usvg/tiny-skia, pure Rust) and sends the PNG with the source in
+  `ArtifactFile::picture` / `LibraryFile::picture` (`artifact::Picture`: the data, or why it
+  couldn't be drawn), only to clients listing cap `artifact_pictures`; the browser needs no SVG
+  renderer. `.svg` media (a tool's file, an attachment) are `MediaKind::Image` and `GetMedia`
+  serves them drawn, so even older clients see the picture; the model gets an attached SVG
+  drawn, and `read_file` still reads its source. Safety: nothing is loaded (`<image>` and
+  `<feImage>` resolve to nothing, `data:` included; no resources folder; external XML entities
+  dropped; no SVGZ); text uses the machine's installed fonts (fontdb's system folders, loaded
+  once), never a font file the SVG names; input ≤ 1 MiB, nesting ≤ 128, ≤ 100,000 elements
+  counting what each `<use>` repeats, ≤ 2048 px on the longer side (small pictures drawn at
+  512); each drawing runs in its own thread with a 64 MiB stack, two at a time, given up after
+  20 s. A malformed SVG is a `Picture` with an error: the client shows the source and why.
 - **Client: `byob_ui_egui::renderers::ArtifactRenderers`** (`crates/ui-egui/src/renderers/`).
   Content type → `ArtifactRenderer`: an exact registration, else `type/*`, else the fallback
   (text source). A renderer declares `RendererCaps` — badge label, `text` (Copy),
@@ -443,7 +460,9 @@ the same API third parties (and, in P3, bundled plugins) use.
   bytes), the web surface, the served URL, and requests (open in the browser, send the model a
   message). The artifact UI keeps the frame (cards, chips, tabs, rail, maximize, versions,
   Export, Copy, fetching, minimizing) and has no per-type checks. Built-ins: `text`
-  (fallback), `markdown`, `chart`, `image` (PNG and JPEG), `html_app` (live card, pane with the
+  (fallback), `markdown`, `chart`, `image` (PNG and JPEG), `svg` (the engine's picture on
+  white, Preview/Source; the source with a note when there is no picture; renderers get it
+  through `ArtifactCx::prepared_with_picture`), `html_app` (live card, pane with the
   app's reported errors and "Send error to byob", Open). Register more with
   `ByobApp::artifact_renderers_mut` (like `views_mut` for step views).
 - **View-backed renderers** (`renderer: "view:<view id>"`, 13.5): an artifact type drawn by
@@ -1038,7 +1057,7 @@ no code is loaded at run time (no dlopen: `unsafe` is forbidden):
   (`Natives::typed_tools`).
 - `artifact_types` (alias `content_types`) `[{type, native?, suffixes?, label?, describe?,
   pick?, guidance? (a file)}]`: a native type (`Natives::artifact_types`, id → a type of
-  `EngineConfig::artifact_types`: `text`, `markdown`, `html_app`, `chart`, `png`, `jpeg`) with
+  `EngineConfig::artifact_types`: `text`, `markdown`, `html_app`, `chart`, `png`, `jpeg`, `svg`) with
   the manifest's overrides, or a plain text type of the plugin's own.
 - `system_prompt`: a file of the plugin, or `{"native": id}` (`Natives::prompts`: `artifacts`
   builds from the chat's types; the app adds `exec`). Sections go between the base prompt and

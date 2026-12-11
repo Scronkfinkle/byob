@@ -2,14 +2,16 @@
   "id": "images",
   "name": "Images",
   "version": "1.0.0",
-  "description": "PNG and JPEG images that tools make (make_chart, run_python), kept as artifacts and drawn in the chat and the pane.",
+  "description": "PNG and JPEG images that tools make (make_chart, run_python), kept as artifacts and drawn in the chat and the pane; SVG pictures, shown drawn with their source a click away.",
   "icon": "image",
   "artifact_types": [
     { "type": "image/png", "native": "png" },
-    { "type": "image/jpeg", "native": "jpeg" }
+    { "type": "image/jpeg", "native": "jpeg" },
+    { "type": "image/svg+xml", "native": "svg" }
   ],
   "renderers": [
     { "type": "image/png", "renderer": "native:image" },
-    { "type": "image/jpeg", "renderer": "native:image" }
+    { "type": "image/jpeg", "renderer": "native:image" },
+    { "type": "image/svg+xml", "renderer": "native:svg" }
   ]
 }

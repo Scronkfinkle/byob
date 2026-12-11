@@ -3,7 +3,7 @@
 //! and exportable.
 //!
 //! What an artifact is, is an open **content type** ([`Artifact::content_type`], e.g.
-//! `text/markdown`, `text/html`, [`TYPE_CHART`], `image/png`, `text/plain`), which the
+//! `text/markdown`, `text/html`, [`TYPE_CHART`], `image/png`, [`TYPE_SVG`], `text/plain`), which the
 //! engine resolves from the file name through its registry of artifact types (built-ins and,
 //! later, plugins' registrations). Clients pick a renderer by it and fall back to showing the
 //! text source for types they don't know. [`ArtifactKind`] is the closed set older clients
@@ -15,6 +15,11 @@
 //! adopted where they are). Steps that made or changed one carry an [`ArtifactRef`]; clients
 //! get the chat's artifacts in [`crate::ServerMsg::Artifacts`] and fetch a version's bytes
 //! with [`crate::ClientMsg::GetArtifact`] (for display and export).
+//!
+//! An SVG ([`TYPE_SVG`]) is text the model writes and edits, and a picture: it is sent as
+//! [`ArtifactKind::Text`], so clients that don't know it show its source, and clients with
+//! cap [`crate::version::CAP_PICTURES`] (13.27) get a [`Picture`] of it with the bytes, drawn
+//! by the engine (the browser needs no SVG renderer).
 
 use serde::{Deserialize, Serialize};
 
@@ -28,8 +33,30 @@ pub const TYPE_HTML: &str = "text/html";
 pub const TYPE_CHART: &str = "application/vnd.byob.chart+json";
 pub const TYPE_PNG: &str = "image/png";
 pub const TYPE_JPEG: &str = "image/jpeg";
+/// An SVG: text, also drawn as a picture (13.27).
+pub const TYPE_SVG: &str = "image/svg+xml";
 /// Any other text file, and the fallback for types nobody registered.
 pub const TYPE_TEXT: &str = "text/plain";
+
+/// Largest source the engine draws a [`Picture`] of (an SVG).
+pub const MAX_PICTURE_SOURCE_BYTES: usize = 1024 * 1024;
+/// Largest [`Picture`] sent with a version. With a source of up to
+/// [`MAX_PICTURE_SOURCE_BYTES`], both fit in one frame.
+pub const MAX_PICTURE_BYTES: usize = 1_500_000;
+
+/// A picture of an artifact version drawn from its source (an SVG's), sent with its bytes in
+/// [`crate::ServerMsg::ArtifactFile`] and [`crate::ServerMsg::LibraryFile`] to clients with
+/// cap [`crate::version::CAP_PICTURES`] (13.27).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture {
+    /// An encoded PNG or JPEG, base64 (see [`crate::media::encode`]); `None` if it couldn't be
+    /// drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    /// Why it couldn't be drawn ("not a valid SVG: …"): the client shows the source instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
 
 /// Longest content type.
 pub const MAX_CONTENT_TYPE_CHARS: usize = 100;
@@ -67,8 +94,8 @@ pub enum ArtifactKind {
     Chart,
     /// PNG or JPEG.
     Image,
-    /// Any other text file (csv, json, py, svg source…), shown as source. Also any kind a
-    /// newer engine sends that this client doesn't know.
+    /// Any other text file (csv, json, py…), shown as source. Also any kind a newer engine
+    /// sends that this client doesn't know, and SVGs (see the module docs).
     #[serde(other)]
     Text,
 }

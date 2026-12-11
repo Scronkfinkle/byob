@@ -1,6 +1,6 @@
 //! Charts and images inline in the conversation. Entries and steps carry [`MediaRef`]s; the
 //! content is fetched once per path with `GetMedia`, decoded here (PNG/JPEG via `image`,
-//! also in the browser) and kept as a texture.
+//! also in the browser; the engine sends SVGs drawn as PNG) and kept as a texture.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -164,8 +164,15 @@ fn image(ui: &mut egui::Ui, t: &Tokens, tex: &egui::TextureHandle, r: &MediaRef)
     let room = (ui.available_width() - frame.total_margin().sum().x).max(1.0);
     let scale = (room / natural.x).min(MAX_IMAGE_HEIGHT / natural.y).min(1.0);
     let size = natural * scale;
+    // An SVG (drawn by the engine) often leaves its background transparent: white under it,
+    // so dark lines don't vanish on a dark theme.
+    let svg = r.path.to_ascii_lowercase().ends_with(".svg");
     frame.show(ui, |ui| {
-        ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size)).corner_radius(t.round(6.0))).on_hover_text(&r.path);
+        let behind = svg.then(|| ui.painter().add(egui::Shape::Noop));
+        let shown = ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size)).corner_radius(t.round(6.0))).on_hover_text(&r.path);
+        if let Some(slot) = behind {
+            ui.painter().set(slot, egui::Shape::rect_filled(shown.rect, t.round(6.0), egui::Color32::WHITE));
+        }
         ui.label(egui::RichText::new(r.name()).small().color(t.text_dim));
     });
 }

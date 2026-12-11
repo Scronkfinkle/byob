@@ -432,9 +432,14 @@ fn chat_of<'a>(ctx: &ToolContext<'a>) -> Result<&'a str, String> {
 fn adopt(workspace: &Path, chat: &str, media: &[MediaRef]) -> Vec<ArtifactRef> {
     let mut out = Vec::new();
     for m in media.iter().filter(|m| m.kind != MediaKind::File).take(MAX_ADOPTED) {
-        let kind = if m.kind == MediaKind::Chart { ArtifactKind::Chart } else { ArtifactKind::Image };
         let name = m.name().to_owned();
-        let content_type = kind.content_type(&name).to_owned();
+        // An SVG is text to clients that don't know it (see `artifact_types::svg`).
+        let (kind, content_type) = match m.kind {
+            MediaKind::Chart => (ArtifactKind::Chart, ArtifactKind::Chart.content_type(&name)),
+            _ if crate::svg::is_svg_name(&name) => (ArtifactKind::Text, byob_protocol::artifact::TYPE_SVG),
+            _ => (ArtifactKind::Image, ArtifactKind::Image.content_type(&name)),
+        };
+        let content_type = content_type.to_owned();
         let title = name.strip_suffix(".chart.json").or_else(|| name.rsplit_once('.').map(|(s, _)| s)).unwrap_or(&name).to_owned();
         let size = version_file(workspace, &m.path).and_then(|p| std::fs::metadata(p).ok()).map_or(m.size, |md| md.len());
         let result = new_artifact_dir(workspace, &title).and_then(|(id, dir)| {
@@ -1290,12 +1295,23 @@ mod tests {
         std::fs::create_dir(ws.join("charts")).unwrap();
         std::fs::write(ws.join("charts/Sales.chart.json"), "{}").unwrap();
         std::fs::write(ws.join("plot.png"), "png").unwrap();
-        let media = vec![MediaRef::new("charts/Sales.chart.json", 2), MediaRef::new("plot.png", 3), MediaRef::new("notes.txt", 1)];
+        std::fs::write(ws.join("logo.svg"), "<svg/>").unwrap();
+        let media =
+            vec![MediaRef::new("charts/Sales.chart.json", 2), MediaRef::new("plot.png", 3), MediaRef::new("notes.txt", 1), MediaRef::new("logo.svg", 6)];
         let refs = for_call(ws, "c", &[], &media);
-        assert_eq!(refs.len(), 2);
+        assert_eq!(refs.len(), 3);
         let list = list(ws, "c");
-        assert_eq!(list.iter().map(|a| (a.kind, a.title.as_str())).collect::<Vec<_>>(), vec![(ArtifactKind::Chart, "Sales"), (ArtifactKind::Image, "plot")]);
-        assert_eq!(list[1].versions[0].path, "plot.png");
+        let mut seen: Vec<_> = list.iter().map(|a| (a.title.as_str(), a.kind, a.content_type(), a.versions[0].path.as_str())).collect();
+        seen.sort_by_key(|s| s.0);
+        assert_eq!(
+            seen,
+            vec![
+                ("Sales", ArtifactKind::Chart, byob_protocol::artifact::TYPE_CHART, "charts/Sales.chart.json"),
+                // An SVG is text to older clients, a picture to newer ones.
+                ("logo", ArtifactKind::Text, byob_protocol::artifact::TYPE_SVG, "logo.svg"),
+                ("plot", ArtifactKind::Image, byob_protocol::artifact::TYPE_PNG, "plot.png"),
+            ]
+        );
         // an artifact tool's own version is recognized, not adopted again
         let p = ws.join(".byob/artifacts/x-1/v3.md");
         assert_eq!(for_call(ws, "c", &[FileChange::Created(p)], &media), vec![ArtifactRef { id: "x-1".into(), version: 3 }]);

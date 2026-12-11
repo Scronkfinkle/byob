@@ -3,12 +3,13 @@
 //!
 //! An [`ArtifactType`] says which file names are of the type (suffixes, longest match wins),
 //! how it is named and described to the model, and its [`ArtifactHooks`]: checking content
-//! before it is saved, the body served for viewing, making a too-big version fit a client.
+//! before it is saved, the body served for viewing, making a too-big version fit a client,
+//! a picture drawn from the source for clients (SVG).
 //! The [`ArtifactTypes`] registry is shared by the artifact tools, the engine (prompt) and
 //! the server; byob's own types register through it like anyone else's will
 //! ([`ArtifactTypes::builtin`]): plain text (also the fallback for unknown types), markdown,
-//! HTML apps, charts and images, each in its own module. A file name nothing matches is
-//! plain text.
+//! HTML apps, charts, images and SVG pictures, each in its own module. A file name nothing
+//! matches is plain text.
 
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -19,6 +20,7 @@ pub mod chart;
 pub mod html_app;
 pub mod image;
 pub mod markdown;
+pub mod svg;
 pub mod text;
 
 /// What the engine does with an artifact type's content. Every method has a default that
@@ -42,6 +44,15 @@ pub trait ArtifactHooks: Send + Sync {
     fn shrink_for_client(&self, bytes: Vec<u8>, max: usize) -> Result<Vec<u8>, String> {
         let _ = max;
         Err(format!("too big to show here ({}); it's in the workspace", byob_protocol::media::size_label(bytes.len() as u64)))
+    }
+
+    /// A picture of a version drawn from its source (an encoded PNG or JPEG of at most
+    /// [`byob_protocol::artifact::MAX_PICTURE_BYTES`]), sent along with it to clients that
+    /// show pictures, or why it couldn't be drawn. `None`: the type has no picture (default).
+    /// Runs off the engine thread.
+    fn picture(&self, bytes: &[u8]) -> Option<Result<Vec<u8>, String>> {
+        let _ = bytes;
+        None
     }
 }
 
@@ -167,14 +178,23 @@ impl ArtifactTypes {
         text::register(&types);
         chart::register(&types);
         image::register(&types);
+        svg::register(&types);
         types
     }
 
     /// The ids plugin manifests name byob's own types by (`artifact_types[].native`), with
     /// their content types, in the order [`Self::builtin`] registers them.
     pub fn native_ids() -> Vec<(&'static str, &'static str)> {
-        use byob_protocol::artifact::{TYPE_CHART, TYPE_HTML, TYPE_JPEG, TYPE_MARKDOWN, TYPE_PNG};
-        vec![("markdown", TYPE_MARKDOWN), ("html_app", TYPE_HTML), ("text", TYPE_TEXT), ("chart", TYPE_CHART), ("png", TYPE_PNG), ("jpeg", TYPE_JPEG)]
+        use byob_protocol::artifact::{TYPE_CHART, TYPE_HTML, TYPE_JPEG, TYPE_MARKDOWN, TYPE_PNG, TYPE_SVG};
+        vec![
+            ("markdown", TYPE_MARKDOWN),
+            ("html_app", TYPE_HTML),
+            ("text", TYPE_TEXT),
+            ("chart", TYPE_CHART),
+            ("png", TYPE_PNG),
+            ("jpeg", TYPE_JPEG),
+            ("svg", TYPE_SVG),
+        ]
     }
 
     /// Add a type, or replace the one with its content type (keeping its place).
@@ -313,7 +333,8 @@ fit any container width (fluid layout, no fixed page widths). After making one, 
             t.tool_description(),
             "Make an artifact: a file shown beside the chat that the user can open, keep and export, with versions. \
              The file name's extension decides what it is: .md (document, report, summary), .html (interactive single-file app: HTML+CSS+JS in one file, offline unless given network: true), \
-             .csv/.json/.py/… (data or code, shown as source), .chart.json (a chart spec). Returns the artifact's id for update_artifact."
+             .csv/.json/.py/… (data or code, shown as source), .chart.json (a chart spec), .svg (an icon, logo, diagram or illustration, shown as a picture). \
+             Returns the artifact's id for update_artifact."
         );
     }
 

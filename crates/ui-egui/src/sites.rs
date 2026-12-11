@@ -518,9 +518,11 @@ impl SiteImages {
                     });
                 }
             }
-            ServerMsg::ArtifactFile { id, version, data, error } => {
+            ServerMsg::ArtifactFile { id, version, data, error, picture } => {
                 if let Some(item @ Img::Requested) = self.items.get_mut(&format!("a:{id}@{version}")) {
-                    *item = Img::Got(match (data, error) {
+                    // An SVG's picture, else the bytes (a PNG or JPEG).
+                    let drawn = picture.as_ref().and_then(|p| p.data.as_ref());
+                    *item = Img::Got(match (drawn.or(data.as_ref()), error) {
                         (Some(d), _) => byob_protocol::media::decode(d),
                         (None, e) => Err(e.clone().unwrap_or_else(|| "not available".into())),
                     });

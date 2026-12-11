@@ -983,6 +983,51 @@ fn artifacts_are_created_versioned_served_and_restored() {
     assert_eq!(byob_protocol::media::decode(&data).unwrap(), br#"<button style="color:blue">Go</button>"#);
 }
 
+/// An SVG artifact is text with a picture: a client that shows pictures gets its source and a
+/// PNG of it; an older client (no `artifact_pictures` cap) gets a text artifact and its
+/// source only, in the message it always knew.
+#[test]
+fn svg_artifacts_come_with_a_picture_only_for_clients_that_show_one() {
+    use byob_protocol::version::{CAP_PICTURES, PROTOCOL_MAJOR, client_caps};
+    let dir = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let paths = byob_store::Paths::at(dir.path());
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'><rect width='20' height='10' fill='red'/></svg>";
+    let args = serde_json::json!({"title": "Logo", "filename": "logo.svg", "content": svg}).to_string();
+    let (engine, _) = artifact_engine(vec![call("create_artifact", &args), Reply::Text("Made it")], ws.path(), paths);
+    let mut c = engine.connect(Arc::new(|| {}));
+    c.send(ClientMsg::hello("test"));
+    while !matches!(recv(&mut c), ServerMsg::Artifacts { .. }) {}
+    let (view, updated) = artifact_turn(&mut c, "draw a logo");
+    assert_eq!(view.reply().steps[0].status, StepStatus::Done, "{}", view.reply().steps[0].detail);
+    let a = &updated[0];
+    assert_eq!((a.kind, a.content_type()), (byob_protocol::ArtifactKind::Text, byob_protocol::artifact::TYPE_SVG));
+    c.send(ClientMsg::GetArtifact { id: a.id.clone(), version: 1 });
+    let ServerMsg::ArtifactFile { data: Some(data), picture: Some(picture), .. } = artifact_file(&mut c) else { panic!("no picture") };
+    assert_eq!(byob_protocol::media::decode(&data).unwrap(), svg.as_bytes());
+    let png = byob_protocol::media::decode(&picture.data.unwrap()).unwrap();
+    let img = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!((img.width(), img.height()), (512, 256));
+    assert_eq!(img.get_pixel(256, 128).0, [255, 0, 0, 255]);
+
+    let mut old = engine.connect(Arc::new(|| {}));
+    let caps = client_caps().into_iter().filter(|c| c != CAP_PICTURES).collect();
+    old.send(ClientMsg::Hello { protocol: PROTOCOL_MAJOR, minor: 26, client: "old".into(), caps });
+    let listed = loop {
+        if let ServerMsg::Artifacts { artifacts, .. } = recv(&mut old)
+            && !artifacts.is_empty()
+        {
+            break artifacts;
+        }
+    };
+    assert_eq!(listed[0].kind, byob_protocol::ArtifactKind::Text, "shown as source by clients that don't know SVGs");
+    old.send(ClientMsg::GetArtifact { id: a.id.clone(), version: 1 });
+    let file = artifact_file(&mut old);
+    assert!(!file.to_json().contains("picture"), "{}", file.to_json());
+    let ServerMsg::ArtifactFile { data: Some(data), picture: None, .. } = file else { panic!("no file") };
+    assert_eq!(byob_protocol::media::decode(&data).unwrap(), svg.as_bytes());
+}
+
 /// Send `text` with `attachments` and wait for the reply to end.
 fn attached_turn(c: &mut LocalConnection, text: &str, attachments: Vec<String>) -> View {
     let mut view = View::default();

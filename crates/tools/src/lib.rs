@@ -16,6 +16,7 @@ pub mod images;
 pub mod plan;
 pub mod preview;
 pub mod sandbox;
+pub mod svg;
 pub mod undo;
 
 pub use artifact::{CreateArtifact, ReadArtifact, UpdateArtifact};

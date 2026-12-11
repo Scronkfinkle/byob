@@ -279,14 +279,14 @@ impl Artifacts {
                 self.reveal = Some(a.id.clone());
             }
             ServerMsg::LiveView(lv) => return self.views.live(lv),
-            ServerMsg::ArtifactFile { id, version, data, error } => {
+            ServerMsg::ArtifactFile { id, version, data, error, picture } => {
                 let key = (id.clone(), *version);
                 if !matches!(self.files.map.get(&key), Some(File::Requested)) {
                     return true;
                 }
                 let file = match (data, error) {
                     (Some(data), _) => match media::decode(data) {
-                        Ok(bytes) => File::Ready { bytes, prepared: None },
+                        Ok(bytes) => File::Ready { bytes, picture: picture.clone(), prepared: None },
                         Err(e) => File::Failed(e),
                     },
                     (None, e) => File::Failed(e.clone().unwrap_or_else(|| "not available".into())),
@@ -1233,7 +1233,7 @@ mod tests {
             found
         };
         draw(&mut s, vec![]);
-        s.apply(&ServerMsg::ArtifactFile { id: "profit".into(), version: 1, data: Some(media::encode(spec.as_bytes())), error: None });
+        s.apply(&ServerMsg::ArtifactFile { id: "profit".into(), version: 1, data: Some(media::encode(spec.as_bytes())), error: None, picture: None });
         let text = draw(&mut s, vec![]);
         assert!(text.iter().any(|(t, _)| t.contains("From the sheet \u{201c}Ledger 2025\u{201d}")), "{text:?}");
         let at = text.iter().find(|(t, _)| t == "Open sheet").map(|(_, p)| *p).expect("the button");
@@ -1242,6 +1242,67 @@ mod tests {
         draw(&mut s, vec![press(true)]);
         draw(&mut s, vec![press(false)]);
         assert_eq!(s.pane.active(), Some("ledger"), "the sheet is shown");
+    }
+
+    /// Pictures and text the pane drew: shapes painted with a texture other than the font's,
+    /// and every text.
+    fn pane_shapes(ctx: &egui::Context, s: &mut Artifacts, t: &Tokens) -> (usize, Vec<String>) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| s.pane(ui, t, false));
+        out.textures_delta.clear();
+        fn walk(shape: &egui::Shape, pictures: &mut usize, texts: &mut Vec<String>) {
+            let font = egui::TextureId::default();
+            match shape {
+                egui::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
+                egui::Shape::Mesh(m) if m.texture_id != font => *pictures += 1,
+                egui::Shape::Rect(r) if r.brush.as_ref().is_some_and(|b| b.fill_texture_id != font) => *pictures += 1,
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, pictures, texts)),
+                _ => {}
+            }
+        }
+        let (mut pictures, mut texts) = (0, Vec::new());
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut pictures, &mut texts));
+        (pictures, texts)
+    }
+
+    /// An SVG shows as a picture in the pane (drawn by the engine), its Source switch shows the
+    /// text; one the engine couldn't draw shows its source with the reason.
+    #[test]
+    fn the_pane_shows_an_svg_as_a_picture() {
+        use byob_protocol::artifact::{Picture, TYPE_SVG};
+        let svg = |id: &str| Artifact { content_type: TYPE_SVG.into(), ..artifact(id, ArtifactKind::Text, &format!("{id}.svg"), &[1]) };
+        let mut s = Artifacts::default();
+        s.apply(&ServerMsg::Artifacts { chat: Some("c".into()), artifacts: vec![svg("logo"), svg("broken")] });
+        let ctx = egui::Context::default();
+        let t = Tokens::dark();
+        s.handle(&ctx, Action::Select { id: "logo".into(), version: None });
+        pane_shapes(&ctx, &mut s, &t);
+        assert_eq!(s.take_output().0, vec![ClientMsg::GetArtifact { id: "logo".into(), version: 1 }]);
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 4, image::Rgba([255, 0, 0, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4'><rect width='8' height='4' fill='red'/></svg>";
+        let picture = Picture { data: Some(media::encode(&png)), error: None };
+        s.apply(&ServerMsg::ArtifactFile { id: "logo".into(), version: 1, data: Some(media::encode(source.as_bytes())), error: None, picture: Some(picture) });
+        let (pictures, texts) = pane_shapes(&ctx, &mut s, &t);
+        assert_eq!(pictures, 1, "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Preview") && texts.iter().any(|t| t == "Source"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("<svg")), "{texts:?}");
+        s.source = true;
+        let (pictures, texts) = pane_shapes(&ctx, &mut s, &t);
+        assert_eq!(pictures, 0);
+        assert!(texts.iter().any(|t| t.contains(source)), "{texts:?}");
+        s.source = false;
+
+        s.handle(&ctx, Action::Select { id: "broken".into(), version: None });
+        pane_shapes(&ctx, &mut s, &t);
+        let picture = Picture { data: None, error: Some("not a valid SVG: unexpected end of stream".into()) };
+        s.apply(&ServerMsg::ArtifactFile { id: "broken".into(), version: 1, data: Some(media::encode(b"<svg><g>")), error: None, picture: Some(picture) });
+        let (pictures, texts) = pane_shapes(&ctx, &mut s, &t);
+        assert_eq!(pictures, 0);
+        assert!(texts.iter().any(|t| t == "Showing the source: not a valid SVG: unexpected end of stream"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "<svg><g>"), "{texts:?}");
     }
 
     #[test]
@@ -1258,7 +1319,7 @@ mod tests {
         let (out, _) = s.take_output();
         assert_eq!(out, vec![ClientMsg::GetArtifact { id: "notes".into(), version: 1 }]);
         assert!(s.loading());
-        s.apply(&ServerMsg::ArtifactFile { id: "notes".into(), version: 1, data: Some(media::encode(b"# Hi\n\ntext")), error: None });
+        s.apply(&ServerMsg::ArtifactFile { id: "notes".into(), version: 1, data: Some(media::encode(b"# Hi\n\ntext")), error: None, picture: None });
         assert!(!s.loading());
         frame(&ctx, |ui| s.cards(ui, &t, &[ArtifactRef { id: "notes".into(), version: 1 }]));
         // An update reveals the artifact in the pane (wide windows only).
@@ -1282,10 +1343,10 @@ mod tests {
         let mut s = Artifacts::default();
         s.apply(&ServerMsg::Artifacts { chat: Some("c".into()), artifacts: vec![artifact("p", ArtifactKind::Image, "p.png", &[1])] });
         // A file nobody asked for is ignored.
-        s.apply(&ServerMsg::ArtifactFile { id: "p".into(), version: 1, data: Some(media::encode(b"x")), error: None });
+        s.apply(&ServerMsg::ArtifactFile { id: "p".into(), version: 1, data: Some(media::encode(b"x")), error: None, picture: None });
         assert!(s.files.map.is_empty());
         let _ = s.file("p", 1);
-        s.apply(&ServerMsg::ArtifactFile { id: "p".into(), version: 1, data: Some("!!".into()), error: None });
+        s.apply(&ServerMsg::ArtifactFile { id: "p".into(), version: 1, data: Some("!!".into()), error: None, picture: None });
         assert!(matches!(s.files.map.get(&("p".into(), 1)), Some(File::Failed(_))));
         let ctx = egui::Context::default();
         let t = Tokens::light();
@@ -1454,7 +1515,7 @@ mod tests {
         };
         run(&mut s);
         for v in [1, 2] {
-            s.apply(&ServerMsg::ArtifactFile { id: "app".into(), version: v, data: Some(media::encode(b"<p>hi</p>")), error: None });
+            s.apply(&ServerMsg::ArtifactFile { id: "app".into(), version: v, data: Some(media::encode(b"<p>hi</p>")), error: None, picture: None });
         }
         drain(&log);
         run(&mut s);
@@ -1681,7 +1742,7 @@ mod tests {
         };
         run(&mut s);
         for id in ["budget", "odd"] {
-            s.apply(&ServerMsg::ArtifactFile { id: id.into(), version: 1, data: Some(media::encode(b"a,1\nb,2\n")), error: None });
+            s.apply(&ServerMsg::ArtifactFile { id: id.into(), version: 1, data: Some(media::encode(b"a,1\nb,2\n")), error: None, picture: None });
         }
         run(&mut s);
         assert!(log.borrow().contains(&"card budget 2 rows".to_owned()) && log.borrow().contains(&"actions Card".to_owned()), "{:?}", log.borrow());

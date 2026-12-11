@@ -587,12 +587,29 @@ pub enum ServerMsg {
     Library { items: Vec<LibraryItem> },
     /// Answer to [`ClientMsg::GetPluginLogo`]: base64 image bytes, or `None` (17+).
     PluginLogo { plugin: String, data: Option<String> },
-    /// Answer to [`ClientMsg::GetLibraryFile`]: base64 bytes, or why not (17+).
-    LibraryFile { chat: String, id: String, version: u32, data: Option<String>, error: Option<String> },
+    /// Answer to [`ClientMsg::GetLibraryFile`]: base64 bytes, or why not (17+); with a
+    /// picture of an SVG (27+, cap [`version::CAP_PICTURES`]).
+    LibraryFile {
+        chat: String,
+        id: String,
+        version: u32,
+        data: Option<String>,
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<artifact::Picture>,
+    },
     /// An artifact of the chat in view was created or got a new version.
     ArtifactUpdated(Artifact),
-    /// Answer to [`ClientMsg::GetArtifact`]: the file, base64 (see [`media::encode`]), or why not.
-    ArtifactFile { id: String, version: u32, data: Option<String>, error: Option<String> },
+    /// Answer to [`ClientMsg::GetArtifact`]: the file, base64 (see [`media::encode`]), or why
+    /// not; with a picture of an SVG (27+, cap [`version::CAP_PICTURES`]).
+    ArtifactFile {
+        id: String,
+        version: u32,
+        data: Option<String>,
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<artifact::Picture>,
+    },
     /// Context usage of the chat in view; sent after the transcript and whenever it changes.
     Usage(ChatUsage),
     /// Every compaction of the chat in view, oldest first (`chat`, `None` for a new chat).
@@ -1523,12 +1540,30 @@ mod tests {
             ServerMsg::Artifacts { chat: Some("c1".into()), artifacts: vec![a.clone()] },
             ServerMsg::Artifacts { chat: None, artifacts: vec![] },
             ServerMsg::ArtifactUpdated(a),
-            ServerMsg::ArtifactFile { id: "calc".into(), version: 2, data: Some(media::encode(b"<p>")), error: None },
-            ServerMsg::ArtifactFile { id: "calc".into(), version: 9, data: None, error: Some("no such version".into()) },
+            ServerMsg::ArtifactFile { id: "calc".into(), version: 2, data: Some(media::encode(b"<p>")), error: None, picture: None },
+            ServerMsg::ArtifactFile { id: "calc".into(), version: 9, data: None, error: Some("no such version".into()), picture: None },
+            ServerMsg::ArtifactFile {
+                id: "logo".into(),
+                version: 1,
+                data: Some(media::encode(b"<svg/>")),
+                error: None,
+                picture: Some(artifact::Picture { data: Some(media::encode(b"\x89PNG")), error: None }),
+            },
         ];
         for m in msgs {
             assert_eq!(ServerMsg::from_json(&m.to_json()).unwrap(), m);
         }
+        // Without a picture, the message is what a 13.26 client knows; one with a picture
+        // still parses there (the field is unknown to it, so ignored), here it is read.
+        let plain = ServerMsg::ArtifactFile { id: "a".into(), version: 1, data: Some("eA==".into()), error: None, picture: None };
+        assert_eq!(plain.to_json(), r#"{"type":"artifact_file","id":"a","version":1,"data":"eA==","error":null}"#);
+        let drawn = r#"{"type":"artifact_file","id":"a","version":1,"data":"eA==","error":null,"picture":{"error":"not a valid SVG"}}"#;
+        let ServerMsg::ArtifactFile { picture: Some(p), .. } = ServerMsg::from_json(drawn).unwrap() else { panic!("no picture") };
+        assert_eq!((p.data, p.error.as_deref()), (None, Some("not a valid SVG")));
+        // A picture and the largest source drawn fit in one frame.
+        let source = media::encode(&vec![b'x'; artifact::MAX_PICTURE_SOURCE_BYTES]);
+        let picture = media::encode(&vec![0u8; artifact::MAX_PICTURE_BYTES]);
+        assert!(source.len() + picture.len() + 1024 < MAX_FRAME_BYTES);
         let m = ClientMsg::GetArtifact { id: "calc".into(), version: 2 };
         assert_eq!(m.to_json(), r#"{"type":"get_artifact","id":"calc","version":2}"#);
         assert_eq!(ClientMsg::from_json(&m.to_json()).unwrap(), m);

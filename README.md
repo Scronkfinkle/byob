@@ -26,7 +26,8 @@ that draws its own interface on the GPU, with no Electron.
   First run finds local servers on their usual ports; tool calling falls back to prompt-based
   calls when the server has none.
 - **Artifacts beside the chat.** Spreadsheets (xlsx/csv), charts, Markdown documents,
-  images and HTML apps, each with its version history. Charts drawn from a spreadsheet stay
+  images, SVG pictures (drawn, with their source a click away) and HTML apps, each with its
+  version history. Charts drawn from a spreadsheet stay
   linked to it and redraw when it changes, even when its rows and columns move; select cells
   and press Chart selection to make one, and Charts to see a sheet's charts. HTML apps are
   offline unless they need the web: **Internet: on** in the app's pane (or byob itself, when

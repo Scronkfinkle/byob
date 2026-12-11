@@ -124,6 +124,10 @@ lyon_tessellation = "1.0"
 # base64 carries upload chunks and images inside the JSON protocol.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.22"
+# SVG pictures, drawn to PNG on the engine's side (never in the browser). Pure Rust,
+# Apache-2.0 OR MIT. Only text and the system's fonts: no SVGZ (gzip), no raster images
+# inside SVGs, no memory-mapped font files.
+resvg = { version = "0.48", default-features = false, features = ["text", "system-fonts"] }
 
 # Headless test screenshots (`byob --screenshot`).
 png = "0.18"

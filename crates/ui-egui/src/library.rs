@@ -131,10 +131,16 @@ pub fn in_tab(item: &LibraryItem, tab: Tab, pinned: &BTreeSet<String>) -> bool {
     match tab {
         Tab::All => true,
         Tab::Pinned => pinned.contains(&item.artifact.id),
-        Tab::Images => item.artifact.kind == ArtifactKind::Image,
-        Tab::Documents => item.artifact.kind == ArtifactKind::Markdown,
-        Tab::Data => matches!(item.artifact.kind, ArtifactKind::Chart | ArtifactKind::Text),
+        Tab::Images => kind(&item.artifact) == ArtifactKind::Image,
+        Tab::Documents => kind(&item.artifact) == ArtifactKind::Markdown,
+        Tab::Data => matches!(kind(&item.artifact), ArtifactKind::Chart | ArtifactKind::Text),
     }
+}
+
+/// What an artifact is to the Library: its kind, but an SVG (sent as text, for older
+/// clients) is an image.
+fn kind(a: &byob_protocol::Artifact) -> ArtifactKind {
+    if a.content_type() == byob_protocol::artifact::TYPE_SVG { ArtifactKind::Image } else { a.kind }
 }
 
 /// The kind as a word, an icon and a tint for its card.
@@ -156,7 +162,7 @@ impl Library {
                 self.items.clone_from(items);
                 self.loaded = true;
             }
-            ServerMsg::LibraryFile { chat, id, data, error, .. } => {
+            ServerMsg::LibraryFile { chat, id, data, error, picture, .. } => {
                 if let Some((c, i, name, mime)) = self.saving.take_if(|(c, i, ..)| c == chat && i == id) {
                     let _ = (c, i);
                     match data.as_deref().and_then(|d| byob_protocol::media::decode(d).ok()) {
@@ -165,7 +171,9 @@ impl Library {
                     }
                     return true;
                 }
-                let thumb = data.as_deref().and_then(|d| byob_protocol::media::decode(d).ok()).map_or(Thumb::Failed, Thumb::Bytes);
+                // An SVG's preview is its picture.
+                let shown = if picture.is_some() { picture.as_ref().and_then(|p| p.data.as_deref()) } else { data.as_deref() };
+                let thumb = shown.and_then(|d| byob_protocol::media::decode(d).ok()).map_or(Thumb::Failed, Thumb::Bytes);
                 self.thumbs.insert((chat.clone(), id.clone()), thumb);
             }
             _ => return false,
@@ -344,7 +352,7 @@ impl Library {
 
     /// An image's preview: asks for it the first time, then draws it once it came.
     fn thumb(&mut self, ctx: &egui::Context, item: &LibraryItem) -> Option<egui::TextureHandle> {
-        if item.artifact.kind != ArtifactKind::Image {
+        if kind(&item.artifact) != ArtifactKind::Image {
             return None;
         }
         let key = (item.chat.clone(), item.artifact.id.clone());
@@ -390,7 +398,7 @@ fn starter(ui: &mut Ui, t: &Tokens, name: &str, paint: Paint) -> egui::Response 
 /// and where it came from.
 fn card(ui: &mut Ui, t: &Tokens, item: &LibraryItem, w: f32, pinned: bool, now_ms: i64, thumb: Option<&egui::TextureHandle>) -> Option<Pick> {
     let a = &item.artifact;
-    let (kind, paint, tint) = kind_look(t, a.kind);
+    let (kind, paint, tint) = kind_look(t, kind(a));
     let h = 168.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     let over = resp.hovered();
@@ -564,6 +572,30 @@ mod tests {
         assert_eq!(l.shown(&none).len(), 2);
     }
 
+    /// An SVG is an image here (it is sent as text, for older clients): on the Images tab,
+    /// with the picture the engine drew as its preview.
+    #[test]
+    fn an_svg_is_an_image_with_its_picture_as_preview() {
+        let ctx = egui::Context::default();
+        let mut logo = item("logo", ArtifactKind::Text, "c");
+        logo.artifact.content_type = byob_protocol::artifact::TYPE_SVG.into();
+        let mut l = Library::default();
+        l.ask(Mode::Library);
+        l.apply(&ServerMsg::Library { items: vec![logo.clone(), item("notes", ArtifactKind::Text, "c")] });
+        l.tab = Tab::Images;
+        assert_eq!(l.shown(&BTreeSet::new()).iter().map(|i| i.artifact.id.as_str()).collect::<Vec<_>>(), ["logo"]);
+        assert!(l.thumb(&ctx, &logo).is_none());
+        assert_eq!(l.take(), [ClientMsg::GetLibraryFile { chat: "c".into(), id: "logo".into(), version: 1 }]);
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 2, image::Rgba([0, 0, 255, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let picture = byob_protocol::artifact::Picture { data: Some(byob_protocol::media::encode(&png)), error: None };
+        let source = Some(byob_protocol::media::encode(b"<svg/>"));
+        l.apply(&ServerMsg::LibraryFile { chat: "c".into(), id: "logo".into(), version: 1, data: source, error: None, picture: Some(picture) });
+        assert_eq!(l.thumb(&ctx, &logo).map(|t| t.size()), Some([4, 2]), "the picture, not the source");
+    }
+
     #[test]
     fn images_ask_for_their_preview_once() {
         let ctx = egui::Context::default();
@@ -574,7 +606,7 @@ mod tests {
         assert!(l.thumb(&ctx, &cat).is_none());
         assert_eq!(l.take(), [ClientMsg::GetLibraryFile { chat: "c".into(), id: "cat".into(), version: 1 }]);
         // A broken answer is remembered (not asked again).
-        l.apply(&ServerMsg::LibraryFile { chat: "c".into(), id: "cat".into(), version: 1, data: None, error: Some("gone".into()) });
+        l.apply(&ServerMsg::LibraryFile { chat: "c".into(), id: "cat".into(), version: 1, data: None, error: Some("gone".into()), picture: None });
         assert!(l.thumb(&ctx, &cat).is_none() && l.take().is_empty());
     }
 
@@ -662,6 +694,7 @@ mod tests {
             version: 1,
             data: Some(byob_protocol::media::encode(b"# hi")),
             error: None,
+            picture: None,
         });
         assert!(l.to_save.as_ref().is_some_and(|(name, _, bytes)| name == "notes.txt" && bytes == b"# hi"));
         assert!(l.thumbs.is_empty(), "a saved file isn't a preview");

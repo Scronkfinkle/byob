@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use byob_llm::ChatMessage;
+use byob_protocol::artifact::Picture;
 use byob_protocol::media::{self, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES};
 use byob_protocol::{Entry, MediaContent, MediaKind, MediaRef, ServerMsg};
 use byob_tools::images::fit as fit_image;
@@ -288,12 +289,22 @@ pub fn load(workspace: &Path, path: &str) -> MediaContent {
             },
             Err(e) => error(e),
         },
-        MediaKind::Image => match read_capped(&file, MAX_IMAGE_FILE).and_then(|b| fit_image(b, CLIENT_IMAGE_SIDE, MAX_IMAGE_BYTES)) {
+        MediaKind::Image => match image_file(&file, CLIENT_IMAGE_SIDE) {
             Ok((mime, data)) => MediaContent::Image { mime: mime.into(), data: media::encode(&data) },
             Err(e) => error(e),
         },
         MediaKind::File => error("not a chart or image".into()),
     }
+}
+
+/// An image file fitted to `side` and [`MAX_IMAGE_BYTES`]: a PNG or JPEG as it is or
+/// downscaled, an SVG drawn (see [`byob_tools::svg`]).
+fn image_file(file: &Path, side: u32) -> Result<(&'static str, Vec<u8>), String> {
+    if byob_tools::svg::is_svg_name(&file.to_string_lossy()) {
+        let svg = read_capped(file, byob_tools::svg::MAX_SVG_BYTES as u64)?;
+        return byob_tools::svg::render(&svg, side, MAX_IMAGE_BYTES);
+    }
+    read_capped(file, MAX_IMAGE_FILE).and_then(|b| fit_image(b, side, MAX_IMAGE_BYTES))
 }
 
 /// Answer a `GetMedia`: only for paths the transcript shows.
@@ -302,13 +313,30 @@ pub fn answer(transcript: &[Entry], workspace: &Path, path: &str) -> MediaConten
 }
 
 /// One artifact version's bytes for a client: as saved, unless too big for one message —
-/// then its type may make it fit (images are downscaled). Runs off the engine thread.
-pub fn artifact_for_client(types: &byob_tools::ArtifactTypes, workspace: &Path, chat: &str, id: &str, version: u32) -> Result<Vec<u8>, String> {
+/// then its type may make it fit (images are downscaled). With `picture` (a client with cap
+/// [`byob_protocol::version::CAP_PICTURES`]), also a picture of it if its type draws one
+/// (SVG). Runs off the engine thread.
+pub fn artifact_for_client(
+    types: &byob_tools::ArtifactTypes,
+    workspace: &Path,
+    chat: &str,
+    id: &str,
+    version: u32,
+    picture: bool,
+) -> Result<(Vec<u8>, Option<Picture>), String> {
     let (artifact, bytes) = byob_tools::artifact::read_version(workspace, chat, id, version, byob_tools::artifact::MAX_FILE_BYTES)?;
+    let hooks = types.of(&artifact).hooks;
+    let drawn = picture.then(|| hooks.picture(&bytes)).flatten().map(|r| match r {
+        // Within MAX_PICTURE_BYTES (the hook's promise), else not sent: the frame must hold it.
+        Ok(png) if png.len() <= byob_protocol::artifact::MAX_PICTURE_BYTES => Picture { data: Some(media::encode(&png)), error: None },
+        Ok(_) => Picture { data: None, error: Some("the picture is too big to send".into()) },
+        Err(e) => Picture { data: None, error: Some(e) },
+    });
     if bytes.len() <= byob_protocol::artifact::MAX_ARTIFACT_SEND_BYTES {
-        return Ok(bytes);
+        return Ok((bytes, drawn));
     }
-    types.of(&artifact).hooks.shrink_for_client(bytes, byob_protocol::artifact::MAX_ARTIFACT_SEND_BYTES).map_err(|e| format!("{}: {e}", artifact.filename))
+    let bytes = hooks.shrink_for_client(bytes, byob_protocol::artifact::MAX_ARTIFACT_SEND_BYTES).map_err(|e| format!("{}: {e}", artifact.filename))?;
+    Ok((bytes, drawn))
 }
 
 fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, String> {
@@ -416,7 +444,7 @@ impl ModelFiles {
     /// The image at `file` as a `data:` URL for the model.
     fn image(&mut self, file: &Path, quality: u8) -> Result<String, Unready> {
         self.get(file, Form::Image(quality), |file| {
-            let (mime, data) = read_capped(file, MAX_IMAGE_FILE).and_then(|b| fit_image(b, MODEL_IMAGE_SIDE, MAX_IMAGE_BYTES))?;
+            let (mime, data) = image_file(file, MODEL_IMAGE_SIDE)?;
             Ok(byob_tools::images::compress_data_url(&format!("data:{mime};base64,{}", media::encode(&data)), quality))
         })
     }
@@ -536,7 +564,11 @@ pub fn user_message(
             }
             MediaKind::Image => match files.image(&file.abs, quality) {
                 Ok(url) => {
-                    out.push_str(" — image, shown below");
+                    out.push_str(if byob_tools::svg::is_svg_name(&a.path) {
+                        " — SVG image, shown below (read_file shows its source)"
+                    } else {
+                        " — image, shown below"
+                    });
                     urls.push(url);
                 }
                 Err(Unready::OverBudget) => out.push_str(" — image, not shown this time; look at it again if you need it"),
@@ -895,6 +927,53 @@ mod tests {
         assert!(matches!(answer(&t, ws, "plot.png"), MediaContent::Image { mime, .. } if mime == "image/png"));
         assert!(matches!(answer(&t, ws, "secret.png"), MediaContent::Error { .. }));
         assert!(matches!(answer(&t, ws, "../etc/passwd"), MediaContent::Error { .. }));
+    }
+
+    fn pixel(png: &[u8], x: u32, y: u32) -> [u8; 4] {
+        image::load_from_memory(png).unwrap().to_rgba8().get_pixel(x, y).0
+    }
+
+    /// An SVG a tool made shows in the chat drawn as a PNG (one that can't be drawn says
+    /// why); adopted as an artifact, it comes with a picture only for clients with the cap
+    /// (a broken one with the reason, so the client shows the source); attached, the model
+    /// sees it drawn and is told where its source is.
+    #[test]
+    fn svgs_are_drawn_for_clients_and_the_model() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = d.path();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="lime"/></svg>"#;
+        std::fs::write(ws.join("dot.svg"), svg).unwrap();
+        std::fs::write(ws.join("broken.svg"), "<svg><g></svg>").unwrap();
+        let changes = vec![byob_tools::FileChange::Created(ws.join("dot.svg")), byob_tools::FileChange::Created(ws.join("broken.svg"))];
+        let made = media_for_changes(&changes, ws);
+        assert_eq!(made.iter().map(|m| (m.kind, m.path.as_str())).collect::<Vec<_>>(), vec![(MediaKind::Image, "dot.svg"), (MediaKind::Image, "broken.svg")]);
+        let MediaContent::Image { mime, data } = load(ws, "dot.svg") else { panic!("not drawn") };
+        assert_eq!(mime, "image/png");
+        assert_eq!(pixel(&media::decode(&data).unwrap(), 10, 10), [0, 255, 0, 255]);
+        assert!(matches!(load(ws, "broken.svg"), MediaContent::Error { message } if message.contains("not a valid SVG")));
+
+        let refs = byob_tools::artifact::for_call(ws, "c", &[], &made);
+        let types = byob_tools::ArtifactTypes::builtin();
+        let (bytes, picture) = artifact_for_client(&types, ws, "c", &refs[0].id, 1, true).unwrap();
+        assert_eq!(bytes, svg.as_bytes(), "the source, to edit, copy and export");
+        let picture = picture.expect("a picture");
+        assert_eq!(pixel(&media::decode(&picture.data.unwrap()).unwrap(), 10, 10), [0, 255, 0, 255]);
+        let (bytes, picture) = artifact_for_client(&types, ws, "c", &refs[0].id, 1, false).unwrap();
+        assert_eq!((bytes.as_slice(), picture), (svg.as_bytes(), None), "no picture for a client without the cap");
+        let (bytes, picture) = artifact_for_client(&types, ws, "c", &refs[1].id, 1, true).unwrap();
+        let picture = picture.expect("a reason");
+        assert_eq!(bytes, b"<svg><g></svg>");
+        assert!(picture.data.is_none() && picture.error.as_deref().is_some_and(|e| e.contains("not a valid SVG")), "{picture:?}");
+        // Other types have no picture.
+        std::fs::write(ws.join("plot.png"), png(4, 4)).unwrap();
+        let png_ref = byob_tools::artifact::for_call(ws, "c", &[], &[MediaRef::new("plot.png", 1)]);
+        assert_eq!(artifact_for_client(&types, ws, "c", &png_ref[0].id, 1, true).unwrap().1, None);
+
+        let mut files = ModelFiles::default();
+        let m = user_message(ws, "what is it", &[MediaRef::new("dot.svg", svg.len() as u64)], &mut BTreeMap::new(), &mut files, 0, 0);
+        assert!(m.content.as_deref().unwrap().contains("dot.svg (107 B) — SVG image, shown below (read_file shows its source)"), "{m:?}");
+        assert_eq!(m.images.len(), 1);
+        assert!(m.images[0].starts_with("data:image/png;base64,"));
     }
 
     #[test]

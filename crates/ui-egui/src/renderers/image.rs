@@ -25,13 +25,21 @@ fn texture<'a>(ui: &egui::Ui, cx: &'a mut ArtifactCx<'_>) -> super::Fetch<&'a mu
     cx.prepared(move |bytes| crate::media::decode_image(bytes).map(|img| ctx.load_texture(name, img, egui::TextureOptions::LINEAR)))
 }
 
-fn draw(ui: &mut egui::Ui, t: &Tokens, tex: &egui::TextureHandle, max_height: f32) {
+/// `tex` scaled down to the width there is and `max_height`; on `backdrop` if given (a
+/// picture with transparent parts, which could vanish on a dark theme).
+pub(crate) fn draw(ui: &mut egui::Ui, t: &Tokens, tex: &egui::TextureHandle, max_height: f32, backdrop: Option<egui::Color32>) {
     let natural = tex.size_vec2();
     if natural.x <= 0.0 || natural.y <= 0.0 {
         return;
     }
     let scale = (ui.available_width() / natural.x).min(max_height / natural.y).min(1.0);
-    ui.add(egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), natural * scale)).corner_radius(t.round(6.0)));
+    let image = egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), natural * scale)).corner_radius(t.round(6.0));
+    // The backdrop's place comes before the image's, so it is painted under it.
+    let behind = backdrop.map(|fill| (ui.painter().add(egui::Shape::Noop), fill));
+    let r = ui.add(image);
+    if let Some((slot, fill)) = behind {
+        ui.painter().set(slot, egui::Shape::rect_filled(r.rect, t.round(6.0), fill));
+    }
 }
 
 impl ArtifactRenderer for Image {
@@ -43,7 +51,7 @@ impl ArtifactRenderer for Image {
         let (t, name) = (cx.t, cx.artifact.filename.clone());
         let fetch = texture(ui, cx);
         if let Some(tex) = super::ready(ui, t, Place::Card, &name, fetch) {
-            draw(ui, t, tex, CARD_HEIGHT);
+            draw(ui, t, tex, CARD_HEIGHT, None);
         }
     }
 
@@ -51,7 +59,7 @@ impl ArtifactRenderer for Image {
         let (t, name) = (cx.t, cx.artifact.filename.clone());
         let fetch = texture(ui, cx);
         if let Some(tex) = super::ready(ui, t, Place::Pane, &name, fetch) {
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| draw(ui, t, tex, f32::INFINITY));
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| draw(ui, t, tex, f32::INFINITY, None));
         }
     }
 }

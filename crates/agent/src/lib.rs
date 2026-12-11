@@ -1330,20 +1330,21 @@ impl Engine {
     /// this thread; capped like the chat's own artifact files.
     fn serve_library_file(&mut self, client: ClientId, chat: String, artifact: String, version: u32) {
         let Some(workspace) = self.artifact_folder(&chat, &artifact) else {
-            self.send_to(client, ServerMsg::LibraryFile { chat, id: artifact, version, data: None, error: Some("it no longer exists".into()) });
+            self.send_to(client, ServerMsg::LibraryFile { chat, id: artifact, version, data: None, error: Some("it no longer exists".into()), picture: None });
             return;
         };
         let types = self.artifact_types.clone();
         let Some(c) = self.clients.get(&client) else { return };
         let (tx, wake) = (c.tx.clone(), Arc::clone(&c.wake));
+        let pictures = c.caps.iter().any(|c| c == byob_protocol::version::CAP_PICTURES);
         let spawned = thread::Builder::new().name("byob-library-file".into()).spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| attachments::artifact_for_client(&types, &workspace, &chat, &artifact, version)))
+            let result = catch_unwind(AssertUnwindSafe(|| attachments::artifact_for_client(&types, &workspace, &chat, &artifact, version, pictures)))
                 .unwrap_or_else(|_| Err("internal error while loading".into()));
-            let (data, error) = match result {
-                Ok(bytes) => (Some(byob_protocol::media::encode(&bytes)), None),
-                Err(e) => (None, Some(e)),
+            let (data, error, picture) = match result {
+                Ok((bytes, picture)) => (Some(byob_protocol::media::encode(&bytes)), None, picture),
+                Err(e) => (None, Some(e), None),
             };
-            if tx.send(ServerMsg::LibraryFile { chat, id: artifact, version, data, error }).is_ok() {
+            if tx.send(ServerMsg::LibraryFile { chat, id: artifact, version, data, error, picture }).is_ok() {
                 wake();
             }
         });
@@ -1821,21 +1822,22 @@ impl Engine {
         let chat = self.client_chat(id);
         let known = chat.as_ref().and_then(|c| self.live.get(c)).is_some_and(|l| l.artifacts.iter().any(|a| a.id == artifact));
         let Some(chat) = chat.filter(|_| known) else {
-            self.send_to(id, ServerMsg::ArtifactFile { id: artifact, version, data: None, error: Some("not part of this conversation".into()) });
+            self.send_to(id, ServerMsg::ArtifactFile { id: artifact, version, data: None, error: Some("not part of this conversation".into()), picture: None });
             return;
         };
         let workspace = self.client_workspace(id);
         let types = self.artifact_types.clone();
         let Some(client) = self.clients.get(&id) else { return };
         let (tx, wake) = (client.tx.clone(), Arc::clone(&client.wake));
+        let pictures = client.caps.iter().any(|c| c == byob_protocol::version::CAP_PICTURES);
         let spawned = thread::Builder::new().name("byob-artifact".into()).spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| attachments::artifact_for_client(&types, &workspace, &chat, &artifact, version)))
+            let result = catch_unwind(AssertUnwindSafe(|| attachments::artifact_for_client(&types, &workspace, &chat, &artifact, version, pictures)))
                 .unwrap_or_else(|_| Err("internal error while loading".into()));
-            let (data, error) = match result {
-                Ok(bytes) => (Some(byob_protocol::media::encode(&bytes)), None),
-                Err(e) => (None, Some(e)),
+            let (data, error, picture) = match result {
+                Ok((bytes, picture)) => (Some(byob_protocol::media::encode(&bytes)), None, picture),
+                Err(e) => (None, Some(e), None),
             };
-            if tx.send(ServerMsg::ArtifactFile { id: artifact, version, data, error }).is_ok() {
+            if tx.send(ServerMsg::ArtifactFile { id: artifact, version, data, error, picture }).is_ok() {
                 wake();
             }
         });

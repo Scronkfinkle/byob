@@ -7,7 +7,7 @@
 //! artifact's renderer, picked by its content type ([`byob_protocol::Artifact::content_type`]):
 //! an exact registration, else one for `type/*`, else the fallback, which shows the text
 //! source. byob's own renderers ([`ArtifactRenderers::default`]: text, markdown, chart,
-//! image, HTML app) register exactly like anyone else's (`ByobApp::artifact_renderers_mut`).
+//! image, SVG, HTML app) register exactly like anyone else's (`ByobApp::artifact_renderers_mut`).
 //!
 //! A renderer says what it is with [`RendererCaps`]: its badge label, whether the bytes are
 //! text (Copy), whether it has a rendered view besides the source (the pane's Preview/Source
@@ -19,6 +19,7 @@ use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+use byob_protocol::artifact::Picture;
 use byob_protocol::{Artifact, ClientMsg};
 use egui::RichText;
 
@@ -30,6 +31,7 @@ pub mod html_app;
 pub mod image;
 pub mod markdown;
 pub mod math;
+pub mod svg;
 pub mod text;
 pub mod view;
 
@@ -100,6 +102,7 @@ impl Default for ArtifactRenderers {
         math::register(&mut r);
         chart::register(&mut r);
         image::register(&mut r);
+        svg::register(&mut r);
         html_app::register(&mut r);
         r
     }
@@ -221,7 +224,12 @@ pub enum Fetch<T> {
 /// One version's bytes on this client, and what a renderer made of them.
 pub(crate) enum File {
     Requested,
-    Ready { bytes: Vec<u8>, prepared: Option<(TypeId, Result<Box<dyn Any>, String>)> },
+    Ready {
+        bytes: Vec<u8>,
+        /// A picture drawn from the bytes by the engine (an SVG's), if it sent one.
+        picture: Option<Picture>,
+        prepared: Option<(TypeId, Result<Box<dyn Any>, String>)>,
+    },
     Failed(String),
 }
 
@@ -334,13 +342,19 @@ impl ArtifactCx<'_> {
 
     /// What `make` makes of the version's bytes, made once and kept with them.
     pub fn prepared<T: Any>(&mut self, make: impl FnOnce(&[u8]) -> Result<T, String>) -> Fetch<&mut T> {
+        self.prepared_with_picture(|bytes, _| make(bytes))
+    }
+
+    /// [`Self::prepared`], also given the picture the engine drew of the bytes (an SVG's:
+    /// only with cap [`byob_protocol::version::CAP_PICTURES`], for types that have one).
+    pub fn prepared_with_picture<T: Any>(&mut self, make: impl FnOnce(&[u8], Option<&Picture>) -> Result<T, String>) -> Fetch<&mut T> {
         match self.files.fetch(self.outbox, &self.artifact.id, self.version) {
             File::Requested => Fetch::Loading,
             File::Failed(e) => Fetch::Failed(e.clone()),
-            File::Ready { bytes, prepared } => {
+            File::Ready { bytes, picture, prepared } => {
                 let want = TypeId::of::<T>();
                 if prepared.as_ref().is_none_or(|(ty, _)| *ty != want) {
-                    *prepared = Some((want, make(bytes).map(|v| Box::new(v) as Box<dyn Any>)));
+                    *prepared = Some((want, make(bytes, picture.as_ref()).map(|v| Box::new(v) as Box<dyn Any>)));
                 }
                 match prepared {
                     Some((_, Ok(v))) => (**v).downcast_mut::<T>().map_or_else(|| Fetch::Failed("can't show it".into()), Fetch::Ready),

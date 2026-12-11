@@ -22,7 +22,7 @@ use serde_json::Value;
 /// Bumped on a change an older peer can't survive (see the module docs).
 pub const PROTOCOL_MAJOR: u32 = 13;
 /// Bumped on additive changes; peers with the same major but another minor still talk.
-pub const PROTOCOL_MINOR: u32 = 26;
+pub const PROTOCOL_MINOR: u32 = 27;
 // Minors: 1 — `Artifact::content_type` (open artifact types; `kind` stays for 13.0 clients);
 // 2 — `PluginInfo::backend` (plugin backend processes); 3 — render sites: `PluginInfo::views`,
 // `View::owner`, `OpenView`/`CloseView`/`ViewEvent`, `LiveView` (cap `view_sites`); 4 — bundled
@@ -71,6 +71,8 @@ pub const PROTOCOL_MINOR: u32 = 26;
 // (cap `reviewed_approvals`; clients without it get `reviewed` as `ask` in `ConfigView`),
 // `ReviewDecision::Pending` on a running step while the reviewer is asked; the reviewer
 // timeout, `Layer::review_timeout_s` (global only) and `Effective::review_timeout_s`.
+// 27 — SVG pictures: the `image/svg+xml` artifact type (sent as kind `text`), `ArtifactFile::picture`
+// and `LibraryFile::picture` (cap `artifact_pictures`); `.svg` media are `image`s (served as PNG).
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";
@@ -112,6 +114,10 @@ pub const CAP_PROJECT_FOLDERS: &str = "project_folders";
 /// plugins as `global` (their origin already says `bundled`).
 pub const CAP_BUNDLED_SCOPE: &str = "bundled_scope";
 
+/// Cap (27+): the client draws SVG artifacts from the picture the engine sends with their
+/// source ([`crate::artifact::Picture`]), and the engine sends it.
+pub const CAP_PICTURES: &str = "artifact_pictures";
+
 /// Most caps one side may list.
 pub const MAX_CAPS: usize = 64;
 /// Longest cap.
@@ -141,6 +147,7 @@ pub fn client_caps() -> Vec<String> {
         crate::queue::CAP_STEER.to_owned(),
         CAP_INCOGNITO.to_owned(),
         crate::review::CAP_REVIEWED.to_owned(),
+        CAP_PICTURES.to_owned(),
     ]
 }
 
@@ -168,6 +175,7 @@ pub fn engine_caps() -> Vec<String> {
         crate::queue::CAP_STEER.to_owned(),
         CAP_INCOGNITO.to_owned(),
         crate::review::CAP_REVIEWED.to_owned(),
+        CAP_PICTURES.to_owned(),
     ]
 }
 

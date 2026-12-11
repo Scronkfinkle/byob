@@ -188,7 +188,7 @@ fn image_nodes_load_through_media_and_artifacts() {
     let data = byob_protocol::media::encode(&png);
     // others see these too (not consumed)
     s.peek(&ServerMsg::Media { path: "plots/a.png".into(), content: MediaContent::Image { mime: "image/png".into(), data: data.clone() } });
-    s.peek(&ServerMsg::ArtifactFile { id: "logo".into(), version: 2, data: Some(data), error: None });
+    s.peek(&ServerMsg::ArtifactFile { id: "logo".into(), version: 2, data: Some(data), error: None, picture: None });
     let found = texts(&ctx, vec![], &mut |ui| s.pane(ui, &t, false, &mut crate::web::Web::new(Box::new(crate::appview::Placeholder))));
     assert!(!has(&found, "Loading…"));
     assert!(!s.loading());
