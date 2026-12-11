@@ -418,6 +418,11 @@ impl Engine {
                 }
                 None => Err("that workspace no longer exists".into()),
             },
+            // Like its other settings (`set_config`): a switch of its own would be saved.
+            ConfigScope::Chat if self.client_incognito(client) => {
+                self.notice(client, "an incognito chat uses your usual plugins: a switch for it alone would be saved".into());
+                return;
+            }
             ConfigScope::Chat => match self.client_chat(client) {
                 Some(chat) => {
                     let mut layer = self.workspaces.chat_config(&chat).cloned().unwrap_or_default();

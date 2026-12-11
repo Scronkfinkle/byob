@@ -1259,6 +1259,13 @@ impl Engine {
         if let Some(ext) = self.ext.as_mut() {
             ext.forget_chat(chat);
         }
+        // Nothing should have been saved for it; should something have been, it goes too.
+        if self.workspaces.chat_config(chat).is_some()
+            && let Err(e) = self.workspaces.forget_chat(chat)
+        {
+            log::warn!("forgetting the settings of incognito chat {chat}: {e}");
+        }
+        self.set_scoped_key(&format!("chat:{chat}"), None);
         self.broadcast(ServerMsg::ChatDeleted { id: chat.to_owned() });
         let viewers: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.chat.as_deref() == Some(chat)).map(|(id, _)| *id).collect();
         for id in viewers {

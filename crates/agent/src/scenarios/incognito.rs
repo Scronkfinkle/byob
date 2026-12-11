@@ -166,3 +166,31 @@ fn an_unstarted_incognito_chat_leaves_nothing_and_it_keeps_no_settings() {
     assert!(refused.contains("incognito"), "{refused}");
     assert!(!std::fs::read_to_string(w.home.path().join("workspaces.json")).unwrap_or_default().contains(&chat));
 }
+
+/// A plugin can't be switched for an incognito chat alone (that would be saved), neither
+/// before its first message nor after; ending it leaves its id nowhere in the data folder.
+#[test]
+fn an_incognito_chat_takes_no_plugin_switch_of_its_own() {
+    use byob_protocol::ConfigScope;
+    let mut w = World::new();
+    let refused = |w: &mut World| {
+        w.tell(ClientMsg::SetPluginEnabled { scope: ConfigScope::Chat, plugin: "charts".into(), enabled: Some(false) });
+        w.wait(|m| match m {
+            ServerMsg::Notice { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+    };
+    w.new_incognito();
+    let text = refused(&mut w);
+    assert!(text.contains("incognito"), "{text}");
+    w.model.says("Sure.");
+    w.send("private");
+    let chat = w.chat_id();
+    let text = refused(&mut w);
+    assert!(text.contains("incognito"), "{text}");
+    assert_eq!(files_with(w.home.path(), chat.as_bytes()), Vec::<PathBuf>::new());
+
+    w.tell(ClientMsg::DeleteChat { id: chat.clone() });
+    w.wait(|m| matches!(m, ServerMsg::ChatDeleted { id } if *id == chat).then_some(()));
+    assert_eq!(files_with(w.home.path(), chat.as_bytes()), Vec::<PathBuf>::new());
+}
