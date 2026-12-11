@@ -903,9 +903,10 @@ pub struct Step {
     /// transcript loaded from storage has them too).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<View>,
-    /// What the reviewer model said about this call in the Reviewed approvals mode (13.25):
+    /// What the reviewer model said about this call in the Reviewed approvals mode (13.26):
     /// it approved it (the call ran: "Reviewed: …"), or it said no or couldn't decide (the
-    /// approval card shows why). `None`: not reviewed.
+    /// approval card shows why). While the reviewer is being asked the running step says so
+    /// ([`ReviewDecision::Pending`]). `None`: not reviewed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
 }

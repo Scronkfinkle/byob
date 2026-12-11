@@ -267,6 +267,9 @@ pub struct Setup {
     /// Set by the engine when the user sent a message for this turn ([`TurnEvent::Steer`]);
     /// checked after every round of tool calls. `None`: it can't be steered (a subagent).
     pub steer: Option<Arc<AtomicBool>>,
+    /// A child turn's reviewer is shown the user's request from here (its own history is
+    /// only the task the assistant wrote). `None`: a top-level turn.
+    pub review_parent: Option<crate::review::Parent>,
 }
 
 /// A turn's tools, swappable between rounds (never during a call: a round works on the
@@ -486,6 +489,8 @@ pub(crate) struct TurnHost {
     pub owns_step: AtomicBool,
     /// The turn's vision model role (child turns use it too).
     pub vision: Option<byob_llm::Client>,
+    /// What a child turn's reviewer is shown of this chat (empty in a child turn).
+    pub review_parent: crate::review::Parent,
 }
 
 impl Turn {
@@ -1079,6 +1084,7 @@ impl Turn {
             child: self.s.child.is_some(),
             owns_step: AtomicBool::new(false),
             vision: self.s.vision.clone(),
+            review_parent: if self.s.child.is_some() { crate::review::Parent::default() } else { crate::review::Parent::of(&self.s.history, &self.messages) },
         }
     }
 
@@ -1353,10 +1359,18 @@ impl Turn {
         let verdict = self.ask_engine(step, args.is_some());
         let Verdict::Review(by) = verdict else { return verdict };
         let review = match args {
-            Some(args) => match self.review(&by, step, args) {
-                Some(r) => r,
-                None => return Verdict::Deny("stopped".into()),
-            },
+            Some(args) => {
+                // The row says the reviewer is being asked (the call hasn't run).
+                step.review = Some(Review { decision: ReviewDecision::Pending, reason: String::new() });
+                self.emit(TurnEvent::Step { id: self.s.entry, step: step.clone() });
+                match self.review(&by, step, args) {
+                    Some(r) => r,
+                    None => {
+                        step.review = None;
+                        return Verdict::Deny("stopped".into());
+                    }
+                }
+            }
             None => Review { decision: ReviewDecision::Failed, reason: "this call can't be reviewed".into() },
         };
         let approved = review.approved();
@@ -1385,6 +1399,7 @@ impl Turn {
             warning: step.ask.as_ref().and_then(|a| a.warning.as_deref()),
             request: &request,
             recent: &self.messages,
+            parent: self.s.review_parent.as_ref(),
         };
         let (outcome, usage) = crate::review::review(by, &call, &self.s.cancel);
         if usage.prompt_tokens > 0 || usage.completion_tokens > 0 {

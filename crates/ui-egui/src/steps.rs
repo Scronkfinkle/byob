@@ -455,6 +455,8 @@ fn row(ui: &mut egui::Ui, t: &Tokens, step: &Step) {
                 StepStatus::Denied => Some("not run"),
                 StepStatus::Failed => Some("failed"),
                 _ if step.review.as_ref().is_some_and(byob_protocol::Review::approved) => Some("reviewed"),
+                // Not running yet: the reviewer is being asked.
+                StepStatus::Running if step.review.as_ref().is_some_and(byob_protocol::Review::pending) => Some("reviewing…"),
                 _ => None,
             };
             let files = (!step.changes.is_empty() && crate::layout::visible(ui.ctx(), "message.step_files", false)).then(|| {
@@ -519,7 +521,7 @@ fn row(ui: &mut egui::Ui, t: &Tokens, step: &Step) {
 /// What the reviewer said (Reviewed approvals): "Reviewed: …" quietly, a no or no decision
 /// in the warning color.
 fn review_line(ui: &mut egui::Ui, t: &Tokens, review: &byob_protocol::Review) {
-    let color = if review.approved() { t.text_dim } else { t.warning };
+    let color = if review.approved() || review.pending() { t.text_dim } else { t.warning };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
@@ -1081,6 +1083,23 @@ mod tests {
         }
         let has = |texts: &[(String, egui::Rect)], s: &str| texts.iter().any(|(t, _)| t == s);
         assert!(has(&texts, "reviewed") && has(&texts, "Reviewed: builds the project"), "{texts:?}");
+
+        // While the reviewer is asked, the row says so: the call isn't running yet.
+        let mut asking = step(12, StepStatus::Running);
+        asking.review = Some(Review { decision: ReviewDecision::Pending, reason: String::new() });
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let id = ui.make_persistent_id(("step", asking.id));
+                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+                state.set_open(true);
+                state.store(ui.ctx());
+                row(ui, &Tokens::dark(), &asking);
+            });
+            out.textures_delta.clear();
+            texts = crate::plugins::tests::texts_of(&out);
+        }
+        assert!(has(&texts, "reviewing…") && has(&texts, "The reviewer is checking this call; it hasn't run yet"), "{texts:?}");
+        assert!(!has(&texts, "reviewed"), "{texts:?}");
 
         let mut waiting = step(10, StepStatus::Waiting);
         waiting.review = Some(Review { decision: ReviewDecision::Deny, reason: "it deletes files outside the project".into() });

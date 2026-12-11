@@ -1,4 +1,4 @@
-//! Reviewed approvals (13.25+, engine cap [`CAP_REVIEWED`]): in the `reviewed` approvals
+//! Reviewed approvals (13.26+, engine cap [`CAP_REVIEWED`]): in the `reviewed` approvals
 //! mode ([`crate::workspace::Approvals::Reviewed`]) a call that would ask the user goes to a
 //! reviewer model first. What it said is [`crate::Step::review`]: an approved call runs
 //! ("Reviewed: …"); otherwise the approval card shows the reason and the user decides.
@@ -26,6 +26,9 @@ pub enum ReviewDecision {
     Deny,
     /// No usable answer (an error, a timeout, a reply that wasn't a verdict): the user decides.
     Failed,
+    /// The reviewer is being asked; the call hasn't run. Sent on the running step while the
+    /// review lasts, replaced by its verdict (never kept with a finished step).
+    Pending,
     /// A decision this build doesn't know: shown as no decision.
     #[serde(other)]
     Unknown,
@@ -50,7 +53,13 @@ impl Review {
             ReviewDecision::Approve => format!("Reviewed: {reason}"),
             ReviewDecision::Deny => format!("The reviewer said no: {reason}"),
             ReviewDecision::Failed | ReviewDecision::Unknown => format!("The reviewer couldn't decide: {reason}"),
+            ReviewDecision::Pending => "The reviewer is checking this call; it hasn't run yet".to_owned(),
         }
+    }
+
+    /// The reviewer is still being asked.
+    pub fn pending(&self) -> bool {
+        self.decision == ReviewDecision::Pending
     }
 
     pub fn approved(&self) -> bool {
@@ -72,5 +81,9 @@ mod tests {
         assert_eq!(back.line(), "The reviewer couldn't decide: x");
         let empty = Review { decision: ReviewDecision::Deny, reason: " ".into() };
         assert_eq!(empty.line(), "The reviewer said no: no reason given");
+        let pending = Review { decision: ReviewDecision::Pending, reason: String::new() };
+        assert!(pending.pending() && !pending.approved());
+        assert_eq!(serde_json::to_value(&pending).unwrap()["decision"], "pending");
+        assert_eq!(pending.line(), "The reviewer is checking this call; it hasn't run yet");
     }
 }

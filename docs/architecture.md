@@ -1451,7 +1451,7 @@ usage meter, the header (`EngineState.chat_endpoint`), the environment of `run_c
   limits and slots (one engine-wide semaphore, so not per chat).
 - **Testing flags beat every level** for the run: `--auto-approve`, `--reviewed`, `--yolo`,
   `--tool-mode`; and `--inference-url` / `--model` stand in for the global endpoint.
-- **Reviewed approvals** (`approvals: "reviewed"`, `Policy::REVIEWED`, protocol 13.25, cap
+- **Reviewed approvals** (`approvals: "reviewed"`, `Policy::REVIEWED`, protocol 13.26, cap
   `reviewed_approvals`): reads and file edits run; a call that would show an approval card
   (network, commands, must-confirm calls) goes to a reviewer model first: the `reviewer`
   role, else `utility`, else the chat's own model (`byob-agent::review`). The engine answers
@@ -1459,14 +1459,21 @@ usage meter, the header (`EngineState.chat_endpoint`), the environment of `run_c
   prompt; the tool, access, workspace, capped arguments, the user's latest request and the
   last few messages go between random `BEGIN DATA`/`END DATA` markers as data) and reads
   `{"decision": "approve" | "deny", "reason": …}` defensively (code fences and extra text are
-  fine; any denial, no verdict or an unknown one is not an approval). Approved: the call
+  fine; only top-level objects count, so a verdict nested in quoted arguments doesn't; it
+  approves only with exactly one verdict, an approval, with no word of denial in the prose
+  around it; any denial, no verdict, an unknown one or a reply over 16 KB is not an
+  approval). While it is asked, the running step carries `ReviewDecision::Pending` (the row
+  says "reviewing…"; never stored). Approved: the call
   runs, `Step::review` says "Reviewed: …". Denied, unparseable, an error or past the timeout
   (`EngineConfig::review_timeout`, 60 s): the ordinary card, showing the reason; nothing runs
   on a failure. Turned-off levels stay refused unreviewed; grants and reads skip it; a
   plugin's `ask` and questions tools ask mid-call go to the user. Stopping the turn stops
   the review. Its tokens count with the reply's (subagents': with theirs); the verdict is
   stored with the step's card (`{"review": …}`, which older builds skip as a view).
-  Subagents and routine runs follow the mode they inherit. A client without the cap is sent
+  Subagents and routine runs follow the mode they inherit. A subagent's reviewer gets the
+  user's latest request and recent messages from the chat that delegated (`review::Parent`,
+  via `TurnHost`/`Launch`); its task is labeled as the assistant's words, never the user's
+  request. A client without the cap is sent
   `ask` in `ConfigView::effective`.
 - **Model profiles.** A level may pick a saved model (`Layer::profile`, below); its
   endpoint, key and (when set) tool mode stand in for the level's own.

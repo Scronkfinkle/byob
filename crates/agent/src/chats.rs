@@ -171,12 +171,14 @@ fn stored_review(card: Option<&Value>) -> Option<Review> {
 }
 
 /// What a step keeps beside it: its views, then the reviewer's verdict (see [`stored_review`]).
+/// A review still being asked isn't kept: it says nothing about the call once it's over.
 fn stored_card(step: &Step) -> Option<Value> {
-    if step.views.is_empty() && step.review.is_none() {
+    let review = step.review.as_ref().filter(|r| !r.pending());
+    if step.views.is_empty() && review.is_none() {
         return None;
     }
     let mut items: Vec<Value> = step.views.iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
-    if let Some(r) = &step.review {
+    if let Some(r) = review {
         items.push(json!({ "review": r }));
     }
     Some(Value::Array(items))
@@ -571,6 +573,10 @@ mod tests {
             assert_eq!(step(stored, &AtomicU64::new(7)), Step { id: 7, ..s.clone() });
             // Older builds read the card as views only.
             assert_eq!(stored_views(card), s.views);
+            // A review still being asked when the step was saved isn't kept.
+            let asking = Step { review: Some(Review { decision: byob_protocol::ReviewDecision::Pending, reason: String::new() }), ..s.clone() };
+            assert_eq!(stored_review(stored_card(&asking).as_ref()), None);
+            assert_eq!(stored_card(&asking).is_none(), s.views.is_empty());
         }
     }
 }

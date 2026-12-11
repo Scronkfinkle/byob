@@ -254,6 +254,8 @@ pub struct Launch {
     pub hooks: crate::hooks::Hooks,
     /// The `vision` model role, for images the subagent's tools show.
     pub vision: Option<byob_llm::Client>,
+    /// What the subagent's reviewer is shown of the chat (Reviewed approvals).
+    pub review_parent: crate::review::Parent,
 }
 
 /// The `delegate` tool of one turn: checks the call, starts the subagent through the turn
@@ -308,6 +310,7 @@ impl byob_tools::Tool for DelegateTool {
             env: Arc::clone(&host.env),
             hooks: host.hooks.clone(),
             vision: host.vision.clone(),
+            review_parent: host.review_parent.clone(),
         };
         match launch_job(&self.env, job, launch) {
             Ok(report) => {
@@ -696,6 +699,7 @@ fn run(job: Job, l: &Launch, step: &mut Step, (slots, leases): (&Arc<Slots>, &Ar
         slot: leases.for_subagent(&job.model.plan, job.model.llm.config()),
         scripted: None,
         steer: None,
+        review_parent: Some(l.review_parent.clone()),
     };
     let out = turn::run_child(setup);
     done.store(true, Ordering::Relaxed);

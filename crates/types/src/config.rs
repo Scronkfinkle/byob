@@ -131,7 +131,7 @@ pub enum Approvals {
     Yolo,
     /// Reads and file edits run; network calls, commands and calls a person must confirm
     /// go to a reviewer model first (the `reviewer` model role): what it approves runs, the
-    /// rest asks as usual, showing its reason. (Protocol 13.25, engine cap
+    /// rest asks as usual, showing its reason. (Protocol 13.26, engine cap
     /// `reviewed_approvals`; older builds read it as unset.)
     Reviewed,
 }

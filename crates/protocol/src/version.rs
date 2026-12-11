@@ -68,7 +68,8 @@ pub const PROTOCOL_MINOR: u32 = 26;
 // 25 — incognito chats: `ClientMsg::NewIncognitoChat`, `ChatSummary::incognito`,
 // `EngineState::incognito` (engine cap `incognito`).
 // 26 — reviewed approvals: `Approvals::Reviewed`, the `reviewer` model role, `Step::review`
-// (cap `reviewed_approvals`; clients without it get `reviewed` as `ask` in `ConfigView`).
+// (cap `reviewed_approvals`; clients without it get `reviewed` as `ask` in `ConfigView`),
+// `ReviewDecision::Pending` on a running step while the reviewer is asked.
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";
