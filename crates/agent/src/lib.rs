@@ -48,6 +48,7 @@ mod extensions;
 #[cfg(test)]
 mod extensions_tests;
 pub mod fluid;
+mod forget;
 pub mod hooks;
 #[cfg(test)]
 mod hooks_tests;
@@ -1109,10 +1110,16 @@ impl Engine {
         self.broadcast_workspaces();
     }
 
-    /// Delete a chat with what byob keeps for it (undo backups, its settings and key) and
-    /// tell every client. The caller refreshes the workspace list.
+    /// Delete a chat with what byob keeps for it (undo backups, its settings and key, its
+    /// uploads and plan, the phone's record of it) and tell every client. The caller
+    /// refreshes the workspace list.
     fn remove_chat(&mut self, chat: &str) -> Result<(), String> {
         let workspace = self.chat_workspace(chat);
+        // Read before the messages go: the files it attached.
+        let uploads = self.store.messages(chat).map(|m| forget::attached_uploads(&m)).unwrap_or_else(|e| {
+            log::warn!("reading the attachments of chat {chat}: {e}");
+            BTreeSet::new()
+        });
         match self.store.delete_chat(chat) {
             Ok(tasks) => {
                 if let Some(paths) = &self.paths {
@@ -1124,8 +1131,20 @@ impl Engine {
             Err(e) => return Err(format!("couldn't delete the chat: {e}")),
         }
         // What the chat made stays (an artifact is the thing you keep): it's still in the
-        // Library, marked as from a deleted chat, until you delete it yourself.
-        let _ = workspace;
+        // Library, marked as from a deleted chat, until you delete it yourself. What only it
+        // used goes: its uploads (in a project, those no other chat there attached) and plan.
+        if let Some(folder) = &workspace {
+            forget::remove_plan(folder, chat);
+            if self.is_unattached(folder) {
+                forget::remove_upload_folder(folder);
+            } else {
+                match forget::uploads_in_use(self.store.as_ref(), folder, chat) {
+                    Ok(used) => forget::remove_uploads(folder, &uploads.difference(&used).cloned().collect()),
+                    Err(e) => log::warn!("keeping chat {chat}'s uploads: other chats couldn't be read ({e})"),
+                }
+            }
+        }
+        self.messaging.forget_chat(chat);
         self.live.remove(chat);
         self.queues.remove(chat);
         self.provisional.remove(chat);
@@ -2037,8 +2056,14 @@ impl Engine {
                     self.notice(client, format!("inference URL is invalid: {e}"));
                     return;
                 }
+                // Files attached before then wait in the folder the new chat works in until
+                // it exists (for a chat without a project, a shared one).
+                let staged = self.new_chat_folder(client);
                 match self.create_chat(Some(client), &text) {
                     Ok(chat) => {
+                        if let Some(folder) = self.live.get(&chat).map(|l| l.workspace.as_ref().clone()).filter(|f| *f != staged) {
+                            attachments::move_uploads(&staged, &folder, &attached);
+                        }
                         self.show_chat(client, Some(chat.clone()));
                         chat
                     }

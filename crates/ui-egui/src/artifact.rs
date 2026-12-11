@@ -180,6 +180,11 @@ impl Artifacts {
         self.pane.prefs()
     }
 
+    /// Chat `chat` was deleted: its open tabs aren't kept.
+    pub fn forget_chat(&mut self, chat: &str) {
+        self.pane.forget_chat(chat);
+    }
+
     pub fn set_pane_prefs(&mut self, prefs: PanePrefs) {
         self.pane.set_prefs(prefs);
         let list = &self.list;

@@ -492,7 +492,7 @@ pub struct Sidebar {
     /// When each chat was last seen open (its `updated_at` then): newer means a reply you
     /// haven't seen. Chats not listed count as seen unless they changed after `started`
     /// (set on the first frame).
-    seen: BTreeMap<String, i64>,
+    pub(crate) seen: BTreeMap<String, i64>,
     started: i64,
     /// A chat being dragged (id, title), and where it can land: this frame's targets and
     /// last frame's (rows above a target are drawn before it).
@@ -855,6 +855,8 @@ impl Sidebar {
                 self.runs.retain(|c| &c.id != id);
                 self.history.forget(id);
                 self.pins.retain(|p| &p.chat != id);
+                self.seen.remove(id);
+                self.quiet.remove(id);
                 let key = format!("chat:{id}");
                 for s in &mut self.sections {
                     s.items.retain(|i| *i != key);

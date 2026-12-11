@@ -196,6 +196,30 @@ fn finish(workspace: &Path, p: Partial) -> Result<MediaRef, String> {
     result
 }
 
+/// Move the uploads `attached` from folder `from` (where they waited for a new chat) to the
+/// same place in `to`, the folder that chat works in. Only plain files in `uploads/`.
+pub fn move_uploads(from: &Path, to: &Path, attached: &[MediaRef]) {
+    for a in attached {
+        let ok = a
+            .path
+            .strip_prefix(UPLOAD_DIR)
+            .and_then(|r| r.strip_prefix('/'))
+            .is_some_and(|name| !name.is_empty() && !name.contains(['/', '\\']) && name != "..");
+        if !ok {
+            continue;
+        }
+        let (src, dst) = (from.join(&a.path), to.join(&a.path));
+        if !std::fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) || std::fs::symlink_metadata(&dst).is_ok() {
+            continue;
+        }
+        let moved = std::fs::create_dir_all(to.join(UPLOAD_DIR))
+            .and_then(|()| std::fs::rename(&src, &dst).or_else(|_| std::fs::copy(&src, &dst).and_then(|_| std::fs::remove_file(&src))));
+        if let Err(e) = moved {
+            log::warn!("moving {} into the new chat's folder: {e}", a.path);
+        }
+    }
+}
+
 /// A file name from a client, made safe: last component only, no control or reserved
 /// characters, no leading dots, bounded length (keeping the extension).
 pub fn safe_name(raw: &str) -> String {

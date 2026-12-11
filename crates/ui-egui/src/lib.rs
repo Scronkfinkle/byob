@@ -661,6 +661,19 @@ impl ByobApp {
         self.input = self.drafts.remove(&self.draft_key).unwrap_or_default();
     }
 
+    /// Chat `id` was deleted: what this device kept about it goes (its unsent text and open
+    /// tabs; the chat list forgets when it was seen and whether it was quiet).
+    fn forget_chat(&mut self, id: &str) {
+        let key = draft_key(Some(id), None);
+        self.drafts.remove(&key);
+        if self.draft_key == key {
+            // Not carried over to the chat that comes on screen instead.
+            self.draft_key.clear();
+            self.input.clear();
+        }
+        self.artifacts.forget_chat(id);
+    }
+
     pub fn pane_prefs(&self) -> pane::PanePrefs {
         self.artifacts.pane_prefs()
     }
@@ -709,6 +722,9 @@ impl ByobApp {
                         self.input = words;
                     }
                 }
+            }
+            if let ServerMsg::ChatDeleted { id } = &msg {
+                self.forget_chat(id);
             }
             if self.queue.apply(&msg) {
                 self.queue_changed();
@@ -3111,6 +3127,43 @@ mod app_tests {
         again.set_sidebar_prefs(&serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap());
         frame(&ctx, &mut again, 1000.0);
         assert_eq!(again.input, "half a thought for a");
+    }
+
+    /// A deleted chat leaves nothing in this device's prefs: not its unsent text (here or on
+    /// screen), when it was seen, whether it was quiet, nor its open artifact tabs. Before,
+    /// only its pins and section places went.
+    #[test]
+    fn a_deleted_chat_leaves_nothing_in_the_prefs() {
+        let ctx = egui::Context::default();
+        let (fake, mut app) = two_workspaces();
+        frame(&ctx, &mut app, 1000.0);
+        let push = |app: &mut ByobApp, msg: ServerMsg| {
+            fake.inbox.lock().unwrap().push(msg);
+            frame(&ctx, app, 1000.0);
+        };
+        push(&mut app, ServerMsg::ChatOpened { chat: Some(chat_in("a", "w1")), workspace: Some("w1".into()) });
+        app.sidebar.quiet.insert("a".into());
+        app.sidebar.seen.insert("a".into(), 5);
+        let mut tabs = pane::ChatTabs::default();
+        tabs.chat = "a".into();
+        tabs.tabs = vec!["doc".into()];
+        app.artifacts.set_pane_prefs(pane::PanePrefs { chats: vec![tabs], ..Default::default() });
+        app.input = "unsent in a".into();
+        push(&mut app, ServerMsg::ChatOpened { chat: Some(chat_in("b", "w2")), workspace: Some("w2".into()) });
+        app.input = "unsent in b".into();
+        assert!(app.sidebar_prefs().drafts.contains_key("chat:a") && app.pane_prefs().chats.iter().any(|c| c.chat == "a"));
+
+        push(&mut app, ServerMsg::ChatDeleted { id: "a".into() });
+        let (prefs, pane) = (app.sidebar_prefs(), app.pane_prefs());
+        assert!(!prefs.drafts.contains_key("chat:a") && !prefs.seen.contains_key("a") && !prefs.quiet.contains("a"), "{prefs:?}");
+        assert!(!pane.chats.iter().any(|c| c.chat == "a"), "{pane:?}");
+        assert_eq!(prefs.drafts.get("chat:b").map(String::as_str), Some("unsent in b"), "other chats keep theirs");
+
+        // Deleted while on screen: its text isn't carried to the new chat the engine opens.
+        push(&mut app, ServerMsg::ChatDeleted { id: "b".into() });
+        push(&mut app, ServerMsg::ChatOpened { chat: None, workspace: Some("w2".into()) });
+        assert_eq!(app.input, "");
+        assert!(app.sidebar_prefs().drafts.is_empty());
     }
 
     /// New project is centred over the window; the Projects page can start it either way;

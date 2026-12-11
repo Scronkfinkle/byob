@@ -474,6 +474,34 @@ fn chats_and_find_pick_up_an_earlier_chat() {
     w.model.check();
 }
 
+/// Deleting a chat started from the phone forgets the texts about it: channels.json keeps no
+/// record of it, and a reply to its old answer is told how to start a chat instead of making
+/// it again. Before, its id stayed in channels.json's recent deliveries.
+#[test]
+fn deleting_a_chat_forgets_the_texts_about_it() {
+    let time = Time::new("2026-11-24 07:00");
+    let (mut w, phone) = world(&time);
+    w.pair(&phone);
+    let mut seen = phone.count();
+    w.model.says("Try the Ashford Kiwi.");
+    phone.text(ME, "/new Which spinning wheel for a beginner?", None);
+    let chat = phone.next(&mut seen)["chat"].as_str().unwrap().to_owned();
+    w.settle();
+    let file = w.home.path().join("channels.json");
+    let saved = || std::fs::read_to_string(&file).unwrap();
+    assert!(saved().contains(&chat), "the answer's delivery is recorded");
+
+    w.tell(ClientMsg::DeleteChat { id: chat.clone() });
+    w.wait(|m| matches!(m, ServerMsg::ChatDeleted { id } if *id == chat).then_some(()));
+    w.settle();
+    assert!(!saved().contains(&chat), "nothing about the deleted chat stays: {}", saved());
+    phone.text(ME, "How much?", Some(&format!("m{seen}")));
+    let note = phone.next(&mut seen);
+    assert!(note["body"].as_str().unwrap().starts_with("byob's chats here are threaded"), "{note}");
+    w.settle();
+    assert_eq!(w.model.unused(), 0);
+}
+
 /// byob remembers the latest 20 lists `/chats` sent; older ones go first, so a tap on any of
 /// the latest works (a random one went, the one just sent too).
 #[test]

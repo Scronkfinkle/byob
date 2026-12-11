@@ -184,6 +184,14 @@ impl Pane {
         self.maximized = false;
     }
 
+    /// Chat `chat` was deleted: forget its tabs (on screen or put away).
+    pub fn forget_chat(&mut self, chat: &str) {
+        self.prefs.chats.retain(|c| c.chat != chat);
+        if self.cur.chat == chat {
+            self.cur = ChatTabs { chat: chat.to_owned(), ..ChatTabs::default() };
+        }
+    }
+
     /// Forget tabs and minimized marks of artifacts the chat no longer has.
     pub fn retain(&mut self, exists: impl Fn(&str) -> bool) {
         self.cur.tabs.retain(|id| exists(id));

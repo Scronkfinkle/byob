@@ -263,6 +263,19 @@ impl Messaging {
         Self { file, path, ..Self::default() }
     }
 
+    /// Chat `chat` was deleted: forget the texts sent about it (a reply to one no longer
+    /// reaches it) and the lists that offered it. Saved if anything changed.
+    pub(crate) fn forget_chat(&mut self, chat: &str) {
+        let before = self.file.recent.len();
+        self.file.recent.retain(|d| d.chat.as_deref() != Some(chat));
+        for p in self.picks.values_mut() {
+            p.chats.retain(|c| c != chat);
+        }
+        if self.file.recent.len() != before {
+            self.save();
+        }
+    }
+
     fn save(&mut self) {
         self.file.tidy();
         let Some(path) = &self.path else { return };
