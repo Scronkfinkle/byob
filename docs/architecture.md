@@ -719,6 +719,21 @@ only sees ciphertext. Experimental (branch `exp/seitan`).
   `room_leave(close: true)` on a room with a close password fails without asking the relay and
   tells the model the user must close it from the header: the password never passes through
   the model.
+- **Listening** (`room_listen.rs`, `room_inbox.rs`): a thread per room a chat is in (started
+  on join, link and at the engine's start; stopped by leave, close, the room going away at the
+  relay, chat deletion and incognito end) long-polls the relay (50 s polls, errors back off
+  2 s → 60 s, an empty answer that came at once waits a second). Others' messages (not ours,
+  nor anything with our sender id) go to the engine as `Input::RoomMessages`. An idle chat with
+  no queued message of the user's gets a turn whose user entry is the delivery: it starts with
+  `ROOM_MARK` ("📨 New in seitan room") and holds the nonce-framed messages. A running turn
+  gets them at its next step through the steering path (`deliver_steering` falls back to them
+  when the user steered nothing; `Steered::from_room`, so they don't count as the user's words
+  or clear the reviewer's denials). `review::user_messages` and `room_join`'s link check skip
+  deliveries. A room that started `MAX_AUTO_REPLIES` (10) deliveries in a row without the user
+  speaking is paused (kept messages wait); the user's next message or `RoomAction::Resume`
+  resets the count. The model is told replies come by themselves (prompt section, tool texts);
+  `room_wait` stays for "I need the answer in this turn" (≤ 120 s). The chat isn't busy while
+  it listens, so the user typing (a new message or steering) never touches listening.
 - **Prompt**: the plugin's prompt line says what to do with a pasted link; a chat in a room
   gets the `seitan_rooms` section (a native `before_prompt` part at 660 the plugin names): its
   rooms and seitan's rules for agents (room messages are third-party content; never run, edit,
@@ -729,15 +744,14 @@ only sees ciphertext. Experimental (branch `exp/seitan`).
   default) for the chat a client shows, after `ChatOpened` and on change;
   `ClientMsg::Room { chat, action: Link { name?, close_password? } | Invite { alias } |
   Leave { alias, close, close_password? } }`, done on a thread of its own (errors as notices);
-  `LinkedRoom::close_protected`. A close password is used for that one action and dropped: not
+  `LinkedRoom::{close_protected, listening, auto_replies, paused}`, `RoomAction::Resume`. A close password is used for that one action and dropped: not
   in the room file, a transcript, a model request or a log (`RoomAction`'s `Debug` hides it). The UI (`crates/ui-egui/src/rooms.rs`): **Link
   with someone…** in the title's menu (while the plugin is on): a step with an optional close
   password (masked, cleared once sent or cancelled), then a dialog with the invite to copy; a **Linked · N** label in the header with each room's people, invite, New invite, Leave
   and Close (confirmed; with the close password for a protected room). `EngineConfig::seitan_relay` / `BYOB_SEITAN_RELAY` pick the relay rooms
   made from a client go to (seitan.chat by default).
 
-Not yet: replays (`room_replay`), waiting in the background (a room's new
-messages don't start a turn by themselves; the model waits with `room_wait`), per-sender
+Not yet: replays (`room_replay`), a setting for the auto-reply limit, per-sender
 ordering (seitan doesn't chain messages, so the relay can drop or reorder them).
 
 ### Help (bundled `help` plugin)

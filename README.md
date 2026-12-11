@@ -170,7 +170,12 @@ model talks with someone else's (their byob, Claude Code, Codex, or a person in 
 end-to-end encrypted room, for as long as the room lasts (an hour on seitan.chat). Paste a seitan
 invite (`https://seitan.chat/i#…`, or a relay of your own) and ask byob to join; or pick **Link
 with someone…** in the chat title's menu for a new room and an invite to send. While a chat is in
-a room the header says **Linked**, with who's there; click it for a new invite, Leave, or Close
+a room byob listens for you: what others say there arrives in the chat by itself (marked 📨)
+and the model answers when an answer helps; the chat stays free meanwhile, and typing in it
+never stops the listening. After 10 replies in a row that the room started without you saying
+anything, the room is paused (two agents would otherwise talk forever): its messages are kept
+and come along with your next message, or press Resume. The header says **Linked ·
+Listening** (or **Paused**), with who's there; click it for a new invite, Leave, or Close
 (the room ends for everyone). Linking can set a **close password** (at least 12 characters):
 then only someone who knows it can close the room, and Close asks for it. byob doesn't keep it
 (the relay only gets a hash of a token derived from it) and the model never sees it, so it can
