@@ -535,6 +535,69 @@ fn the_reviewer_timeout_is_a_global_setting() {
     assert_eq!((v.own.review_timeout_s, v.own.max_tool_calls), (Some(90), Some(10)));
 }
 
+/// A client older than the Reviewed mode (no `reviewed_approvals` cap) reads a level set to
+/// it as unset; when it saves another setting there, the level stays Reviewed (global,
+/// project and chat).
+#[test]
+fn an_older_client_saving_other_settings_keeps_reviewed() {
+    use byob_protocol::{ConfigScope, NewFolder};
+    use byob_types::config::Approvals;
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let paths = byob_store::Paths::at(home.path());
+    paths.ensure().unwrap();
+    let reviewed = crate::Layer { approvals: Some(Approvals::Reviewed), ..Default::default() };
+    let s = setup(vec![Reply::Text("ok")], APPROVE, Policy::default(), |c| {
+        c.policy = None;
+        c.paths = Some(paths.clone());
+        c.defaults = reviewed.clone();
+    });
+    let config = |c: &mut LocalConnection, scope: ConfigScope, layer: Option<crate::Layer>| {
+        c.send(match layer {
+            Some(layer) => ClientMsg::SetConfig { scope, layer, api_key: None },
+            None => ClientMsg::GetConfig { scope },
+        });
+        loop {
+            match recv(c) {
+                ServerMsg::Config(v) => return v,
+                ServerMsg::Notice { text, .. } => panic!("notice: {text}"),
+                _ => {}
+            }
+        }
+    };
+    let mut c = hello(&s.engine);
+    c.send(ClientMsg::CreateWorkspace {
+        name: "Data".into(),
+        folder: NewFolder::Existing { path: folder.path().canonicalize().unwrap().display().to_string() },
+        config: reviewed.clone(),
+        folders: Vec::new(),
+    });
+    let ws = loop {
+        if let ServerMsg::WorkspaceCreated { id: Some(id), .. } = recv(&mut c) {
+            break id;
+        }
+    };
+    c.send(ClientMsg::NewChat { workspace: Some(ws.clone()) });
+    run_turn(&mut c, "hi", |step, _| panic!("nothing asks: {step:?}"));
+    config(&mut c, ConfigScope::Chat, Some(reviewed.clone()));
+
+    // The old client lands on that chat.
+    let mut old = s.engine.connect(Arc::new(|| {}));
+    old.send(ClientMsg::Hello { protocol: byob_protocol::PROTOCOL_MAJOR, minor: 25, client: "old".into(), caps: vec![] });
+    for scope in [ConfigScope::Global, ConfigScope::Workspace { id: ws.clone() }, ConfigScope::Chat] {
+        // What a 0.3.13 form sends back: its own reading of the level (no approvals), one change.
+        let mut layer = config(&mut old, scope.clone(), None).own;
+        layer.approvals = None;
+        layer.max_tool_calls = Some(10);
+        config(&mut old, scope.clone(), Some(layer));
+        let v = config(&mut c, scope.clone(), None);
+        assert_eq!((v.own.approvals, v.own.max_tool_calls), (Some(Approvals::Reviewed), Some(10)), "{scope:?}");
+    }
+    // An older client that picks another mode still changes it.
+    config(&mut old, ConfigScope::Global, Some(crate::Layer { approvals: Some(Approvals::Ask), ..Default::default() }));
+    assert_eq!(config(&mut c, ConfigScope::Global, None).own.approvals, Some(Approvals::Ask));
+}
+
 /// A `run_command` stand-in that says how it runs ([`Tool::runs`]): `sandboxed`, POSIX, no
 /// network unless asked.
 struct Cmd {

@@ -759,8 +759,7 @@ impl Engine {
             Ok(mut v) => {
                 // A client older than the Reviewed mode can't read it in `effective` (its own
                 // layer skips unknown modes by itself): it shows the closest, Ask.
-                let knows = self.clients.get(&client).is_some_and(|c| c.caps.iter().any(|c| c == byob_protocol::CAP_REVIEWED));
-                if !knows && v.effective.approvals.value == byob_types::config::Approvals::Reviewed {
+                if !self.knows_reviewed(client) && v.effective.approvals.value == byob_types::config::Approvals::Reviewed {
                     v.effective.approvals.value = byob_types::config::Approvals::Ask;
                 }
                 self.send_to(client, ServerMsg::Config(Box::new(v)));
@@ -800,9 +799,10 @@ impl Engine {
                 // Plugin switches change through SetPluginEnabled only.
                 layer.plugins.clone_from(&self.defaults.plugins);
                 // A client older than the reviewer timeout doesn't send it: it stays.
-                if !self.clients.get(&client).is_some_and(|c| c.caps.iter().any(|c| c == byob_protocol::CAP_REVIEWED)) {
+                if !self.knows_reviewed(client) {
                     layer.review_timeout_s = self.defaults.review_timeout_s;
                 }
+                self.keep_reviewed(client, &mut layer, &self.defaults);
                 if let Some(paths) = &self.paths {
                     Settings::update(&paths.settings(), |s| s.set_global_layer(&layer)).map_err(|e| format!("couldn't save the settings: {e}"))?;
                 }
@@ -813,6 +813,7 @@ impl Engine {
                 let old = self.workspaces.get(id).ok_or("that project no longer exists")?.clone();
                 layer.plugins.clone_from(&old.config.plugins);
                 self.check_subagent_profile(&layer, &old.config)?;
+                self.keep_reviewed(client, &mut layer, &old.config);
                 let scope_key = format!("workspace:{id}");
                 let key = match self.pick_profile(&mut layer)? {
                     Some(key) => key,
@@ -839,6 +840,7 @@ impl Engine {
                         let old = self.workspaces.chat_config(&chat).cloned().unwrap_or_default();
                         layer.plugins.clone_from(&old.plugins);
                         self.check_subagent_profile(&layer, &old)?;
+                        self.keep_reviewed(client, &mut layer, &old);
                         let key = match self.pick_profile(&mut layer)? {
                             Some(key) => key,
                             None => next_key(
@@ -854,6 +856,7 @@ impl Engine {
                     None => {
                         let before = self.clients.get(&client).map(|c| c.new_layer.clone()).unwrap_or_default();
                         self.check_subagent_profile(&layer, &before)?;
+                        self.keep_reviewed(client, &mut layer, &before);
                         let picked = self.pick_profile(&mut layer)?;
                         let Some(c) = self.clients.get_mut(&client) else { return Ok(()) };
                         layer.plugins.clone_from(&c.new_layer.plugins);
@@ -867,6 +870,19 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Whether a client knows the Reviewed approvals mode (has the `reviewed_approvals` cap).
+    fn knows_reviewed(&self, client: ClientId) -> bool {
+        self.clients.get(&client).is_some_and(|c| c.caps.iter().any(|c| c == byob_protocol::CAP_REVIEWED))
+    }
+
+    /// A client older than the Reviewed mode reads a level set to it as unset and sends it
+    /// back that way with any other change: the level stays Reviewed.
+    fn keep_reviewed(&self, client: ClientId, layer: &mut Layer, old: &Layer) {
+        if layer.approvals.is_none() && old.approvals == Some(byob_types::config::Approvals::Reviewed) && !self.knows_reviewed(client) {
+            layer.approvals = old.approvals;
+        }
     }
 
     /// A level's subagent model must exist, unless it is the one it had (a client sending
