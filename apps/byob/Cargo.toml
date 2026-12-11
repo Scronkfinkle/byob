@@ -56,6 +56,8 @@ serde_json.workspace = true
 png.workspace = true
 # Talking to the Servo helper process (host/artifact-host) that renders HTML apps inline.
 byob-artifact-wire.workspace = true
+# Ctrl+C and SIGTERM (a headless byob's only way to quit, and logout) end incognito chats first.
+ctrlc = { version = "3", features = ["termination"] }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true

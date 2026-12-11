@@ -654,7 +654,19 @@ fn run() -> Result<(), String> {
     }
     log::info!("{} tools available; new chats work in {}", config.tools.len(), config.workspace.display());
     let engine = EngineHandle::spawn_with(config).map_err(|e| format!("starting engine: {e}"))?;
+    end_incognito_on_signal(engine.clone());
     run_ui(args, engine, saved_theme, themes_dir, Outside { bus, events })
+}
+
+/// Ctrl+C or SIGTERM (how a headless byob quits; logout and shutdown send it to the desktop
+/// too) quits byob as Quit does for incognito chats: their folders go first.
+fn end_incognito_on_signal(engine: EngineHandle) {
+    if let Err(e) = ctrlc::set_handler(move || {
+        engine.end_incognito();
+        std::process::exit(0);
+    }) {
+        log::warn!("quitting with Ctrl+C will leave incognito chats' folders for the next start: {e}");
+    }
 }
 
 enum Started {

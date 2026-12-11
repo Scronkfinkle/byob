@@ -745,6 +745,7 @@ dependencies = [
  "byob-types",
  "byob-ui-egui",
  "byob-web-tools",
+ "ctrlc",
  "eframe",
  "egui",
  "env_logger",
