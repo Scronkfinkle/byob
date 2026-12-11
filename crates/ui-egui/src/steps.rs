@@ -451,19 +451,34 @@ fn row(ui: &mut egui::Ui, t: &Tokens, step: &Step) {
             if step.status == StepStatus::Denied {
                 title = title.strikethrough();
             }
-            // One line: a long command must not widen the transcript.
-            ui.add(egui::Label::new(title).truncate()).on_hover_text(&step.title);
             let suffix = match step.status {
                 StepStatus::Denied => Some("not run"),
                 StepStatus::Failed => Some("failed"),
                 _ => None,
             };
+            let files = (!step.changes.is_empty() && crate::layout::visible(ui.ctx(), "message.step_files", false)).then(|| {
+                let n = step.changes.len();
+                if n == 1 { "1 file".to_owned() } else { format!("{n} files") }
+            });
+            // One line: a long command must not widen the transcript. The title is cut short
+            // enough to leave room for what follows it ("failed" ran past the edge, widening it).
+            let small = egui::TextStyle::Small.resolve(ui.style());
+            let gap = ui.spacing().item_spacing.x;
+            let after: f32 = suffix
+                .into_iter()
+                .map(str::to_owned)
+                .chain(files.clone())
+                .map(|s| ui.painter().layout_no_wrap(s, small.clone(), t.text_faint).size().x + gap)
+                .sum();
+            let room = (ui.available_width() - after).max(24.0);
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                ui.add(egui::Label::new(title).truncate()).on_hover_text(&step.title);
+            });
             if let Some(s) = suffix {
                 ui.label(RichText::new(s).small().color(t.text_faint));
             }
-            if !step.changes.is_empty() && crate::layout::visible(ui.ctx(), "message.step_files", false) {
-                let n = step.changes.len();
-                let text = if n == 1 { "1 file".to_owned() } else { format!("{n} files") };
+            if let Some(text) = files {
                 ui.label(RichText::new(text).small().color(t.accent));
             }
         })
@@ -1038,6 +1053,34 @@ mod tests {
             texts = crate::plugins::tests::texts_of(&out);
         }
         for label in ["Allow", "Always allow write_file_with_a_long_name", "…in every chat", "Deny"] {
+            let r = texts.iter().find(|(s, _)| s == label).unwrap_or_else(|| panic!("no {label:?} in {texts:?}")).1;
+            assert!(screen.contains_rect(r), "{label:?} at {r:?} is off the {screen:?}");
+        }
+    }
+
+    /// Regression: a failed step with a long title put "failed" past the edge, which
+    /// widened the whole transcript (its text ran off the right side of the window).
+    #[test]
+    fn a_long_failed_steps_row_stays_in_the_window() {
+        use egui::{Pos2, Rect};
+        let ctx = egui::Context::default();
+        let long = "Remembered: User runs byob against a local OpenAI-compatible model server and cares about KV cache reuse across turns";
+        let mut failed = step(1, StepStatus::Failed);
+        failed.title = long.into();
+        let mut denied = step(2, StepStatus::Denied);
+        denied.title = long.into();
+        let e = entry(vec![failed, denied]);
+        let mut cache = markdown::Cache::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(360.0, 800.0));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                body(ui, &Tokens::dark(), &e, false, &mut cache, &mut |_, _| {});
+            });
+            out.textures_delta.clear();
+            texts = crate::plugins::tests::texts_of(&out);
+        }
+        for label in ["failed", "not run"] {
             let r = texts.iter().find(|(s, _)| s == label).unwrap_or_else(|| panic!("no {label:?} in {texts:?}")).1;
             assert!(screen.contains_rect(r), "{label:?} at {r:?} is off the {screen:?}");
         }
