@@ -440,6 +440,27 @@ pub trait Tool: Send + Sync {
     fn repeatable(&self, _args: &Value) -> bool {
         false
     }
+
+    /// How this call would run commands or code, as far as the tool knows ([`Runs`]):
+    /// Reviewed approvals tell the reviewer, and byob's command rules read the command.
+    /// `None` (the default): the tool doesn't run commands. Must not have side effects.
+    fn runs(&self, _args: &Value) -> Option<Runs> {
+        None
+    }
+}
+
+/// How a call runs commands or code ([`Tool::runs`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Runs {
+    /// The shell command line it runs, if it runs one.
+    pub command: Option<String>,
+    /// `command` runs in a POSIX `sh` (not PowerShell).
+    pub posix: bool,
+    /// It runs in byob's sandbox, which confines it: it can read system files but write
+    /// only the workspace and a temp folder.
+    pub sandboxed: bool,
+    /// It may use the network.
+    pub network: bool,
 }
 
 /// Parse tool arguments into a typed struct, with a model-readable error.

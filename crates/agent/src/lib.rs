@@ -73,6 +73,7 @@ mod queue;
 #[cfg(test)]
 mod queue_tests;
 pub mod review;
+mod review_rules;
 #[cfg(test)]
 mod review_tests;
 mod rewind;

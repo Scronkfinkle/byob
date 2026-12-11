@@ -446,6 +446,14 @@ struct Turn {
     round_images: Vec<String>,
     /// Images tools showed this turn, still in the messages (see [`crate::attachments::ToolImages`]).
     tool_images: crate::attachments::ToolImages,
+    /// What the user wrote in the chat, oldest first (for the reviewer: only these
+    /// authorize).
+    said: Vec<String>,
+    /// This turn's calls so far, without results (for the reviewer).
+    called: Vec<crate::review::Called>,
+    /// Calls the reviewer denied since the user's latest message, and why, by `name:args`:
+    /// not put to it again.
+    review_denied: BTreeMap<String, String>,
 }
 
 /// A call that passed the checks and the gate, about to run.
@@ -501,6 +509,7 @@ impl Turn {
         let turn_id = format!("{}-{started}{tag}", s.entry);
         let journal = Journal::new(s.workspace.as_path(), &turn_id);
         let tools = s.tools.snapshot();
+        let said = crate::review::user_messages(&s.history);
         Self {
             s,
             tools,
@@ -527,6 +536,9 @@ impl Turn {
             content: String::new(),
             ran: BTreeMap::new(),
             round_images: Vec::new(),
+            said,
+            called: Vec::new(),
+            review_denied: BTreeMap::new(),
             tool_images: Default::default(),
         }
     }
@@ -777,6 +789,11 @@ impl Turn {
         // After tool results that are user messages (prompt-based tools) or a round's images,
         // joined to that message: some chat templates refuse two user messages in a row.
         let mut message = steered.message;
+        // A new request from the user: the reviewer may be asked again.
+        if let Some(text) = message.content.as_deref() {
+            self.said.push(text.to_owned());
+        }
+        self.review_denied.clear();
         match self.messages.last_mut().filter(|m| m.role == "user") {
             Some(last) => {
                 let text = message.content.take().unwrap_or_default();
@@ -1084,7 +1101,7 @@ impl Turn {
             child: self.s.child.is_some(),
             owns_step: AtomicBool::new(false),
             vision: self.s.vision.clone(),
-            review_parent: if self.s.child.is_some() { crate::review::Parent::default() } else { crate::review::Parent::of(&self.s.history, &self.messages) },
+            review_parent: if self.s.child.is_some() { crate::review::Parent::default() } else { crate::review::Parent::of(&self.said, &self.called) },
         }
     }
 
@@ -1165,6 +1182,10 @@ impl Turn {
             Decision::Allow | Decision::Continue if step.ask.as_ref().is_some_and(|a| a.always) => self.confirm_gate(&mut step, &args, true),
             Decision::Allow | Decision::Continue => self.gate(&mut step, Some(&args)),
         };
+        // For later reviews: what was called (never what came back).
+        if self.called.len() < crate::review::MAX_CALLS_KEPT {
+            self.called.push(crate::review::Called::new(&name, &args));
+        }
         if let Some(reason) = verdict.denied() {
             step.status = StepStatus::Denied;
             step.detail = one_line(&reason, DETAIL_CHARS);
@@ -1359,18 +1380,26 @@ impl Turn {
         let verdict = self.ask_engine(step, args.is_some());
         let Verdict::Review(by) = verdict else { return verdict };
         let review = match args {
-            Some(args) => {
-                // The row says the reviewer is being asked (the call hasn't run).
-                step.review = Some(Review { decision: ReviewDecision::Pending, reason: String::new() });
-                self.emit(TurnEvent::Step { id: self.s.entry, step: step.clone() });
-                match self.review(&by, step, args) {
-                    Some(r) => r,
-                    None => {
-                        step.review = None;
-                        return Verdict::Deny("stopped".into());
+            Some(args) => match self.before_review(step, args) {
+                Some(r) => r,
+                None => {
+                    // The row says the reviewer is being asked (the call hasn't run).
+                    step.review = Some(Review { decision: ReviewDecision::Pending, reason: String::new() });
+                    self.emit(TurnEvent::Step { id: self.s.entry, step: step.clone() });
+                    match self.review(&by, step, args) {
+                        Some(r) => {
+                            if r.decision == ReviewDecision::Deny {
+                                self.review_denied.insert(format!("{}:{args}", step.tool), r.reason.clone());
+                            }
+                            r
+                        }
+                        None => {
+                            step.review = None;
+                            return Verdict::Deny("stopped".into());
+                        }
                     }
                 }
-            }
+            },
             None => Review { decision: ReviewDecision::Failed, reason: "this call can't be reviewed".into() },
         };
         let approved = review.approved();
@@ -1382,6 +1411,47 @@ impl Turn {
         self.ask_engine(step, false)
     }
 
+    /// What decides a reviewable call before the reviewer model is asked, if anything:
+    /// byob's command rules ([`crate::review_rules`]: catastrophic commands ask the user,
+    /// read-only ones in the sandbox run), a call the reviewer already denied in this reply
+    /// (not put to it again), or [`crate::review::MAX_DENIALS`] denials in this reply (the
+    /// rest ask the user directly).
+    fn before_review(&self, step: &Step, args: &Value) -> Option<Review> {
+        let tool = self.tools.get(&step.tool).cloned();
+        let runs = tool.and_then(|t| catch_unwind(AssertUnwindSafe(|| t.runs(args))).ok().flatten());
+        if let Some(runs) = &runs
+            && let Some(command) = &runs.command
+        {
+            let read_only_ok = runs.posix && runs.sandboxed && !runs.network;
+            let home = std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok());
+            match crate::review_rules::check(command, read_only_ok, home.as_deref()) {
+                crate::review_rules::Verdict::Catastrophic(why) => {
+                    return Some(Review {
+                        decision: ReviewDecision::Deny,
+                        reason: format!("byob's rules always ask you about this, without a reviewer: it {why}"),
+                    });
+                }
+                crate::review_rules::Verdict::ReadOnly(what) => {
+                    return Some(Review { decision: ReviewDecision::Approve, reason: format!("{what}, approved by byob's rules without a reviewer") });
+                }
+                crate::review_rules::Verdict::Unknown => {}
+            }
+        }
+        if let Some(why) = self.review_denied.get(&format!("{}:{args}", step.tool)) {
+            return Some(Review {
+                decision: ReviewDecision::Deny,
+                reason: one_line(&format!("it denied this same call earlier in this reply: {why}"), byob_protocol::review::MAX_REVIEW_REASON_CHARS),
+            });
+        }
+        if self.review_denied.len() >= crate::review::MAX_DENIALS {
+            return Some(Review {
+                decision: ReviewDecision::Failed,
+                reason: format!("it denied {} calls in this reply; asking you directly", crate::review::MAX_DENIALS),
+            });
+        }
+        None
+    }
+
     fn ask_engine(&self, step: &Step, reviewable: bool) -> Verdict {
         let (reply, answer) = channel();
         self.emit(TurnEvent::Gate { id: self.s.entry, step: step.clone(), reply, reviewable });
@@ -1390,15 +1460,17 @@ impl Turn {
 
     /// Have `by` review the call of `step`. `None`: the turn was stopped meanwhile.
     fn review(&mut self, by: &crate::review::Reviewer, step: &Step, args: &Value) -> Option<Review> {
-        let request = crate::review::latest_request(&self.s.history);
+        let runs = self.tools.get(&step.tool).cloned().and_then(|t| catch_unwind(AssertUnwindSafe(|| t.runs(args))).ok().flatten());
         let call = crate::review::Call {
             tool: &step.tool,
             access: step.access,
             args,
             workspace: self.s.workspace.as_path(),
             warning: step.ask.as_ref().and_then(|a| a.warning.as_deref()),
-            request: &request,
-            recent: &self.messages,
+            runs: runs.as_ref(),
+            container: self.s.env.container == Some(true),
+            said: &self.said,
+            calls: &self.called,
             parent: self.s.review_parent.as_ref(),
         };
         let (outcome, usage) = crate::review::review(by, &call, &self.s.cancel);

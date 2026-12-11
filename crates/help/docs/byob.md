@@ -20,10 +20,15 @@
   is drawn like KaTeX, in the desktop app and the browser (the bundled Math plugin).
 - **Hands, with a leash.** File tools, `run_command` (PowerShell on Windows) and `run_python` (sandboxed on Linux); approval
   cards with diffs; undo per turn. Edit any message you sent to start over from there. Or
-  let it off the leash: in Reviewed mode (the mode menu, or `--reviewed`) a reviewer model
-  you pick (Settings → Models → Reviewer) okays commands and the like and asks you only when
-  it says no, can't decide or takes too long (a minute; Settings → Chats → Reviewer timeout, or
-  `review_timeout_s` in `settings.json`, 5 to 600 seconds); YOLO (Settings → Approvals, or `--yolo`) runs everything
+  let it off the leash: in Reviewed mode (the mode menu, or `--reviewed`) read-only commands
+  in the sandbox (`ls`, `grep`, `git status`, …) just run, a short list of catastrophic ones
+  (`curl … | sh`, `rm -rf ~`, `sudo`, force-pushing main, …) always asks you, and for the
+  rest a reviewer model you pick (Settings → Models → Reviewer) okays commands and the like.
+  It sees what you wrote and what the assistant called, never tool results (where injected
+  text comes from), says what the call does and how risky it is, and asks you when it says
+  no, can't decide, has said no three times in a reply, or takes too long (a minute;
+  Settings → Chats → Reviewer timeout, or `review_timeout_s` in `settings.json`, 5 to 600
+  seconds). It's a second opinion, not a sandbox; YOLO (Settings → Approvals, or `--yolo`) runs everything
   without asking, and the header says so while it's on.
 - **Reads, searches and remembers.** PDF, Word and PowerPoint files; images, for models that can see;
   web search and page reading (Exa by default, or your own SearXNG, Brave or Tavily); notes kept

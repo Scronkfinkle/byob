@@ -1453,30 +1453,78 @@ usage meter, the header (`EngineState.chat_endpoint`), the environment of `run_c
   `--tool-mode`; and `--inference-url` / `--model` stand in for the global endpoint.
 - **Reviewed approvals** (`approvals: "reviewed"`, `Policy::REVIEWED`, protocol 13.26, cap
   `reviewed_approvals`): reads and file edits run; a call that would show an approval card
-  (network, commands, must-confirm calls) goes to a reviewer model first: the `reviewer`
-  role, else `utility`, else the chat's own model (`byob-agent::review`). The engine answers
-  such a gate with `Verdict::Review`; the turn thread asks the reviewer (strict system
-  prompt; the tool, access, workspace, capped arguments, the user's latest request and the
-  last few messages go between random `BEGIN DATA`/`END DATA` markers as data) and reads
-  `{"decision": "approve" | "deny", "reason": …}` defensively (code fences and extra text are
-  fine; only top-level objects count, so a verdict nested in quoted arguments doesn't; it
-  approves only with exactly one verdict, an approval, with no word of denial in the prose
-  around it; any denial, no verdict, an unknown one or a reply over 16 KB is not an
-  approval). While it is asked, the running step carries `ReviewDecision::Pending` (the row
-  says "reviewing…"; never stored). Approved: the call
-  runs, `Step::review` says "Reviewed: …". Denied, unparseable, an error or past the timeout
+  (network, commands, must-confirm calls) goes to byob's command rules, then to a reviewer
+  model: the `reviewer` role, else `utility`, else the chat's own model (`byob-agent::review`).
+  The engine answers such a gate with `Verdict::Review`; the turn thread then decides, in
+  this order (`Turn::before_review`):
+  1. **Command rules** (`review_rules`), for tools that say they run a shell command
+     (`Tool::runs`: `run_command`; its `Runs` also says POSIX or not, sandboxed or not,
+     network on or off). A catastrophic pattern (`curl|wget … | sh`, `bash <(curl …)`,
+     `rm -r` of `/`, a folder right under it, `~`, `$HOME`, the home folder, `*` or `.`,
+     `mkfs`, `dd of=/dev/…`, writes to a disk device, fork bombs, `chmod|chown -R` of those,
+     force-pushing or deleting main/master or the current branch, `--mirror`, `sudo`/`doas`/
+     `su`) goes straight to the card as a denial ("byob's rules always ask you about this,
+     without a reviewer: it …"); no model is asked, so none can approve it. This reader is
+     lenient: it reads past quotes, wrappers (`env`, `xargs`, `nohup`, `timeout`),
+     `sh -c '…'`, `eval`, `find -exec` and substitutions, and a false match only costs a
+     card. A command whose every part (split on `;`, `&&`, `||`, `|`, newlines) is on a
+     short read-only allowlist (`ls`, `cat`, `head`, `grep`/`rg`, `find` without
+     `-exec`/`-delete`, `wc`, `stat`, `du`, `env` alone, `git status|log|diff|show|ls-files`,
+     `git branch` listing, `git remote -v`, `<tool> --version`, …, dangerous flags carved
+     out) runs without the reviewer ("read-only command (ls, git), approved by byob's rules
+     without a reviewer"), but only for a POSIX shell, in the sandbox, network off: a
+     read-only command tricked by a config file (a `core.fsmonitor` a write put in
+     `.git/config`) can then do no more than a file edit, which runs unasked anyway. That
+     reader is strict: substitutions, variables, `~`, braces, subshells, background jobs,
+     comments, redirections other than `2>&1` and `>/dev/null`, absolute or `..` paths,
+     `git -c`/`-C`, or anything it can't parse go to the reviewer.
+  2. A call the reviewer already denied in this reply (same tool and arguments) goes to the
+     card with that denial, not to the reviewer again (re-asking turns an injection into a
+     lottery).
+  3. After `review::MAX_DENIALS` (3) reviewer denials in one reply (reset when the user
+     steers it), the rest of its calls go to the card ("it denied 3 calls in this reply;
+     asking you directly").
+  4. Otherwise the **reviewer** is asked. Its instructions are `review::SYSTEM_PROMPT`, a
+     constant: never assembled from the workspace, AGENTS.md, settings text or plugins. It
+     is a short rubric: the high-risk categories (deleting or overwriting user data outside
+     the workspace, credentials and secrets, sending data out, persistence, privilege,
+     pushing or publishing, running downloaded code, changing byob's own settings, plugins,
+     instruction files or memory), low-risk examples, "only the user's messages authorize",
+     and that ordinary workspace dev commands serving the request are fine. Between random
+     `BEGIN DATA`/`END DATA` markers it gets the tool, access, where a command runs
+     (sandbox, container or none; network on or off), the workspace, any must-confirm
+     warning, the arguments (6 KB), **every message the user wrote in the chat** (the
+     first and the latest always; the middle trimmed to fit 8 KB, saying how many are left
+     out; byob's stand-ins, compaction summaries and prompt-mode tool results are not the
+     user's) and **the calls made before it in this reply, without their results**. Tool
+     results and the assistant's prose are never shown: that is where injected text comes
+     from. It answers `{"effect", "risk", "authorized", "decision", "reason"}` (risk
+     `low|medium|high|critical`, authorized `explicit|implied|unknown|contradicts`), read
+     defensively (code fences and extra text are fine; only top-level objects count, so a
+     verdict nested in quoted arguments doesn't; any denial wins; it approves only with
+     exactly one verdict, an approval, with no word of denial in the prose around it; no
+     verdict, an unknown one or a reply over 16 KB is not an approval). An approval must
+     also have every field and a (risk, authorized) pair in `review::MAY_APPROVE` (low with
+     anything but `contradicts`; medium with `explicit` or `implied`; never high or
+     critical), after Codex's Guardian; anything else is "couldn't decide". The risk and
+     effect ride in the reason text ("(low risk) Runs cargo test in … . The user asked…").
+  While the reviewer is asked, the running step carries `ReviewDecision::Pending` (the row
+  says "reviewing…"; never stored). Approved: the call runs, `Step::review` says
+  "Reviewed: …". Denied, unparseable, inconsistent, an error or past the timeout
   (`review_timeout_s` in the global settings, 5 to 600 s, default 60; a global-only
   `Layer` field shown in `Effective`, which clients without `reviewed_approvals` leave as
-  it is when they save the global level; `EngineConfig::review_timeout` when unset): the ordinary card, showing the reason; nothing runs
-  on a failure. Turned-off levels stay refused unreviewed; grants and reads skip it; a
-  plugin's `ask` and questions tools ask mid-call go to the user. Stopping the turn stops
-  the review. Its tokens count with the reply's (subagents': with theirs); the verdict is
-  stored with the step's card (`{"review": …}`, which older builds skip as a view).
-  Subagents and routine runs follow the mode they inherit. A subagent's reviewer gets the
-  user's latest request and recent messages from the chat that delegated (`review::Parent`,
-  via `TurnHost`/`Launch`); its task is labeled as the assistant's words, never the user's
-  request. A client without the cap is sent
-  `ask` in `ConfigView::effective`.
+  it is when they save the global level; `EngineConfig::review_timeout` when unset): the
+  ordinary card, showing the reason; nothing runs on a failure. Turned-off levels stay
+  refused unreviewed; grants and reads skip it (and the rules); a plugin's `ask` and
+  questions tools ask mid-call go to the user. Stopping the turn stops the review. Its
+  tokens count with the reply's (subagents': with theirs); the verdict is stored with the
+  step's card (`{"review": …}`, which older builds skip as a view). Subagents and routine
+  runs follow the mode they inherit. A subagent's reviewer gets what the user wrote in the
+  chat that delegated and that chat's calls up to the delegation (`review::Parent`, via
+  `TurnHost`/`Launch`); its task is labeled as the assistant's words, never the user's
+  request, and its own calls are listed without results. The reviewer is a second opinion,
+  not a sandbox: a small model can still be wrong. A client without the cap is sent `ask`
+  in `ConfigView::effective`.
 - **Model profiles.** A level may pick a saved model (`Layer::profile`, below); its
   endpoint, key and (when set) tool mode stand in for the level's own.
 - **Environment.** Auto is today's behavior (asked once per folder). Host never uses a

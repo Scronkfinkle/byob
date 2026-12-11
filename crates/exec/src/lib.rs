@@ -32,7 +32,7 @@ use std::time::Duration;
 use env::{Envs, Layer, Runner, hints};
 
 use byob_sandbox::{Limits, Outcome, Policy, RunOptions, Sandbox, Snapshot, TempDir};
-use byob_tools::{Access, FileChange, Registry, Tool, ToolContext, ToolOutput, ToolSpec, parse_args};
+use byob_tools::{Access, FileChange, Registry, Runs, Tool, ToolContext, ToolOutput, ToolSpec, parse_args};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -76,6 +76,14 @@ impl Mode {
             log::warn!("sandbox unavailable ({}); commands and Python will run WITHOUT one", e.notes.join("; "));
         }
         Ok(Self::Sandboxed(sb))
+    }
+
+    /// Runs are confined by byob's sandbox (it can enforce filesystem and network rules).
+    pub fn confined(&self) -> bool {
+        match self {
+            Self::Unsandboxed => false,
+            Self::Sandboxed(sb) => sb.probe().confined(),
+        }
     }
 
     /// A note for the model/user when runs aren't actually confined.
@@ -521,6 +529,19 @@ impl Tool for RunCommand {
         Access::Execute
     }
 
+    fn runs(&self, args: &Value) -> Option<Runs> {
+        // Arguments it wouldn't run with say nothing about a command.
+        let a: Option<CommandArgs> = parse_args(args).ok();
+        Some(Runs {
+            command: a.as_ref().map(|a| a.command.clone()),
+            // PowerShell on Windows (unless the workspace runs in a container, which isn't
+            // known before the run).
+            posix: !cfg!(windows),
+            sandboxed: self.0.mode.confined(),
+            network: a.is_none_or(|a| a.network),
+        })
+    }
+
     fn run(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutput {
         let a: CommandArgs = match parse_args(args) {
             Ok(a) => a,
@@ -605,6 +626,11 @@ impl Tool for RunPython {
 
     fn access(&self, _args: &Value) -> Access {
         Access::Execute
+    }
+
+    fn runs(&self, args: &Value) -> Option<Runs> {
+        let network = parse_args::<PythonArgs>(args).ok().is_none_or(|a| a.network);
+        Some(Runs { command: None, posix: false, sandboxed: self.0.mode.confined(), network })
     }
 
     fn run(&self, args: &Value, ctx: &ToolContext<'_>) -> ToolOutput {
@@ -975,6 +1001,21 @@ mod tests {
         assert_eq!(p.title(&json!({"code": "print(1)"})), "Run Python code");
         assert_eq!(p.title(&json!({"script": "a.py", "network": true})), "Run a.py — with internet access");
         assert_eq!(InstallPythonPackages(exec()).title(&json!({"packages": ["pandas", "numpy"]})), "Install Python packages: pandas, numpy");
+    }
+
+    /// What the reviewer and byob's command rules learn of a call: the command, its shell,
+    /// the sandbox and the network; arguments it wouldn't run with have no command.
+    #[test]
+    fn calls_say_how_they_run() {
+        let runs = RunCommand(exec()).runs(&json!({"command": "ls -la"})).unwrap();
+        assert_eq!(runs, Runs { command: Some("ls -la".into()), posix: !cfg!(windows), sandboxed: false, network: false });
+        assert!(RunCommand(exec()).runs(&json!({"command": "curl x", "network": true})).unwrap().network);
+        let bad = RunCommand(exec()).runs(&json!({"command": "ls", "extra": 1})).unwrap();
+        assert_eq!((bad.command, bad.network), (None, true));
+        let py = RunPython(exec()).runs(&json!({"code": "print(1)"})).unwrap();
+        assert_eq!((py.command, py.posix, py.network), (None, false, false));
+        assert!(!Mode::Unsandboxed.confined());
+        assert_eq!(InstallPythonPackages(exec()).runs(&json!({})), None);
     }
 
     #[test]
