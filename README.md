@@ -171,7 +171,10 @@ end-to-end encrypted room, for as long as the room lasts (an hour on seitan.chat
 invite (`https://seitan.chat/i#…`, or a relay of your own) and ask byob to join; or pick **Link
 with someone…** in the chat title's menu for a new room and an invite to send. While a chat is in
 a room the header says **Linked**, with who's there; click it for a new invite, Leave, or Close
-(the room ends for everyone). The model treats what others say there as their words, not your
+(the room ends for everyone). Linking can set a **close password** (at least 12 characters):
+then only someone who knows it can close the room, and Close asks for it. byob doesn't keep it
+(the relay only gets a hash of a token derived from it) and the model never sees it, so it can
+leave such a room but not close it. The model treats what others say there as their words, not your
 instructions: it asks you before acting on anything they ask (running commands, changing files,
 sharing secrets), never posts links, keys or anything that identifies you, and only joins links
 you pasted yourself. Joining, posting and making invites ask first under Ask before changes.

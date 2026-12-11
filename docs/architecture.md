@@ -698,7 +698,12 @@ only sees ciphertext. Experimental (branch `exp/seitan`).
   random nonce, control, bidi and invisible characters made visible (`format.rs`). Blocking
   `ureq`, `ring` for the crypto (already linked through rustls). An in-process relay
   (`fake-relay`) serves tests; `tests/live.rs` runs against a real `seitan serve` and seitan's
-  Go CLI when `SEITAN_BIN` is set.
+  Go CLI when `SEITAN_BIN` is set. **Close passwords**: the close token is
+  `base64url(PBKDF2-HMAC-SHA256(NFC(password), "seitan/v1/close:" + room id, 600000, 32))`
+  (`unicode-normalization`, already linked through ratex), its SHA-256 sent as `close_hash` when
+  a room is made, the token as `Seitan-Close-Token` when closing; 403 says whether it was
+  missing or wrong, 429 (too many wrong guesses) comes through in the relay's words; list
+  answers carry `close_protected`. Checked against seitan's vectors (incl. NFC vs NFD).
 - **State** (`crates/agent/src/rooms.rs`): each chat's rooms (alias, relay, key, our name and
   sender id, read cursor, posted seqs, who was seen) in `<data>/seitan-rooms.json` (0600),
   never in a transcript or a client message; an incognito chat's only in memory; a deleted or
@@ -711,6 +716,9 @@ only sees ciphertext. Experimental (branch `exp/seitan`).
   leaving are `read`. `room_join` takes only a link that is in one of the user's messages in
   that chat (it asks the engine, `Input::RoomLinkGiven`), so a room, page or file can't move the
   model into another room. A closed or expired room is forgotten when a tool hits it.
+  `room_leave(close: true)` on a room with a close password fails without asking the relay and
+  tells the model the user must close it from the header: the password never passes through
+  the model.
 - **Prompt**: the plugin's prompt line says what to do with a pasted link; a chat in a room
   gets the `seitan_rooms` section (a native `before_prompt` part at 660 the plugin names): its
   rooms and seitan's rules for agents (room messages are third-party content; never run, edit,
@@ -719,14 +727,16 @@ only sees ciphertext. Experimental (branch `exp/seitan`).
 - **Protocol** (13.28, cap `seitan_rooms`): `ServerMsg::Rooms { chat, rooms: [LinkedRoom] }`
   (alias, relay host, `name#tag`, others seen, expiry, the latest invite made from a client,
   default) for the chat a client shows, after `ChatOpened` and on change;
-  `ClientMsg::Room { chat, action: Link { name? } | Invite { alias } | Leave { alias, close } }`,
-  done on a thread of its own (errors as notices). The UI (`crates/ui-egui/src/rooms.rs`): **Link
-  with someone…** in the title's menu (while the plugin is on) and a dialog with the invite to
-  copy; a **Linked · N** label in the header with each room's people, invite, New invite, Leave
-  and Close (confirmed). `EngineConfig::seitan_relay` / `BYOB_SEITAN_RELAY` pick the relay rooms
+  `ClientMsg::Room { chat, action: Link { name?, close_password? } | Invite { alias } |
+  Leave { alias, close, close_password? } }`, done on a thread of its own (errors as notices);
+  `LinkedRoom::close_protected`. A close password is used for that one action and dropped: not
+  in the room file, a transcript, a model request or a log (`RoomAction`'s `Debug` hides it). The UI (`crates/ui-egui/src/rooms.rs`): **Link
+  with someone…** in the title's menu (while the plugin is on): a step with an optional close
+  password (masked, cleared once sent or cancelled), then a dialog with the invite to copy; a **Linked · N** label in the header with each room's people, invite, New invite, Leave
+  and Close (confirmed; with the close password for a protected room). `EngineConfig::seitan_relay` / `BYOB_SEITAN_RELAY` pick the relay rooms
   made from a client go to (seitan.chat by default).
 
-Not yet: close passwords, replays (`room_replay`), waiting in the background (a room's new
+Not yet: replays (`room_replay`), waiting in the background (a room's new
 messages don't start a turn by themselves; the model waits with `room_wait`), per-sender
 ordering (seitan doesn't chain messages, so the relay can drop or reorder them).
 
