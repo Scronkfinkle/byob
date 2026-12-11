@@ -201,7 +201,9 @@ pub struct EngineConfig {
     /// What time it is (routines' schedules and approval timeouts); tests move it.
     pub clock: Clock,
     /// How long the reviewer model may take over one call in the Reviewed approvals mode
-    /// ([`review::DEFAULT_TIMEOUT`]) before the user is asked instead.
+    /// ([`review::DEFAULT_TIMEOUT`]) before the user is asked instead, unless settings.json
+    /// sets one (`review_timeout_s` in [`EngineConfig::defaults`], 5 to 600 seconds). Tests
+    /// set shorter ones here.
     pub review_timeout: Duration,
 }
 

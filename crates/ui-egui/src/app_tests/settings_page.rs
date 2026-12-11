@@ -37,7 +37,11 @@ const MARKERS: [(Tab, &str); 6] = [
 /// [`crowded_app`] with saved models and the global settings the engine would send, so every
 /// setting has something to draw.
 fn full_app() -> ByobApp {
-    let fake = Fake::default();
+    full_app_with(Fake::default())
+}
+
+/// [`full_app`] on `fake`.
+fn full_app_with(fake: Fake) -> ByobApp {
     let view = |id: &str| byob_protocol::profiles::ProfileView {
         profile: byob_protocol::Profile {
             id: id.into(),
@@ -527,4 +531,35 @@ fn advanced_appearance_opens_in_place() {
     assert!(app.show_settings && app.appearance.advanced, "Corner radius is under Advanced");
     assert!(app.appearance.drawn.iter().any(|(k, _)| *k == Key::Radius));
     assert!(app.appearance.drawn.iter().any(|(k, _)| *k == Key::Mode), "on the same page as the rest");
+}
+
+/// The reviewer timeout is under Permissions and limits with an engine that reviews calls
+/// (cap `reviewed_approvals`), showing the global value; an engine without it: not offered.
+#[test]
+fn the_reviewer_timeout_shows_with_an_engine_that_reviews() {
+    use byob_protocol::workspace::{Layer, Level, Sourced};
+    let ctx = egui::Context::default();
+    let fake = Fake::default();
+    let mut app = full_app_with(fake.clone());
+    app.open_settings_at(Tab::Defaults);
+    settle(&ctx, &mut app, 1200.0);
+    assert_eq!(drawn(&app, Key::ReviewTimeout).len(), 1);
+    let text = drawn_text(&ctx, &mut app, 1200.0);
+    assert!(text.contains("Reviewer timeout") && text.contains("Default · 1 minute"), "{text}");
+    // Set in settings.json: its value, with a Reset.
+    let own = Layer { review_timeout_s: Some(120), ..Layer::default() };
+    let mut view = crate::workspace::tests::view(byob_protocol::ConfigScope::Global, own, None);
+    view.effective.review_timeout_s = Sourced { value: 120, from: Level::Global };
+    fake.inbox.lock().unwrap().push(ServerMsg::Config(Box::new(view)));
+    settle(&ctx, &mut app, 1200.0);
+    let text = drawn_text(&ctx, &mut app, 1200.0);
+    assert!(text.contains("2 minutes") && !text.contains("Default · 1 minute"), "{text}");
+    // An engine without Reviewed approvals.
+    let mut welcome = Welcome::current();
+    welcome.caps.retain(|c| c != byob_protocol::CAP_REVIEWED);
+    fake.inbox.lock().unwrap().push(ServerMsg::Welcome(welcome));
+    settle(&ctx, &mut app, 1200.0);
+    assert!(!app.setting_shown(Key::ReviewTimeout));
+    assert!(drawn(&app, Key::ReviewTimeout).is_empty());
+    assert!(!drawn_text(&ctx, &mut app, 1200.0).contains("Reviewer timeout"));
 }

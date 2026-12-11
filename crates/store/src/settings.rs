@@ -234,6 +234,10 @@ pub struct Settings {
     /// [`byob_types::config::DEFAULT_TOOL_CALLS`]). Workspaces and chats may override it.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub max_tool_calls: Option<u32>,
+    /// Seconds the reviewer of Reviewed approvals may take before the user is asked (5 to
+    /// 600; default [`byob_types::config::DEFAULT_REVIEW_TIMEOUT_S`]). Global only.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub review_timeout_s: Option<u32>,
     /// Added to every chat's system prompt (workspaces and chats add their own after it).
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
@@ -343,6 +347,7 @@ impl Settings {
             env: None,
             image: None,
             plugins: Some(self.plugins.clone()).filter(|p| !p.is_empty()),
+            review_timeout_s: self.review_timeout_s.map(byob_types::config::clamp_review_timeout),
         }
     }
 
@@ -357,6 +362,7 @@ impl Settings {
         self.subagents.enabled = l.subagents.unwrap_or(SubagentSettings::default().enabled);
         self.image_quality = l.image_quality;
         self.max_tool_calls = l.max_tool_calls;
+        self.review_timeout_s = l.review_timeout_s;
         self.instructions.clone_from(&l.instructions);
         self.plugins = l.plugins.clone().unwrap_or_default();
     }

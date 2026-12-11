@@ -1465,7 +1465,9 @@ usage meter, the header (`EngineState.chat_endpoint`), the environment of `run_c
   approval). While it is asked, the running step carries `ReviewDecision::Pending` (the row
   says "reviewing…"; never stored). Approved: the call
   runs, `Step::review` says "Reviewed: …". Denied, unparseable, an error or past the timeout
-  (`EngineConfig::review_timeout`, 60 s): the ordinary card, showing the reason; nothing runs
+  (`review_timeout_s` in the global settings, 5 to 600 s, default 60; a global-only
+  `Layer` field shown in `Effective`, which clients without `reviewed_approvals` leave as
+  it is when they save the global level; `EngineConfig::review_timeout` when unset): the ordinary card, showing the reason; nothing runs
   on a failure. Turned-off levels stay refused unreviewed; grants and reads skip it; a
   plugin's `ask` and questions tools ask mid-call go to the user. Stopping the turn stops
   the review. Its tokens count with the reply's (subagents': with theirs); the verdict is

@@ -79,6 +79,7 @@ pub fn plain_label(f: Field) -> &'static str {
         Field::ToolCalls => "Steps per reply",
         Field::ModelImages => "Images it sees",
         Field::Instructions => "Instructions",
+        Field::ReviewTimeout => "Reviewer timeout",
     }
 }
 
@@ -101,6 +102,18 @@ const TOOL_CALL_LIMITS: [u32; 5] = [10, 30, 100, 300, 0];
 
 fn tool_calls_label(n: u32) -> String {
     if n == 0 { "No limit".into() } else { format!("{n}") }
+}
+
+/// The choices for the reviewer timeout (seconds; settings.json may set any in 5..=600).
+const REVIEW_TIMEOUTS: [u32; 6] = [15, 30, 60, 120, 300, 600];
+
+/// "30 seconds", "2 minutes", "90 seconds".
+fn review_timeout_label(s: u32) -> String {
+    match s {
+        60 => "1 minute".into(),
+        s if s > 60 && s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
 }
 
 /// The choices for images sent to the model: JPEG qualities, and 0 (as they are).
@@ -351,6 +364,7 @@ impl LayerEditor {
             Field::Instructions => level,
             Field::Env => e.env.from,
             Field::Image => Level::Workspace,
+            Field::ReviewTimeout => e.review_timeout_s.from,
         };
         if view.own.has(f) {
             if from == Level::Flag {
@@ -490,6 +504,24 @@ impl LayerEditor {
                         );
                     if v != self.draft.image_quality {
                         self.draft.image_quality = v;
+                        out = Some(self.send(None));
+                    }
+                }
+                Field::ReviewTimeout => {
+                    let mut v = self.draft.review_timeout_s;
+                    let shown = |s: Option<u32>| s.map_or_else(|| inherit(review_timeout_label(e.review_timeout_s.value)), review_timeout_label);
+                    crate::form::combo(("review_timeout", level))
+                        .selected_text(shown(v))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut v, None, shown(None));
+                            for s in REVIEW_TIMEOUTS {
+                                ui.selectable_value(&mut v, Some(s), review_timeout_label(s));
+                            }
+                        })
+                        .response
+                        .on_hover_text("In the Reviewed mode, a reviewer that hasn't answered by then leaves the call to you");
+                    if v != self.draft.review_timeout_s {
+                        self.draft.review_timeout_s = v;
                         out = Some(self.send(None));
                     }
                 }
@@ -1965,6 +1997,8 @@ fn field_help(f: Field) -> &'static str {
         Field::ToolCalls => "How many steps one reply can take.",
         Field::ModelImages => "How pictures are sent to the model.",
         Field::Instructions => "Added to every chat in this project.",
+        // Global only: not a project's.
+        Field::ReviewTimeout => "How long the reviewer may take before you're asked.",
     }
 }
 

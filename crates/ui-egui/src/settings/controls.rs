@@ -66,6 +66,8 @@ impl ByobApp {
         match key {
             Key::VisionRole | Key::SubagentRole | Key::UtilityRole => self.models.list.as_ref().is_some_and(|l| !l.items.is_empty()),
             Key::ReviewerRole => self.engine_has(byob_protocol::CAP_REVIEWED) && self.models.list.as_ref().is_some_and(|l| !l.items.is_empty()),
+            // An engine without Reviewed approvals has no reviewer to time.
+            Key::ReviewTimeout => self.engine_has(byob_protocol::CAP_REVIEWED),
             // The engine keeps the layout: only with one that does.
             Key::ShownPreset | Key::ShownList => self.engine_has(byob_protocol::layout::CAP_LAYOUT),
             // The desktop app's own (a browser has none).
@@ -93,6 +95,7 @@ impl ByobApp {
             Key::ReviewerRole => self.models.role_control(ui, ROLE_REVIEWER, "Same as titles"),
             Key::Instructions => layer(self, ui, Field::Instructions),
             Key::Approvals => layer(self, ui, Field::Approvals),
+            Key::ReviewTimeout => layer(self, ui, Field::ReviewTimeout),
             Key::ToolCalls => layer(self, ui, Field::ToolCalls),
             Key::Subagents => layer(self, ui, Field::Subagents),
             Key::Compaction => layer(self, ui, Field::Compaction),

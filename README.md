@@ -37,7 +37,8 @@ that draws its own interface on the GPU, with no Electron.
   cards with diffs; undo per turn. Edit any message you sent to start over from there. Or
   let it off the leash: in Reviewed mode (the mode menu, or `--reviewed`) a reviewer model
   you pick (Settings → Models → Reviewer) okays commands and the like and asks you only when
-  it says no or can't decide; YOLO (Settings → Approvals, or `--yolo`) runs everything
+  it says no, can't decide or takes too long (a minute; Settings → Chats → Reviewer timeout, or
+  `review_timeout_s` in `settings.json`, 5 to 600 seconds); YOLO (Settings → Approvals, or `--yolo`) runs everything
   without asking, and the header says so while it's on.
 - **Reads, searches and remembers.** PDF, Word and PowerPoint files; images, for models that can see;
   web search and page reading (Exa by default, or your own SearXNG, Brave or Tavily); notes kept

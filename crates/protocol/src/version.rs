@@ -69,7 +69,8 @@ pub const PROTOCOL_MINOR: u32 = 26;
 // `EngineState::incognito` (engine cap `incognito`).
 // 26 — reviewed approvals: `Approvals::Reviewed`, the `reviewer` model role, `Step::review`
 // (cap `reviewed_approvals`; clients without it get `reviewed` as `ask` in `ConfigView`),
-// `ReviewDecision::Pending` on a running step while the reviewer is asked.
+// `ReviewDecision::Pending` on a running step while the reviewer is asked; the reviewer
+// timeout, `Layer::review_timeout_s` (global only) and `Effective::review_timeout_s`.
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";

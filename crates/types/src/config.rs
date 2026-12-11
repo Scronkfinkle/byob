@@ -15,6 +15,7 @@
 //! | extra instructions (appended, never replaced) | ✓ | ✓ | ✓ |
 //! | environment (Auto, Host, Nix, Container) | | ✓ | Host / Container only |
 //! | container image | | ✓ | |
+//! | reviewer timeout (Reviewed approvals) | ✓ | | |
 //!
 //! Global-only settings (theme, storage, plugin folders, container runtime and default
 //! image, the workspaces folder, model roles, subagent limits) stay in `settings.json` and
@@ -50,6 +51,15 @@ pub const DEFAULT_IMAGE_QUALITY: u8 = 85;
 pub const DEFAULT_TOOL_CALLS: u32 = 30;
 /// Largest limit that can be set short of none.
 pub const MAX_TOOL_CALLS: u32 = 100_000;
+/// Seconds the reviewer of Reviewed approvals may take by default before the user is asked.
+pub const DEFAULT_REVIEW_TIMEOUT_S: u32 = 60;
+/// The reviewer timeouts that can be set (seconds); others are clamped into it.
+pub const REVIEW_TIMEOUT_RANGE: std::ops::RangeInclusive<u32> = 5..=600;
+
+/// A reviewer timeout clamped into [`REVIEW_TIMEOUT_RANGE`].
+pub fn clamp_review_timeout(s: u32) -> u32 {
+    s.clamp(*REVIEW_TIMEOUT_RANGE.start(), *REVIEW_TIMEOUT_RANGE.end())
+}
 
 /// Where a value comes from, least to most specific.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -245,6 +255,11 @@ pub struct Layer {
     /// (`SetPluginEnabled`), not the settings form.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub plugins: Option<BTreeMap<String, bool>>,
+    /// Seconds the reviewer of Reviewed approvals may take before the user is asked
+    /// (global only; clamped into [`REVIEW_TIMEOUT_RANGE`]). (Protocol 13.26, engine cap
+    /// `reviewed_approvals`.)
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub review_timeout_s: Option<u32>,
 }
 
 /// Most plugins one level may turn on or off.
@@ -276,10 +291,12 @@ pub enum Field {
     Instructions,
     Env,
     Image,
+    /// `review_timeout_s`.
+    ReviewTimeout,
 }
 
 impl Field {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Endpoint,
         Self::ToolMode,
         Self::Approvals,
@@ -291,6 +308,7 @@ impl Field {
         Self::Instructions,
         Self::Env,
         Self::Image,
+        Self::ReviewTimeout,
     ];
 
     /// The levels this setting exists at (besides [`Level::Default`]).
@@ -308,6 +326,7 @@ impl Field {
             | Self::Instructions => ALL,
             Self::Env => &[Level::Workspace, Level::Chat],
             Self::Image => &[Level::Workspace],
+            Self::ReviewTimeout => &[Level::Global],
         }
     }
 
@@ -328,6 +347,7 @@ impl Field {
             Self::Instructions => "Instructions",
             Self::Env => "Environment",
             Self::Image => "Container image",
+            Self::ReviewTimeout => "Reviewer timeout",
         }
     }
 }
@@ -347,6 +367,7 @@ impl Layer {
             Field::Instructions => self.instructions.is_some(),
             Field::Env => self.env.is_some(),
             Field::Image => self.image.is_some(),
+            Field::ReviewTimeout => self.review_timeout_s.is_some(),
         }
     }
 
@@ -371,6 +392,7 @@ impl Layer {
             Field::Instructions => self.instructions = None,
             Field::Env => self.env = None,
             Field::Image => self.image = None,
+            Field::ReviewTimeout => self.review_timeout_s = None,
         }
     }
 
@@ -416,6 +438,7 @@ impl Layer {
         self.compact_percent = self.compact_percent.map(|p| p.clamp(10, 95));
         self.image_quality = self.image_quality.map(|q| q.min(100));
         self.max_tool_calls = self.max_tool_calls.map(|n| n.min(MAX_TOOL_CALLS));
+        self.review_timeout_s = self.review_timeout_s.map(clamp_review_timeout);
         if let Some(p) = &self.plugins {
             if p.len() > MAX_PLUGIN_SWITCHES {
                 return Err(format!("at most {MAX_PLUGIN_SWITCHES} plugins can be switched per level"));
@@ -489,6 +512,14 @@ pub struct Effective {
     /// listed are on.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<String, Sourced<bool>>,
+    /// Seconds the reviewer of Reviewed approvals may take (global settings only). Older
+    /// engines don't send it: the default.
+    #[serde(default = "default_review_timeout")]
+    pub review_timeout_s: Sourced<u32>,
+}
+
+fn default_review_timeout() -> Sourced<u32> {
+    Sourced { value: DEFAULT_REVIEW_TIMEOUT_S, from: Level::Default }
 }
 
 impl Effective {
@@ -611,6 +642,10 @@ pub fn resolve(levels: Levels<'_>, keys: Keys, forced: Forced) -> Effective {
         load_project: (ws_env == EnvKind::Nix).then_some(true),
         image: levels.workspace.and_then(|l| l.image.clone()).filter(|i| valid_image(i)),
         plugins: plugin_switches(&levels),
+        // Global only: a workspace or chat can't set it.
+        review_timeout_s: pick(&Levels { global: levels.global, ..Levels::default() }, DEFAULT_REVIEW_TIMEOUT_S, |l| {
+            l.review_timeout_s.map(clamp_review_timeout)
+        }),
     }
 }
 
@@ -800,6 +835,35 @@ mod tests {
         let newer: Layer = serde_json::from_value(serde_json::json!({"approvals": "something_new"})).unwrap();
         assert_eq!(newer.approvals, None);
         assert!(Approvals::ALL.contains(&Approvals::Reviewed));
+    }
+
+    /// The reviewer timeout is read from the global level in seconds, clamped into 5..=600
+    /// (a hand-edited settings.json too), 60 when unset; a workspace or chat can't set it.
+    #[test]
+    fn the_reviewer_timeout_is_global_and_clamped() {
+        let e = |g: Option<u32>| resolve(Levels { global: Some(&layer(|l| l.review_timeout_s = g)), ..Default::default() }, Keys::default(), Forced::default());
+        assert_eq!(e(None).review_timeout_s, Sourced { value: DEFAULT_REVIEW_TIMEOUT_S, from: Level::Default });
+        assert_eq!(e(Some(90)).review_timeout_s, Sourced { value: 90, from: Level::Global });
+        assert_eq!(e(Some(1)).review_timeout_s.value, 5);
+        assert_eq!(e(Some(0)).review_timeout_s.value, 5);
+        assert_eq!(e(Some(100_000)).review_timeout_s.value, 600);
+        // Stored by name in seconds; a bad value is dropped alone.
+        let l: Layer = serde_json::from_str(r#"{"review_timeout_s": 120, "approvals": "reviewed"}"#).unwrap();
+        assert_eq!((l.review_timeout_s, l.approvals), (Some(120), Some(Approvals::Reviewed)));
+        let bad: Layer = serde_json::from_str(r#"{"review_timeout_s": "soon", "approvals": "reviewed"}"#).unwrap();
+        assert_eq!((bad.review_timeout_s, bad.approvals), (None, Some(Approvals::Reviewed)));
+        // From clients: clamped at the global level, refused below it.
+        assert_eq!(layer(|l| l.review_timeout_s = Some(2)).validated(Level::Global).unwrap().review_timeout_s, Some(5));
+        assert_eq!(layer(|l| l.review_timeout_s = Some(9000)).validated(Level::Global).unwrap().review_timeout_s, Some(600));
+        assert!(layer(|l| l.review_timeout_s = Some(30)).validated(Level::Workspace).is_err());
+        assert!(layer(|l| l.review_timeout_s = Some(30)).validated(Level::Chat).is_err());
+        let ws = layer(|l| l.review_timeout_s = Some(30));
+        let lower = resolve(Levels { workspace: Some(&ws), chat: Some(&ws), ..Default::default() }, Keys::default(), Forced::default());
+        assert_eq!(lower.review_timeout_s.from, Level::Default, "only the global level counts");
+        // An engine that doesn't send it: the default.
+        let mut json = serde_json::to_value(e(Some(90))).unwrap();
+        json.as_object_mut().unwrap().remove("review_timeout_s");
+        assert_eq!(serde_json::from_value::<Effective>(json).unwrap().review_timeout_s.value, DEFAULT_REVIEW_TIMEOUT_S);
     }
 
     #[test]

@@ -9,6 +9,7 @@
 
 use byob_store::ChatStore as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use byob_protocol::workspace::{MAX_LISTED_FOLDERS, NewFolder};
 use byob_protocol::{ConfigScope, ConfigView, FolderList, NoticeLevel, ServerMsg, WorkspaceSummary};
@@ -466,14 +467,17 @@ impl Engine {
     }
 
     /// Who reviews calls in the Reviewed approvals mode: the `reviewer` model role, else the
-    /// `utility` one, else the chat's own model (`chat`).
+    /// `utility` one, else the chat's own model (`chat`). It has the global settings'
+    /// `review_timeout_s` (clamped), else [`crate::EngineConfig::review_timeout`].
     pub(crate) fn reviewer(&self, chat: &byob_llm::Client) -> crate::review::Reviewer {
         use byob_types::profile::{ROLE_REVIEWER, ROLE_UTILITY};
         let role = [ROLE_REVIEWER, ROLE_UTILITY].into_iter().find_map(|role| {
             let config = self.models.get(role)?;
             byob_llm::Client::new(config.clone()).map_err(|e| log::warn!("model role {role}: {e}")).ok()
         });
-        crate::review::Reviewer { llm: role.unwrap_or_else(|| chat.clone()), timeout: self.review_timeout }
+        let timeout =
+            self.defaults.review_timeout_s.map_or(self.review_timeout, |s| Duration::from_secs(u64::from(byob_types::config::clamp_review_timeout(s))));
+        crate::review::Reviewer { llm: role.unwrap_or_else(|| chat.clone()), timeout }
     }
 
     /// The prompt parts of `chat`'s last turn (byob's defaults before its first).
@@ -795,6 +799,10 @@ impl Engine {
                 layer.subagent_profile = None;
                 // Plugin switches change through SetPluginEnabled only.
                 layer.plugins.clone_from(&self.defaults.plugins);
+                // A client older than the reviewer timeout doesn't send it: it stays.
+                if !self.clients.get(&client).is_some_and(|c| c.caps.iter().any(|c| c == byob_protocol::CAP_REVIEWED)) {
+                    layer.review_timeout_s = self.defaults.review_timeout_s;
+                }
                 if let Some(paths) = &self.paths {
                     Settings::update(&paths.settings(), |s| s.set_global_layer(&layer)).map_err(|e| format!("couldn't save the settings: {e}"))?;
                 }

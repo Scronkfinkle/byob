@@ -27,7 +27,7 @@ use serde_json::Value;
 use crate::limits::{one_line, prefix};
 
 /// How long the reviewer may take before the user is asked instead.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(byob_types::config::DEFAULT_REVIEW_TIMEOUT_S as u64);
 /// Most of the call's arguments shown to the reviewer (bytes).
 const MAX_ARGS_BYTES: usize = 6000;
 /// Most of the user's latest request shown (bytes).

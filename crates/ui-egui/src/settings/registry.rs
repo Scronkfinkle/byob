@@ -23,7 +23,7 @@ macro_rules! keys {
 
 keys! {
     ModelList, VisionRole, SubagentRole, UtilityRole, ReviewerRole,
-    Instructions, Approvals, ToolCalls, Subagents, Compaction, ModelImages, ToolCalling, WorkspaceSettings,
+    Instructions, Approvals, ReviewTimeout, ToolCalls, Subagents, Compaction, ModelImages, ToolCalling, WorkspaceSettings,
     Phone, PluginList,
     Mode, ThemePair, Accent, Background, Foreground, Font, Radius, ChartColors, MessageLayout, UserBubble, ReplyBubble, BubblePadding, LineSpacing, ShownPreset, ShownList, ThinkingSize, Controls, Backdrop, Glass, Frost, PanelGap, Arrangement, ImportTheme, ExportTheme, ResetLook, ResetAppearance,
     Zoom, TextSize, CodeSize, CodeFont, Density, ColumnWidth, ChatListWidth, ArtifactPane, HighContrast, ReduceMotion, ResetText,
@@ -225,6 +225,15 @@ pub static SETTINGS: &[Setting] = &[
         "Approvals",
         "Which tool calls run without asking. Reads always run; edits, network and commands can ask first.",
         "permissions ask confirm allow safety read only edits sandbox trust",
+        Row,
+    ),
+    s(
+        Key::ReviewTimeout,
+        "review-timeout",
+        &AUTONOMY,
+        "Reviewer timeout",
+        "In Reviewed mode, how long the reviewer may take before you're asked instead.",
+        "reviewer review reviewed approvals timeout wait seconds slow time limit",
         Row,
     ),
     s(

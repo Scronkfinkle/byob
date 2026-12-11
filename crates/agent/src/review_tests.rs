@@ -459,3 +459,74 @@ fn the_reviewed_setting_reviews() {
     assert_eq!(effective(byob_protocol::version::client_caps()), byob_types::config::Approvals::Reviewed);
     assert_eq!(effective(vec![]), byob_types::config::Approvals::Ask);
 }
+
+/// The reviewer timeout comes from the global settings (`review_timeout_s`), clamped into
+/// 5..=600 seconds, before the engine's own: one set to 1 second waits 5.
+#[test]
+fn the_reviewer_timeout_setting_is_used_and_clamped() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", silent.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in silent.incoming().flatten() {
+            held.push(s);
+        }
+    });
+    let s = setup(vec![call("shell", r#"{"text":"make"}"#), Reply::Text("ok")], APPROVE, Policy::REVIEWED, |c| {
+        c.models.insert(byob_types::profile::ROLE_REVIEWER.into(), InferenceConfig { base_url: url.clone(), ..Default::default() });
+        c.review_timeout = Duration::from_millis(400);
+        c.defaults = crate::Layer { review_timeout_s: Some(1), ..Default::default() };
+    });
+    let mut c = hello(&s.engine);
+    let started = Instant::now();
+    let mut cards = Vec::new();
+    run_turn(&mut c, "go", |step, c| {
+        cards.push((step.review.clone().unwrap(), started.elapsed()));
+        c.send(ClientMsg::Approve { step: step.id, answer: ApprovalAnswer::Deny });
+    });
+    assert_eq!(cards.len(), 1);
+    let (review, after) = &cards[0];
+    assert_eq!(review.decision, ReviewDecision::Failed);
+    assert!(review.reason.starts_with("it didn't answer within 5 seconds"), "{review:?}");
+    assert!(*after >= Duration::from_secs(5) && *after < Duration::from_secs(15), "{after:?}");
+}
+
+/// Settings change the timeout: the global level takes it (clamped) and shows it; a
+/// client that doesn't know it (no `reviewed_approvals` cap) leaves it as it was.
+#[test]
+fn the_reviewer_timeout_is_a_global_setting() {
+    use byob_protocol::ConfigScope;
+    let s = setup(vec![Reply::Text("ok")], APPROVE, Policy::REVIEWED, |_| {});
+    let config = |c: &mut LocalConnection, layer: Option<crate::Layer>| {
+        if let Some(layer) = layer {
+            c.send(ClientMsg::SetConfig { scope: ConfigScope::Global, layer, api_key: None });
+        } else {
+            c.send(ClientMsg::GetConfig { scope: ConfigScope::Global });
+        }
+        loop {
+            if let ServerMsg::Config(v) = recv(c) {
+                return v;
+            }
+        }
+    };
+    let mut c = hello(&s.engine);
+    let v = config(&mut c, None);
+    assert_eq!((v.own.review_timeout_s, v.effective.review_timeout_s.value), (None, 60));
+    let v = config(&mut c, Some(crate::Layer { review_timeout_s: Some(9000), ..Default::default() }));
+    assert_eq!((v.own.review_timeout_s, v.effective.review_timeout_s.value), (Some(600), 600));
+    let v = config(&mut c, Some(crate::Layer { review_timeout_s: Some(90), ..Default::default() }));
+    assert_eq!((v.own.review_timeout_s, v.effective.review_timeout_s.from), (Some(90), byob_types::config::Level::Global));
+    // Not per project or chat.
+    c.send(ClientMsg::SetConfig { scope: ConfigScope::Chat, layer: crate::Layer { review_timeout_s: Some(30), ..Default::default() }, api_key: None });
+    loop {
+        if let ServerMsg::Notice { text, .. } = recv(&mut c) {
+            assert!(text.contains("reviewer timeout can't be set per chat"), "{text}");
+            break;
+        }
+    }
+    // An older client changing another global setting doesn't reset it.
+    let mut old = s.engine.connect(Arc::new(|| {}));
+    old.send(ClientMsg::Hello { protocol: byob_protocol::PROTOCOL_MAJOR, minor: 25, client: "old".into(), caps: vec![] });
+    let v = config(&mut old, Some(crate::Layer { max_tool_calls: Some(10), ..Default::default() }));
+    assert_eq!((v.own.review_timeout_s, v.own.max_tool_calls), (Some(90), Some(10)));
+}

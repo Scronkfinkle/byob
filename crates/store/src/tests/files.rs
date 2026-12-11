@@ -256,6 +256,7 @@ fn global_layer_maps_to_settings_and_back() {
         compact_percent: Some(60),
         subagents: Some(false),
         instructions: Some("Answer in French.".into()),
+        review_timeout_s: Some(120),
         ..Layer::default()
     };
     s.set_global_layer(&changed);
@@ -265,8 +266,13 @@ fn global_layer_maps_to_settings_and_back() {
     assert_eq!(l.base_url.as_deref(), Some("http://h/v1"), "the endpoint changes only through the connection form");
     assert_eq!((l.approvals, l.tool_mode, l.compact_percent, l.subagents), (Some(Approvals::AllowEdits), Some(ToolMode::Prompt), Some(60), Some(false)));
     assert_eq!(l.instructions.as_deref(), Some("Answer in French."));
+    assert_eq!(l.review_timeout_s, Some(120));
     let text = std::fs::read_to_string(&p).unwrap();
     assert!(text.contains("\"approvals\": \"allow_edits\"") && text.contains("\"tool_mode\": \"prompt\""), "{text}");
+    assert!(text.contains("\"review_timeout_s\": 120"), "{text}");
+    // A hand-edited timeout out of range is clamped when read.
+    std::fs::write(&p, r#"{"review_timeout_s": 3600}"#).unwrap();
+    assert_eq!(Settings::load(&p).value.global_layer().review_timeout_s, Some(600));
     // A bad value doesn't reset the rest.
     std::fs::write(&p, r#"{"approvals": 7, "tool_mode": "native", "workspaces_root": "~/ws"}"#).unwrap();
     let s = Settings::load(&p).value;
