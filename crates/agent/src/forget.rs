@@ -1,7 +1,10 @@
 //! What deleting a chat takes with it beyond the store: the files only it used.
 //!
 //! Its uploads go (a chat without a project: its whole `uploads/` folder; a project's chat:
-//! the files it attached that no other chat of that folder attached), and its plan file.
+//! the files it attached that no other chat of that folder attached), its plan file, and the
+//! backups its replies' undo journals kept (`.byob/undo/<entry>-…`).
+//! Removing a project deletes its chats but none of these: the project's folder and its files
+//! stay as they are.
 //! What it made (artifacts) stays on purpose: the Library shows them as from a deleted chat.
 
 use std::collections::BTreeSet;
@@ -70,6 +73,44 @@ pub(crate) fn remove_upload_folder(folder: &Path) {
     };
     if let Err(e) = removed {
         log::warn!("removing {}: {e}", dir.display());
+    }
+}
+
+/// Remove the undo backups of a chat's replies in `folder`: the whole undo folder of a chat's
+/// own folder (`whole`), else the backup folders named after its messages
+/// (`<entry>-<started ms>…` for a turn, `<entry>-c<step>` for a call run beside it) that were
+/// made after the message (message ids can come round again with the plain-files store).
+pub(crate) fn remove_undo_backups(folder: &Path, whole: bool, messages: &[StoredMessage]) {
+    let dir = folder.join(byob_tools::undo::UNDO_DIR);
+    // The undo folder must be a real folder in the workspace (a link is never followed).
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    if whole {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            log::warn!("removing {}: {e}", dir.display());
+        }
+        return;
+    }
+    let since: std::collections::BTreeMap<i64, i64> = messages.iter().map(|m| (m.id.0, m.created_at.saturating_sub(60_000))).collect();
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some((id, rest)) = name.split_once('-') else { continue };
+        let Some(&after) = id.parse::<i64>().ok().and_then(|id| since.get(&id)) else { continue };
+        let ours = match rest.strip_prefix('c') {
+            Some(step) => !step.is_empty() && step.bytes().all(|b| b.is_ascii_digit()),
+            None => {
+                let ms: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                ms.parse::<i64>().is_ok_and(|ms| ms >= after)
+            }
+        };
+        if ours
+            && e.file_type().is_ok_and(|t| t.is_dir())
+            && let Err(err) = std::fs::remove_dir_all(e.path())
+        {
+            log::warn!("removing {}: {err}", e.path().display());
+        }
     }
 }
 

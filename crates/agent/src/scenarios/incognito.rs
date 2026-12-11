@@ -74,7 +74,8 @@ fn an_incognito_chat_leaves_nothing_on_disk_and_its_folder_goes_when_it_ends() {
     }
 
     let folder = w.folder_of(&chat.id);
-    assert!(folder.starts_with(std::env::temp_dir().join("byob-incognito")), "{}", folder.display());
+    let base = crate::incognito::Root::new(Some(&byob_store::Paths::at(w.home.path()))).base;
+    assert!(folder.starts_with(&base) && !folder.starts_with(w.home.path()), "{}", folder.display());
     assert!(folder.join(&upload).is_file() && folder.join("notes.md").is_file());
 
     // Nothing in the store, nor anywhere under the data folder.
@@ -101,7 +102,7 @@ fn an_incognito_chat_leaves_nothing_on_disk_and_its_folder_goes_when_it_ends() {
 
 /// Quitting ends every incognito chat (its folder goes, and a new chat waiting to start
 /// incognito loses its folder too); a crash that skipped that leaves folders the next start
-/// sweeps away.
+/// sweeps away, but not those of a byob that still runs on the same data folder.
 #[test]
 fn quitting_ends_incognito_chats_and_a_start_sweeps_what_a_crash_left() {
     let mut w = World::new();
@@ -113,14 +114,20 @@ fn quitting_ends_incognito_chats_and_a_start_sweeps_what_a_crash_left() {
     w.engine.end_incognito();
     assert!(!first.exists(), "quitting removed it");
 
-    // A crash: the folder stays until byob starts again.
+    // Another byob starts on the same data folder while this one runs (its engine stays up
+    // here): this one's chat stays. What a crashed byob left (a folder no one holds) goes.
     w.new_incognito();
     w.model.says("Sure.");
     w.send("another private question");
     let second = w.folder_of(&w.chat_id());
     assert!(second.is_dir());
+    let base = crate::incognito::Root::new(Some(&byob_store::Paths::at(w.home.path()))).base;
+    let crashed = base.join("1-0-0").join("c0");
+    std::fs::create_dir_all(&crashed).unwrap();
+    std::fs::write(crashed.join("left.txt"), "x").unwrap();
     w.restart();
-    assert!(!second.exists(), "the start swept it");
+    assert!(second.is_dir(), "a running byob's incognito chat survives another's start");
+    assert!(!crashed.exists(), "the start swept what a crash left");
     assert!(w.seen.listed().iter().all(|c| !c.incognito), "nothing incognito survives a restart");
 }
 
@@ -132,8 +139,10 @@ fn an_unstarted_incognito_chat_leaves_nothing_and_it_keeps_no_settings() {
     let mut w = World::new();
     w.new_incognito();
     let staged = w.upload("draft.txt", b"half a thought");
-    let root = crate::incognito::root(Some(&byob_store::Paths::at(w.home.path())));
-    let waiting: Vec<PathBuf> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.path()).collect();
+    let base = crate::incognito::Root::new(Some(&byob_store::Paths::at(w.home.path()))).base;
+    let own: Vec<PathBuf> = std::fs::read_dir(&base).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    assert_eq!(own.len(), 1);
+    let waiting: Vec<PathBuf> = std::fs::read_dir(&own[0]).unwrap().flatten().map(|e| e.path()).collect();
     assert_eq!(waiting.len(), 1);
     assert!(waiting[0].join(&staged).is_file());
     w.new_chat();

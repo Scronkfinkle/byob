@@ -632,8 +632,10 @@ impl Engine {
             return;
         }
         let mut failed = Vec::new();
+        // Its chats go, but not a file of the project's folder (their uploads, plans and undo
+        // backups are in it): "the folder and its files stay".
         for c in &chats {
-            if let Err(e) = self.remove_chat(c) {
+            if let Err(e) = self.remove_chat_keeping(c, true) {
                 failed.push(e);
             }
         }

@@ -139,12 +139,14 @@ instructions.
 **Deleting a chat** deletes what was only its own: its messages, the files you attached to it
 (in a workspace, those no other chat there attached too), its plan, its undo backups and its
 settings. What it made (artifacts) stays in the Library, marked as from a deleted chat, until
-you delete it there.
+you delete it there. Removing a workspace deletes its chats but leaves every file in its folder
+as it is.
 
 **Incognito chats** (New chat's arrow → New incognito chat, or Ctrl/Cmd+Shift+N on the
 desktop) work like a browser's private window. Nothing of one is saved on this computer: its
 messages live in byob's memory only, its files (what you attach, what its tools write) in a
-temporary folder of its own, and it has no settings of its own and no project. Nothing is
+temporary folder of its own that only you can open (in your runtime folder where there is one,
+else the system's temporary folder), and it has no settings of its own and no project. Nothing is
 learned from it: memory, routines and making or keeping plugins aren't offered there, plugins'
 background processes don't hear of it, "always allow everywhere" counts for it alone, its title
 is its first line (no titling request), and your phone and notifications never carry it. It's

@@ -617,9 +617,9 @@ struct Engine {
     /// them per run): never persist one, use positions or the store's own references.
     store: byob_store::Incognito,
     paths: Option<Paths>,
-    /// Where incognito chats keep their folders while they last (in the system's temporary
-    /// folder, one per data folder; swept at startup, see [`incognito`]).
-    incognito_root: PathBuf,
+    /// Where incognito chats keep their folders while they last (private, temporary; this
+    /// process's own, swept at the next start after a crash, see [`incognito::Root`]).
+    incognito_root: incognito::Root,
     /// Where chats without a project keep their folders (`<data>/chats-files/<chat>`).
     unattached_root: PathBuf,
     default_workspace: PathBuf,
@@ -843,7 +843,7 @@ impl Engine {
             clients: BTreeMap::new(),
             inbox,
             store,
-            incognito_root: incognito::root(config.paths.as_ref()),
+            incognito_root: incognito::Root::new(config.paths.as_ref()),
             unattached_root: config.paths.as_ref().map_or_else(|| std::env::temp_dir().join("byob-chats-files"), |p| p.data_dir.join("chats-files")),
             paths: config.paths,
             default_workspace: config.workspace,
@@ -896,8 +896,9 @@ impl Engine {
             }
         }
         engine.refresh_folder_stats();
-        // Incognito chats a crash left behind: their folders go now.
-        incognito::sweep(&engine.incognito_root);
+        // Incognito chats a crash left behind: their folders go now (not those of another
+        // byob that still runs on this data folder).
+        engine.incognito_root.sweep();
         engine
     }
 
@@ -1170,15 +1171,22 @@ impl Engine {
     /// uploads and plan, the phone's record of it) and tell every client. The caller
     /// refreshes the workspace list.
     fn remove_chat(&mut self, chat: &str) -> Result<(), String> {
+        self.remove_chat_keeping(chat, false)
+    }
+
+    /// Delete chat `chat`. `keep_files`: leave the files it had in its folder (uploads, plan,
+    /// undo backups) as they are: removing a project keeps the project's folder untouched.
+    fn remove_chat_keeping(&mut self, chat: &str, keep_files: bool) -> Result<(), String> {
         let workspace = self.chat_workspace(chat);
         if self.is_incognito(chat) {
             return self.end_incognito_chat(chat, workspace.as_deref());
         }
-        // Read before the messages go: the files it attached.
-        let uploads = self.store.messages(chat).map(|m| forget::attached_uploads(&m)).unwrap_or_else(|e| {
-            log::warn!("reading the attachments of chat {chat}: {e}");
-            BTreeSet::new()
+        // Read before the messages go: the files it attached, the replies' undo backups.
+        let messages = self.store.messages(chat).unwrap_or_else(|e| {
+            log::warn!("reading the messages of chat {chat}: {e}");
+            Vec::new()
         });
+        let uploads = forget::attached_uploads(&messages);
         match self.store.delete_chat(chat) {
             Ok(tasks) => {
                 if let Some(paths) = &self.paths {
@@ -1192,9 +1200,11 @@ impl Engine {
         // What the chat made stays (an artifact is the thing you keep): it's still in the
         // Library, marked as from a deleted chat, until you delete it yourself. What only it
         // used goes: its uploads (in a project, those no other chat there attached) and plan.
-        if let Some(folder) = &workspace {
+        if let Some(folder) = workspace.as_ref().filter(|_| !keep_files) {
             forget::remove_plan(folder, chat);
-            if self.is_unattached(folder) {
+            let own = self.is_unattached(folder);
+            forget::remove_undo_backups(folder, own, &messages);
+            if own {
                 forget::remove_upload_folder(folder);
             } else {
                 match forget::uploads_in_use(&self.store, folder, chat) {

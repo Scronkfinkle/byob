@@ -83,7 +83,12 @@ fn archived_chats_stay_out_of_the_way_across_restarts() {
     assert!(store.chat(&garden).unwrap().is_some_and(|c| c.archived_at.is_some() && c.pinned_at.is_none()));
 }
 
-folder_too!(archived_chats_stay_out_of_the_way_across_restarts, deleting_a_project_chat_takes_its_own_uploads_and_plan);
+folder_too!(
+    archived_chats_stay_out_of_the_way_across_restarts,
+    deleting_a_project_chat_takes_its_own_uploads_and_plan,
+    removing_a_project_leaves_every_file_in_its_folder,
+    deleting_a_chat_takes_its_undo_backups
+);
 
 /// Wait for every client to hear that `id` was deleted.
 fn delete(w: &mut World, id: &str) {
@@ -147,4 +152,55 @@ fn deleting_a_chat_without_a_project_takes_its_uploads() {
 
     delete(&mut w, &chat);
     assert!(!folder.join("uploads").exists(), "its uploads are gone");
+}
+
+/// Removing a project deletes its chats but no file of the project's folder ("the folder and
+/// its files stay"). Regression: the project's chats were deleted one by one like any chat,
+/// so the last one took every upload (and the plans) with it.
+#[test]
+fn removing_a_project_leaves_every_file_in_its_folder() {
+    let mut w = World::new();
+    w.new_chat();
+    let a = w.upload("a.pdf", b"first");
+    w.model.says("Got it.");
+    w.send_with("Keep a", vec![a.clone()]);
+    let first = w.chat_id();
+    w.file(&format!(".byob/plans/{first}.json"), r#"{"steps":[]}"#);
+    w.new_chat();
+    let b = w.upload("b.csv", b"second");
+    w.model.says("Got it.");
+    w.send_with("Keep b", vec![b.clone()]);
+    let here = w.project.display().to_string();
+    let id = w.seen.workspaces.iter().find(|ws| ws.folder == here).map(|ws| ws.id.clone());
+    let id = id.unwrap_or_else(|| panic!("no project for {here}: {:?}", w.seen.workspaces));
+
+    w.tell(ClientMsg::RemoveWorkspace { id: id.clone(), clean: false });
+    w.wait(|m| matches!(m, ServerMsg::Workspaces { items, .. } if !items.iter().any(|ws| ws.id == id)).then_some(()));
+    assert!(w.read(&a).is_some() && w.read(&b).is_some(), "its uploads stay");
+    assert!(w.read(&format!(".byob/plans/{first}.json")).is_some(), "its plans stay");
+}
+
+/// Deleting a chat takes the backups its replies kept to undo file changes (in a project,
+/// only its own: another chat's stay). Regression: they stayed in `.byob/undo` for good.
+#[test]
+fn deleting_a_chat_takes_its_undo_backups() {
+    let mut w = World::new();
+    w.file("notes.md", "old notes");
+    w.new_chat();
+    w.model.calls("write_file", json!({"path": "notes.md", "content": "new notes"}));
+    w.model.says("Rewrote it.");
+    w.send("Rewrite my notes").step("write_file").done();
+    let first = w.chat_id();
+    w.new_chat();
+    w.model.calls("write_file", json!({"path": "notes.md", "content": "newer notes"}));
+    w.model.says("Again.");
+    w.send("Once more").step("write_file").done();
+    let undo = w.project.join(byob_tools::undo::UNDO_DIR);
+    let backups =
+        || -> Vec<String> { std::fs::read_dir(&undo).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default() };
+    assert_eq!(backups().len(), 2, "{:?}", backups());
+
+    delete(&mut w, &first);
+    assert_eq!(backups().len(), 1, "only the other chat's backup stays: {:?}", backups());
+    assert_eq!(w.read("notes.md").as_deref(), Some("newer notes"));
 }

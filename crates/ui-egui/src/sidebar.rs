@@ -866,13 +866,21 @@ impl Sidebar {
                 self.runs.retain(|c| &c.id != id);
                 self.incognito.retain(|c| &c.id != id);
                 self.history.forget(id);
+                let key = format!("chat:{id}");
+                // What the shared arrangement held of it goes from there too.
+                let held = self.pins.iter().any(|p| &p.chat == id)
+                    || self.sections.iter().any(|s| s.items.contains(&key))
+                    || self.spaces.iter().any(|s| s.items.contains(&key));
                 self.pins.retain(|p| &p.chat != id);
                 self.seen.remove(id);
                 self.quiet.remove(id);
-                let key = format!("chat:{id}");
                 for s in &mut self.sections {
                     s.items.retain(|i| *i != key);
                 }
+                for s in &mut self.spaces {
+                    s.items.retain(|i| *i != key);
+                }
+                self.list_changed |= held;
             }
             ServerMsg::ChatOpened { chat, workspace } => {
                 if let Some(c) = chat {
@@ -1056,11 +1064,11 @@ impl Sidebar {
         SidebarPrefs {
             collapsed: self.collapsed.clone(),
             drafts: BTreeMap::new(),
-            sections: self.sections.clone(),
+            sections: self.saved_sections(),
             group: self.group_by,
             sort: self.sort_by,
             quiet: self.quiet.iter().filter(|id| !self.is_incognito(id)).cloned().collect(),
-            pins: self.pins.clone(),
+            pins: self.pins.iter().filter(|p| !self.is_incognito(&p.chat)).cloned().collect(),
             seen: self.seen.iter().filter(|(id, _)| !self.is_incognito(id)).map(|(k, v)| (k.clone(), *v)).collect(),
             space: self.space.clone(),
             ..SidebarPrefs::default()
@@ -1082,20 +1090,41 @@ impl Sidebar {
         }
     }
 
-    /// The list's arrangement (sections, grouping, order).
+    /// The list's arrangement (sections, grouping, order). It's saved (the engine keeps it in
+    /// its settings), so nothing of an incognito chat is in it: not its pinned artifacts, nor
+    /// its place in a section or a Space.
     pub fn chat_list(&self) -> ChatList {
+        let mut spaces = self.spaces.clone();
+        for s in &mut spaces {
+            s.items.retain(|i| !self.incognito_key(i));
+        }
         ChatList {
-            sections: self.sections.clone(),
+            sections: self.saved_sections(),
             group: self.group_by,
             sort: self.sort_by,
             pinned_projects: self.pinned_projects.clone(),
             pinned_artifacts: self
                 .pins
                 .iter()
+                .filter(|p| !self.is_incognito(&p.chat))
                 .map(|p| byob_types::layout::ListPin { chat: p.chat.clone(), id: p.id.clone(), title: p.title.clone() })
                 .collect(),
-            spaces: self.spaces.clone(),
+            spaces,
         }
+    }
+
+    /// Is `key` (`chat:<id>`) an incognito chat's?
+    fn incognito_key(&self, key: &str) -> bool {
+        key.strip_prefix("chat:").is_some_and(|id| self.is_incognito(id))
+    }
+
+    /// The sections, without incognito chats (for saving).
+    fn saved_sections(&self) -> Vec<byob_types::layout::ListSection> {
+        let mut sections = self.sections.clone();
+        for s in &mut sections {
+            s.items.retain(|i| !self.incognito_key(i));
+        }
+        sections
     }
 
     /// The arrangement another window (or the engine) has: shown here too.
@@ -1105,7 +1134,14 @@ impl Sidebar {
         self.pinned_projects.clone_from(&list.pinned_projects);
         self.spaces.clone_from(&list.spaces);
         if !list.pinned_artifacts.is_empty() || !self.list_changed {
+            // Incognito chats' pins never leave this screen: they stay.
+            let mine: Vec<PinnedArtifact> = self.pins.iter().filter(|p| self.is_incognito(&p.chat)).cloned().collect();
             self.pins = list.pinned_artifacts.iter().map(|p| PinnedArtifact { chat: p.chat.clone(), id: p.id.clone(), title: p.title.clone() }).collect();
+            for m in mine {
+                if !self.pins.iter().any(|p| p.id == m.id) {
+                    self.pins.push(m);
+                }
+            }
         }
     }
 
@@ -1181,6 +1217,10 @@ impl Sidebar {
         let Some(cur) = self.current_space().map(|s| s.id.clone()) else { return };
         let mut keys = Vec::new();
         if let Some(c) = &self.current {
+            // An incognito chat is in no Space (that's saved); it's listed apart anyway.
+            if c.incognito || self.is_incognito(&c.id) {
+                return;
+            }
             keys.push(c.workspace.as_ref().map_or_else(|| format!("chat:{}", c.id), |w| format!("ws:{w}")));
         } else if let Some(w) = &self.current_ws {
             keys.push(format!("ws:{w}"));
@@ -3406,6 +3446,56 @@ mod tests {
         assert!(s.take_requests().contains(&Request::NewWorkspace));
         // No list-wide toolbar row: "By project" isn't a heading any more.
         assert!(!s.rects.headings.contains_key("By project"));
+    }
+
+    /// The list's arrangement is saved (the engine keeps it in its settings), so nothing of an
+    /// incognito chat goes into it: an artifact of it pinned here, the Space it's started in,
+    /// a section it's moved to. The pin stays on this screen while the chat lasts (another
+    /// window's arrangement doesn't drop it) and goes when the chat ends. Regression: the pin
+    /// (with the artifact's title) and the Space's `chat:<id>` were saved and stayed for good.
+    #[test]
+    fn nothing_of_an_incognito_chat_goes_into_the_saved_arrangement() {
+        let ctx = egui::Context::default();
+        let mut s = listed();
+        s.new_space();
+        s.space_edit = None;
+        s.take_list_change();
+        let secret = ChatSummary { incognito: true, ..chat("i", 50, None) };
+        s.apply(&ServerMsg::ChatUpdated(secret.clone()));
+        s.apply(&ServerMsg::ChatOpened { chat: Some(secret), workspace: None });
+        draw(&ctx, &mut s, None);
+        s.pin_artifact("i", "doc", "Resignation letter to Acme");
+        s.pin_artifact("b", "plan", "Plan");
+        s.move_to_section("chat:i", None);
+        s.new_section(Some("chat:i"));
+        s.renaming_section = None;
+        let list = s.take_list_change().expect("pinning is shared");
+        let json = serde_json::to_string(&list).unwrap() + &serde_json::to_string(&s.prefs()).unwrap();
+        assert!(!json.contains("Resignation") && !json.contains("chat:i") && !json.contains("\"i\""), "{json}");
+        assert!(json.contains("Plan"), "a normal chat's pin is saved: {json}");
+        assert!(s.artifact_pinned("doc"), "shown here while it lasts");
+        // Another window's (or the engine's) arrangement doesn't drop it here.
+        s.set_chat_list(&list);
+        assert!(s.artifact_pinned("doc") && s.artifact_pinned("plan"));
+        // Ended: gone here too.
+        s.apply(&ServerMsg::ChatDeleted { id: "i".into() });
+        assert!(!s.artifact_pinned("doc"));
+        assert!(s.spaces.iter().all(|sp| !sp.items.iter().any(|i| i == "chat:i")));
+    }
+
+    /// A deleted chat leaves the Space it was in, and the saved arrangement hears of it.
+    #[test]
+    fn a_deleted_chat_leaves_its_space() {
+        let ctx = egui::Context::default();
+        let mut s = listed();
+        s.new_space();
+        s.space_edit = None;
+        s.apply(&ServerMsg::ChatOpened { chat: Some(chat("b", 10, None)), workspace: None });
+        draw(&ctx, &mut s, None);
+        assert!(s.take_list_change().is_some_and(|l| l.spaces.iter().any(|sp| sp.items.iter().any(|i| i == "chat:b"))));
+        s.apply(&ServerMsg::ChatDeleted { id: "b".into() });
+        let list = s.take_list_change().expect("the change is shared");
+        assert!(list.spaces.iter().all(|sp| !sp.items.iter().any(|i| i == "chat:b")), "{list:?}");
     }
 
     #[test]
