@@ -297,6 +297,7 @@ fn step_with(id: u64, views: Vec<View>) -> Step {
         delegation: None,
         ask: None,
         views,
+        review: None,
     }
 }
 

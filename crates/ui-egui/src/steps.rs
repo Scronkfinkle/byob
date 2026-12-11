@@ -454,6 +454,7 @@ fn row(ui: &mut egui::Ui, t: &Tokens, step: &Step) {
             let suffix = match step.status {
                 StepStatus::Denied => Some("not run"),
                 StepStatus::Failed => Some("failed"),
+                _ if step.review.as_ref().is_some_and(byob_protocol::Review::approved) => Some("reviewed"),
                 _ => None,
             };
             let files = (!step.changes.is_empty() && crate::layout::visible(ui.ctx(), "message.step_files", false)).then(|| {
@@ -476,7 +477,10 @@ fn row(ui: &mut egui::Ui, t: &Tokens, step: &Step) {
                 ui.add(egui::Label::new(title).truncate()).on_hover_text(&step.title);
             });
             if let Some(s) = suffix {
-                ui.label(RichText::new(s).small().color(t.text_faint));
+                let r = ui.label(RichText::new(s).small().color(t.text_faint));
+                if let Some(review) = &step.review {
+                    r.on_hover_text(review.line());
+                }
             }
             if let Some(text) = files {
                 ui.label(RichText::new(text).small().color(t.accent));
@@ -488,6 +492,9 @@ fn row(ui: &mut egui::Ui, t: &Tokens, step: &Step) {
                 icon(ui, t, Icon::Access(step.access), 12.0);
                 ui.label(RichText::new(format!("{} · {}", step.tool, access_text(step.access))).small().color(t.text_dim));
             });
+            if let Some(review) = &step.review {
+                review_line(ui, t, review);
+            }
             if let Some(p) = &step.preview {
                 preview(ui, t, p);
             }
@@ -507,6 +514,18 @@ fn row(ui: &mut egui::Ui, t: &Tokens, step: &Step) {
                 });
             }
         });
+}
+
+/// What the reviewer said (Reviewed approvals): "Reviewed: …" quietly, a no or no decision
+/// in the warning color.
+fn review_line(ui: &mut egui::Ui, t: &Tokens, review: &byob_protocol::Review) {
+    let color = if review.approved() { t.text_dim } else { t.warning };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+        crate::icons::list_checks(ui.painter(), rect, color);
+        ui.add(egui::Label::new(RichText::new(review.line()).small().color(color)).wrap());
+    });
 }
 
 /// Where a "Keep in Library" click leaves its file's path for the app to send.
@@ -612,6 +631,11 @@ fn approval_card(ui: &mut egui::Ui, t: &Tokens, step: &Step, agent: Option<&str>
             if !ask.text.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&ask.text).color(t.text)).wrap());
             }
+        }
+        // Why the reviewer left it to you (Reviewed approvals).
+        if let Some(review) = &step.review {
+            review_line(ui, t, review);
+            ui.add_space(4.0);
         }
         match &step.preview {
             Some(Preview::Args { fields, .. }) if words.is_some() => plain_fields(ui, t, fields),
@@ -904,6 +928,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            review: None,
         }
     }
 
@@ -1032,6 +1057,47 @@ mod tests {
             assert_eq!(body(ui, &Tokens::dark(), &e, false, &mut cache, &mut |_, _| {}), None);
         });
         out.textures_delta.clear();
+    }
+
+    /// Reviewed approvals: a call the reviewer approved says "reviewed" on its row and why
+    /// in it; a card the reviewer left to the user says why it did.
+    #[test]
+    fn reviewed_steps_say_so_and_cards_say_why_the_reviewer_left_them() {
+        use byob_protocol::{Review, ReviewDecision};
+        let ctx = egui::Context::default();
+        let mut done = step(9, StepStatus::Done);
+        done.review = Some(Review { decision: ReviewDecision::Approve, reason: "builds the project".into() });
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let id = ui.make_persistent_id(("step", done.id));
+                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+                state.set_open(true);
+                state.store(ui.ctx());
+                row(ui, &Tokens::dark(), &done);
+            });
+            out.textures_delta.clear();
+            texts = crate::plugins::tests::texts_of(&out);
+        }
+        let has = |texts: &[(String, egui::Rect)], s: &str| texts.iter().any(|(t, _)| t == s);
+        assert!(has(&texts, "reviewed") && has(&texts, "Reviewed: builds the project"), "{texts:?}");
+
+        let mut waiting = step(10, StepStatus::Waiting);
+        waiting.review = Some(Review { decision: ReviewDecision::Deny, reason: "it deletes files outside the project".into() });
+        let e = entry(vec![waiting]);
+        let mut cache = markdown::Cache::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            body(ui, &Tokens::dark(), &e, false, &mut cache, &mut |_, _| {});
+        });
+        out.textures_delta.clear();
+        let texts = crate::plugins::tests::texts_of(&out);
+        assert!(has(&texts, "The reviewer said no: it deletes files outside the project") && has(&texts, "Allow"), "{texts:?}");
+        // Without a review, neither shows.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            body(ui, &Tokens::dark(), &entry(vec![step(11, StepStatus::Waiting)]), false, &mut cache, &mut |_, _| {});
+        });
+        out.textures_delta.clear();
+        assert!(!crate::plugins::tests::texts_of(&out).iter().any(|(t, _)| t.contains("reviewer")));
     }
 
     /// Regression: on a phone the approval card's buttons ran off the screen, Deny first.

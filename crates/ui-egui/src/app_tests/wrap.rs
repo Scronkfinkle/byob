@@ -42,6 +42,7 @@ fn screenshot_step() -> byob_protocol::Step {
         delegation: None,
         ask: None,
         views: vec![],
+        review: None,
     }
 }
 

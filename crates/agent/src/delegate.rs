@@ -576,6 +576,7 @@ pub fn launch_job(env: &Env, job: Job, l: Launch) -> std::io::Result<Receiver<St
         artifacts: Vec::new(),
         ask: None,
         views: vec![],
+        review: None,
         delegation: Some(Box::new(Delegation {
             agent: job.agent.clone(),
             task: job.task.clone(),

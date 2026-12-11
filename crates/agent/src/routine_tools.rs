@@ -153,6 +153,7 @@ fn can_and_cant(a: Approvals) -> (&'static str, &'static str) {
             ("Search and read the web, and read and change files in its folder", "Run commands, send anything or spend money. It asks you first.")
         }
         Approvals::AllowAll => ("Anything it needs without asking", "Send email and the like: those always ask you first."),
+        Approvals::Reviewed => ("Read and change files; a reviewer model okays the rest", "Whatever the reviewer doesn't approve: it asks you first."),
         Approvals::Yolo => ("Anything, without ever asking", "Nothing: it never asks, not even before sending things."),
     }
 }

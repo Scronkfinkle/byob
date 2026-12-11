@@ -202,6 +202,7 @@ fn harness(server: Server, adapt: AdaptOptions, big: usize) -> Harness {
         channels: Default::default(),
         artifact_types: Default::default(),
         clock: crate::system_clock(),
+        review_timeout: crate::review::DEFAULT_TIMEOUT,
     };
     Harness { engine: EngineHandle::spawn_with(config).unwrap(), seen, runs }
 }

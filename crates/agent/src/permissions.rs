@@ -23,19 +23,27 @@ pub struct Policy {
     pub execute: Rule,
     /// YOLO: also run calls a person is normally asked to confirm.
     pub yolo: bool,
+    /// Reviewed: a call that would ask (an approval card, a must-confirm one included)
+    /// goes to the reviewer model first; the card shows only if it doesn't approve (see
+    /// [`crate::review`]). Questions a tool asks while running aren't reviewed.
+    pub reviewed: bool,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { read: Rule::Allow, write: Rule::Ask, network: Rule::Ask, execute: Rule::Ask, yolo: false }
+        Self { read: Rule::Allow, write: Rule::Ask, network: Rule::Ask, execute: Rule::Ask, yolo: false, reviewed: false }
     }
 }
 
 impl Policy {
     /// Every call runs without asking (`--auto-approve`); must-confirm calls still ask.
-    pub const ALLOW_ALL: Self = Self { read: Rule::Allow, write: Rule::Allow, network: Rule::Allow, execute: Rule::Allow, yolo: false };
+    pub const ALLOW_ALL: Self = Self { read: Rule::Allow, write: Rule::Allow, network: Rule::Allow, execute: Rule::Allow, yolo: false, reviewed: false };
     /// Nothing asks, not even must-confirm calls (`--yolo`, the YOLO approvals setting).
     pub const YOLO: Self = Self { yolo: true, ..Self::ALLOW_ALL };
+    /// Reads and edits run; network calls, commands and must-confirm calls go to the
+    /// reviewer model, and to the user if it doesn't approve (`--reviewed`, the Reviewed
+    /// approvals setting).
+    pub const REVIEWED: Self = Self { read: Rule::Allow, write: Rule::Allow, network: Rule::Ask, execute: Rule::Ask, yolo: false, reviewed: true };
 
     /// The rules an approvals setting stands for.
     pub fn for_approvals(a: byob_types::config::Approvals) -> Self {
@@ -45,7 +53,8 @@ impl Policy {
             Approvals::AllowEdits => Self { write: Rule::Allow, ..Self::default() },
             Approvals::AllowAll => Self::ALLOW_ALL,
             Approvals::Yolo => Self::YOLO,
-            Approvals::ReadOnly => Self { read: Rule::Allow, write: Rule::Deny, network: Rule::Deny, execute: Rule::Deny, yolo: false },
+            Approvals::Reviewed => Self::REVIEWED,
+            Approvals::ReadOnly => Self { read: Rule::Allow, write: Rule::Deny, network: Rule::Deny, execute: Rule::Deny, ..Self::default() },
         }
     }
 
@@ -100,7 +109,7 @@ mod tests {
 
     #[test]
     fn questions_skip_grants_and_must_confirm_calls_always_ask() {
-        let all = Policy { read: Rule::Allow, write: Rule::Allow, network: Rule::Allow, execute: Rule::Allow, yolo: false };
+        let all = Policy { read: Rule::Allow, write: Rule::Allow, network: Rule::Allow, execute: Rule::Allow, yolo: false, reviewed: false };
         // --auto-approve answers ordinary questions, never must-confirm ones.
         assert_eq!(decide_ask(&all, false, ToolAccess::Execute, Some(false)), Gate::Allow);
         assert_eq!(decide_ask(&all, true, ToolAccess::Execute, Some(true)), Gate::Ask);

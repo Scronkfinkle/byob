@@ -188,6 +188,8 @@ pub struct LayerEditor {
     /// Leave out "default" / "from global settings" beside each control (its select
     /// already says "Default · …"); Reset still shows where this level sets one.
     pub quiet: bool,
+    /// The engine has the Reviewed approvals mode (cap `reviewed_approvals`): offer it.
+    pub reviewed: bool,
 }
 
 impl LayerEditor {
@@ -207,6 +209,7 @@ impl LayerEditor {
             label_w: 0.0,
             profiles: None,
             quiet: false,
+            reviewed: false,
         }
     }
 
@@ -395,7 +398,7 @@ impl LayerEditor {
                     let shown = |a: Option<Approvals>| a.map_or_else(|| inherit(e.approvals.value.label()), |a| a.label().to_owned());
                     crate::form::combo(("approvals", level)).selected_text(shown(v)).show_ui(ui, |ui| {
                         ui.selectable_value(&mut v, None, shown(None));
-                        for a in Approvals::ALL {
+                        for a in Approvals::ALL.into_iter().filter(|a| *a != Approvals::Reviewed || self.reviewed) {
                             ui.selectable_value(&mut v, Some(a), a.label());
                         }
                     });
@@ -1980,6 +1983,8 @@ pub struct WorkspaceUi {
     /// Counts openings, so a window opened again starts at its usual place (a window keeps
     /// where it was dragged only while it stays open).
     opens: u64,
+    /// The engine has the Reviewed approvals mode ([`LayerEditor::reviewed`]).
+    reviewed: bool,
 }
 
 impl Default for WorkspaceUi {
@@ -1993,11 +1998,24 @@ impl Default for WorkspaceUi {
             defaults: LayerEditor::new(ConfigScope::Global),
             profiles: None,
             opens: 0,
+            reviewed: false,
         }
     }
 }
 
 impl WorkspaceUi {
+    /// Whether the engine has the Reviewed approvals mode: every editor offers it then.
+    pub fn set_reviewed(&mut self, on: bool) {
+        self.reviewed = on;
+        self.defaults.reviewed = on;
+        if let Some(w) = &mut self.window {
+            w.editor.reviewed = on;
+        }
+        if let Some(c) = &mut self.chat {
+            c.reviewed = on;
+        }
+    }
+
     /// The engine's profiles changed: every editor's model picker shows them.
     pub fn set_profiles(&mut self, list: &ProfileList) {
         self.profiles = Some(list.clone());
@@ -2085,6 +2103,7 @@ impl WorkspaceUi {
     pub fn open_settings(&mut self, id: &str, remove: bool) {
         let mut w = WorkspaceWindow::new(id, remove);
         w.editor.profiles.clone_from(&self.profiles);
+        w.editor.reviewed = self.reviewed;
         self.window = Some(w);
         self.opens += 1;
     }
@@ -2107,6 +2126,7 @@ impl WorkspaceUi {
             None => {
                 let mut e = LayerEditor::new(ConfigScope::Chat);
                 e.profiles.clone_from(&self.profiles);
+                e.reviewed = self.reviewed;
                 Some(e)
             }
         };

@@ -183,7 +183,15 @@ impl Engine {
                     self.update_child_step(id, parent, step);
                 }
             }
-            turn::TurnEvent::Gate { id, step, reply } => self.gate(id, step, reply, Some(parent)),
+            turn::TurnEvent::Gate { id, step, reply, reviewable } => self.gate(id, step, reply, Some(parent), reviewable),
+            // The reviewer reviewed a subagent's call: counted with the subagents' use.
+            turn::TurnEvent::Spent { id, prompt, completion } => {
+                let Some(chat) = self.turns.get(&id).map(|t| t.chat.clone()) else { return };
+                if let Some(live) = self.live.get_mut(&chat) {
+                    live.tally.agent_call(prompt, completion);
+                }
+                self.send_usage(&chat);
+            }
             // A subagent's file changes belong to the reply that delegated: one undo for all.
             turn::TurnEvent::Undo { id, ops, complete } => self.add_undo(id, ops, complete),
             turn::TurnEvent::Usage { id, prompt, completion, .. } => {

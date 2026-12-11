@@ -21,7 +21,10 @@
 //!                             environments for this run only; system-wide installs still ask
 //!     --yolo                  never ask, for this run: like --auto-approve, and what a person is
 //!                             normally asked to confirm runs too (system-wide installs included)
-//!     --dev-tools             offer trivial test tools (get_time, set_reminder)
+//!     --reviewed              Reviewed approvals for this run: reads and edits run; a reviewer
+//!                             model (the `reviewer` role, else `utility`, else the chat's) okays
+//!                             the rest, and what it doesn't approve asks you
+//!     --dev-tools            offer trivial test tools (get_time, set_reminder)
 //!     --storage KIND          sqlite | folder: chat storage for this run (default: settings.json `storage`)
 //!     --chats-folder DIR      root of the folder storage (default: settings.json `chats_folder`,
 //!                             else <data>/chats-folder)
@@ -118,6 +121,8 @@ struct Args {
     /// Allow every tool call without asking (scripted test runs).
     auto_approve: bool,
     yolo: bool,
+    /// Reviewed approvals for this run (`--reviewed`).
+    reviewed: bool,
     plugins: Vec<PathBuf>,
     theme: Option<String>,
     backdrop: Option<String>,
@@ -138,7 +143,7 @@ struct Args {
     help: bool,
 }
 
-const USAGE: &str = "usage: byob [--serve [ADDR] | --headless [ADDR]] [--background] [--run-routine NAME] [--web-dir DIR] [--allow-user LOGIN]... [--inference-url URL] [--model NAME] [--workspace DIR] [--storage sqlite|folder] [--chats-folder DIR] [--export-chats-to sqlite|folder] [--plugin DIR]... [--auto-approve | --yolo] [--dev-tools] [--theme system|dark|light|THEME] [--backdrop FILE|off] [--arrangement docked|floating|focus] [--look KEY=VALUE]...";
+const USAGE: &str = "usage: byob [--serve [ADDR] | --headless [ADDR]] [--background] [--run-routine NAME] [--web-dir DIR] [--allow-user LOGIN]... [--inference-url URL] [--model NAME] [--workspace DIR] [--storage sqlite|folder] [--chats-folder DIR] [--export-chats-to sqlite|folder] [--plugin DIR]... [--auto-approve | --reviewed | --yolo] [--dev-tools] [--theme system|dark|light|THEME] [--backdrop FILE|off] [--arrangement docked|floating|focus] [--look KEY=VALUE]...";
 
 fn storage_kind(flag: &str, v: Option<String>) -> Result<StorageKind, String> {
     match v.as_deref() {
@@ -180,6 +185,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         dev_tools: false,
         auto_approve: false,
         yolo: false,
+        reviewed: false,
         plugins: Vec::new(),
         theme: None,
         backdrop: None,
@@ -225,6 +231,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--dev-tools" => args.dev_tools = true,
             "--auto-approve" => args.auto_approve = true,
             "--yolo" => args.yolo = true,
+            "--reviewed" => args.reviewed = true,
             "--plugin" => args.plugins.push(it.next().ok_or("--plugin needs a folder")?.into()),
             "--theme" => {
                 // Checked once the themes folder is loaded (user themes count too).
@@ -609,6 +616,10 @@ fn run() -> Result<(), String> {
         log::warn!("--auto-approve: every tool call runs without asking");
         config.policy = Some(byob_agent::Policy::ALLOW_ALL);
     }
+    if args.reviewed {
+        log::warn!("--reviewed: a reviewer model okays tool calls that would ask; what it doesn't approve still asks");
+        config.policy = Some(byob_agent::Policy::REVIEWED);
+    }
     if args.yolo {
         log::warn!("--yolo: nothing asks; every tool call runs, also what a person is normally asked to confirm");
         config.policy = Some(byob_agent::Policy::YOLO);
@@ -941,7 +952,8 @@ mod tests {
         assert!(parse_args_from(argv(&["--dev-tools", "-h"])).is_ok_and(|a| a.help));
         assert!(parse_args_from(argv(&["--dev-tools"])).is_ok_and(|a| !a.help && a.dev_tools));
         assert!(parse_args_from(argv(&["--nope"])).is_err());
-        for flag in ["--backdrop", "--arrangement", "--look", "--theme", "--yolo"] {
+        assert!(parse_args_from(argv(&["--reviewed"])).is_ok_and(|a| a.reviewed && !a.yolo));
+        for flag in ["--backdrop", "--arrangement", "--look", "--theme", "--yolo", "--reviewed"] {
             assert!(USAGE.contains(flag), "{flag} is in the usage");
         }
     }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use byob_llm::{ChatMessage, StreamEvent};
 use byob_protocol::{
-    ArtifactRef, ChatSummary, Delegation, DelegationState, Entry, EntryRole, FileChange, MediaKind, MediaRef, PluginCard, Step, StepStatus, ToolAccess,
+    ArtifactRef, ChatSummary, Delegation, DelegationState, Entry, EntryRole, FileChange, MediaKind, MediaRef, PluginCard, Review, Step, StepStatus, ToolAccess,
     TurnStats, View,
 };
 use byob_store::{AgentRun, Chat, MessageStats, NewStep, Role, StepAccess, StepChange, StepResult, StoredMessage};
@@ -133,11 +133,12 @@ pub fn store_attachments(attachments: &[MediaRef], previews: &BTreeMap<String, S
 /// A stored step for display. A step without a result was cut off when byob stopped.
 fn step(s: byob_store::Step, step_ids: &AtomicU64) -> Step {
     let (summary, at) = step_args(&s.args);
-    let (status, detail, changes, views) = match s.result {
-        None => (StepStatus::Failed, "interrupted".to_owned(), Vec::new(), Vec::new()),
+    let (status, detail, changes, views, review) = match s.result {
+        None => (StepStatus::Failed, "interrupted".to_owned(), Vec::new(), Vec::new(), None),
         Some(r) => {
             let status = if r.failed { StepStatus::Failed } else { StepStatus::Done };
-            (status, one_line(&r.output, DETAIL_CHARS), r.changes.iter().map(from_change).collect(), stored_views(r.card))
+            let review = stored_review(r.card.as_ref());
+            (status, one_line(&r.output, DETAIL_CHARS), r.changes.iter().map(from_change).collect(), stored_views(r.card), review)
         }
     };
     let detail = if detail.is_empty() { summary } else { detail };
@@ -156,7 +157,29 @@ fn step(s: byob_store::Step, step_ids: &AtomicU64) -> Step {
         delegation: None,
         ask: None,
         views,
+        review,
     }
+}
+
+/// The reviewer's verdict kept with a step (Reviewed approvals): an item `{"review": …}` of
+/// its stored card array, which builds without it skip (it isn't a view).
+fn stored_review(card: Option<&Value>) -> Option<Review> {
+    let item = card?.as_array()?.iter().find_map(|v| v.get("review"))?;
+    let mut r: Review = serde_json::from_value(item.clone()).ok()?;
+    r.reason = one_line(&r.reason, byob_protocol::review::MAX_REVIEW_REASON_CHARS);
+    Some(r)
+}
+
+/// What a step keeps beside it: its views, then the reviewer's verdict (see [`stored_review`]).
+fn stored_card(step: &Step) -> Option<Value> {
+    if step.views.is_empty() && step.review.is_none() {
+        return None;
+    }
+    let mut items: Vec<Value> = step.views.iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
+    if let Some(r) = &step.review {
+        items.push(json!({ "review": r }));
+    }
+    Some(Value::Array(items))
 }
 
 /// The views a step showed, from its stored card: an array of views (since protocol 13), or
@@ -241,7 +264,7 @@ pub fn step_result(step: &Step) -> StepResult {
         output: step.detail.clone(),
         failed: step.status != StepStatus::Done,
         changes: step.changes.iter().filter_map(to_change).collect(),
-        card: if step.views.is_empty() { None } else { serde_json::to_value(&step.views).ok() },
+        card: stored_card(step),
         title: Some(step.title.clone()),
     }
 }
@@ -425,6 +448,7 @@ mod tests {
             artifacts: vec![],
             delegation: None,
             ask: None,
+            review: None,
             views: vec![
                 View::of(&card),
                 // A plugin's view this build has no renderer for: kept as it is.
@@ -490,6 +514,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            review: None,
         };
         let new = new_step(&s);
         let stored = byob_store::Step {
@@ -505,5 +530,47 @@ mod tests {
         assert_eq!(back, Step { id: 7, ..s });
         let cut = step(byob_store::Step { result: None, args: Value::String("raw".into()), ..stored }, &AtomicU64::new(0));
         assert_eq!((cut.status, cut.detail.as_str(), cut.at), (StepStatus::Failed, "interrupted", 0));
+    }
+
+    /// The reviewer's verdict is kept with the step's card, beside its views, and a build
+    /// that reads views only skips it.
+    #[test]
+    fn reviews_are_kept_with_the_step() {
+        let review = Review { decision: byob_protocol::ReviewDecision::Approve, reason: "builds the project".into() };
+        let view = View { kind: "x.y".into(), v: 1, data: json!({}), fallback: "card".into(), owner: None };
+        for views in [vec![], vec![view]] {
+            let s = Step {
+                id: 1,
+                tool: "run_command".into(),
+                title: "Ran cargo build".into(),
+                access: ToolAccess::Execute,
+                status: StepStatus::Done,
+                detail: "ok".into(),
+                changes: vec![],
+                at: 0,
+                preview: None,
+                media: vec![],
+                artifacts: vec![],
+                delegation: None,
+                ask: None,
+                views,
+                review: Some(review.clone()),
+            };
+            let new = new_step(&s);
+            let result = step_result(&s);
+            let card = result.card.clone();
+            let stored = byob_store::Step {
+                message_id: byob_store::MessageId(3),
+                seq: 1,
+                tool: new.tool,
+                title: new.title,
+                access: new.access,
+                args: new.args,
+                result: Some(result),
+            };
+            assert_eq!(step(stored, &AtomicU64::new(7)), Step { id: 7, ..s.clone() });
+            // Older builds read the card as views only.
+            assert_eq!(stored_views(card), s.views);
+        }
     }
 }

@@ -129,10 +129,15 @@ pub enum Approvals {
     /// Never asks: every call runs, also those a person is normally asked to confirm
     /// (questions the model asks you still come to you).
     Yolo,
+    /// Reads and file edits run; network calls, commands and calls a person must confirm
+    /// go to a reviewer model first (the `reviewer` model role): what it approves runs, the
+    /// rest asks as usual, showing its reason. (Protocol 13.25, engine cap
+    /// `reviewed_approvals`; older builds read it as unset.)
+    Reviewed,
 }
 
 impl Approvals {
-    pub const ALL: [Self; 5] = [Self::Ask, Self::AllowEdits, Self::AllowAll, Self::Yolo, Self::ReadOnly];
+    pub const ALL: [Self; 6] = [Self::Ask, Self::AllowEdits, Self::AllowAll, Self::Reviewed, Self::Yolo, Self::ReadOnly];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -140,6 +145,7 @@ impl Approvals {
             Self::AllowEdits => "Edit freely",
             Self::AllowAll => "Work freely",
             Self::ReadOnly => "Read only",
+            Self::Reviewed => "Reviewed",
             Self::Yolo => "Never ask",
         }
     }
@@ -781,6 +787,19 @@ mod tests {
         let e = resolve(Levels { chat: Some(&c), ..Default::default() }, Keys::default(), forced);
         assert_eq!(e.approvals, Sourced { value: Approvals::AllowAll, from: Level::Flag });
         assert_eq!(e.tool_mode, Sourced { value: ToolMode::Prompt, from: Level::Flag });
+    }
+
+    /// Reviewed is stored by name; an older build reading it (or this one reading a mode
+    /// from a newer build) skips the value instead of failing the whole layer.
+    #[test]
+    fn reviewed_is_stored_by_name_and_unknown_modes_are_skipped() {
+        let l = layer(|l| l.approvals = Some(Approvals::Reviewed));
+        let json = serde_json::to_value(&l).unwrap();
+        assert_eq!(json["approvals"], "reviewed");
+        assert_eq!(serde_json::from_value::<Layer>(json).unwrap().approvals, Some(Approvals::Reviewed));
+        let newer: Layer = serde_json::from_value(serde_json::json!({"approvals": "something_new"})).unwrap();
+        assert_eq!(newer.approvals, None);
+        assert!(Approvals::ALL.contains(&Approvals::Reviewed));
     }
 
     #[test]

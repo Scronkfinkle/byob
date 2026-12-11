@@ -793,6 +793,8 @@ impl ByobApp {
                     let sites = self.engine_has(byob_protocol::sites::CAP_VIEW_SITES);
                     self.plugins.sites.set_enabled(sites);
                     self.artifacts.set_views_enabled(sites);
+                    let reviewed = self.engine_has(byob_protocol::CAP_REVIEWED);
+                    self.workspaces.set_reviewed(reviewed);
                 }
                 // No client-side plugin handlers yet.
                 ServerMsg::Plugin { plugin, .. } => self.skip(format!("messages from plugin {plugin:?}")),
@@ -2770,6 +2772,53 @@ mod app_tests {
             _ => None,
         });
         assert_eq!(set, Some(Some(Approvals::AllowEdits)), "{sent:?}");
+    }
+
+    /// With an engine that has it, the mode menu offers Reviewed after "Work freely" (5
+    /// picks it, its line says what it does); an older engine's menu goes on to Never ask.
+    #[test]
+    fn the_mode_menu_offers_reviewed_when_the_engine_has_it() {
+        use byob_protocol::workspace::{Approvals, Layer};
+        let pick_fifth = |welcome: Option<byob_protocol::Welcome>| {
+            let fake = Fake::default();
+            if let Some(w) = welcome {
+                fake.inbox.lock().unwrap().push(ServerMsg::Welcome(w));
+            }
+            let mut app = crowded_with(fake.clone());
+            let view = crate::workspace::tests::view(byob_protocol::ConfigScope::Chat, Layer::default(), None);
+            let ctx = egui::Context::default();
+            frame(&ctx, &mut app, 1000.0);
+            fake.inbox.lock().unwrap().push(ServerMsg::Config(Box::new(view)));
+            for _ in 0..3 {
+                frame(&ctx, &mut app, 1000.0);
+            }
+            let chip = app.composer_rects.mode.center();
+            click(&ctx, &mut app, 1000.0, chip);
+            let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)));
+            // What the open menu shows.
+            let out = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| app.ui(ui));
+            fn texts(shape: &egui::Shape, out: &mut String) {
+                match shape {
+                    egui::Shape::Text(t) => out.push_str(&format!("{}\n", t.galley.text())),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                    _ => {}
+                }
+            }
+            let mut shown = String::new();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut shown));
+            let five = egui::Event::Key { key: egui::Key::Num5, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen, events: vec![five], ..Default::default() }, |ui| app.ui(ui));
+            out.textures_delta.clear();
+            let sent = fake.sent.lock().unwrap();
+            let set = sent.iter().find_map(|m| match m {
+                ClientMsg::SetConfig { scope: byob_protocol::ConfigScope::Chat, layer, .. } => layer.approvals,
+                _ => None,
+            });
+            (set, shown.contains("A reviewer model okays commands, else asks you"))
+        };
+        assert_eq!(pick_fifth(Some(byob_protocol::version::Welcome::current())), (Some(Approvals::Reviewed), true));
+        let old = byob_protocol::Welcome { protocol: byob_protocol::PROTOCOL_MAJOR, minor: 24, caps: vec![] };
+        assert_eq!(pick_fifth(Some(old)), (Some(Approvals::Yolo), false));
     }
 
     /// The mic starts listening, a second click ends it, and the row then says speech to text

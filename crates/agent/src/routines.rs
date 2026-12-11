@@ -129,7 +129,7 @@ pub(crate) fn next_due(r: &Routine, last: Option<i64>) -> Option<i64> {
 pub fn run_policy(allowed: Approvals) -> Policy {
     let p = Policy::for_approvals(allowed);
     let ask = |r: Rule| if r == Rule::Deny { Rule::Ask } else { r };
-    Policy { read: ask(p.read), write: ask(p.write), network: ask(p.network), execute: ask(p.execute), yolo: p.yolo }
+    Policy { read: ask(p.read), write: ask(p.write), network: ask(p.network), execute: ask(p.execute), ..p }
 }
 
 /// What a routine may do, in words (the creation card's "Can:").
@@ -139,6 +139,7 @@ pub fn allowed_words(a: Approvals) -> &'static str {
         Approvals::Ask => "read files and the web. Changing files, running commands and sending things wait for you.",
         Approvals::AllowEdits => "read and change files, and read the web. Running commands and sending things wait for you.",
         Approvals::AllowAll => "do anything without asking, except what always needs a person (like sending email).",
+        Approvals::Reviewed => "read and change files. A reviewer model checks commands, sending things and the like; what it doesn't approve waits for you.",
         Approvals::Yolo => "do anything without asking, even what normally always needs a person.",
     }
 }

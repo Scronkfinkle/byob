@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use byob_llm::{ChatMessage, LlmError, StreamEvent, ToolCall, ToolCallFilter, Usage, toolprompt};
-use byob_protocol::{Ask, Choice, FileChange, Step, StepStatus, ToolAccess, TurnStats, View};
+use byob_protocol::{Ask, Choice, FileChange, Review, ReviewDecision, Step, StepStatus, ToolAccess, TurnStats, View};
 use byob_tools::{Access, Answer, Asker, Journal, Question, Registry, Tool, ToolContext, ToolOutput, UndoOp, UserQuestion, UserReply};
 use serde_json::Value;
 
@@ -81,6 +81,9 @@ pub enum Verdict {
     Answered(bool),
     /// A person answered a question card (`Ask::choice`) with this text.
     Replied(String),
+    /// Reviewed approvals: ask this reviewer first, then gate again with its verdict on
+    /// the step ([`Step::review`]). Only sent for a gate that said it can be reviewed.
+    Review(Box<crate::review::Reviewer>),
 }
 
 impl Verdict {
@@ -90,6 +93,8 @@ impl Verdict {
             Self::Allow | Self::Answered(true) | Self::Replied(_) => None,
             Self::Deny(reason) => Some(reason.clone()),
             Self::Answered(false) => Some(USER_SAID_NO.into()),
+            // Not decided yet: nothing runs on it.
+            Self::Review(_) => Some("it wasn't reviewed".into()),
         }
     }
 }
@@ -108,11 +113,21 @@ pub enum TurnEvent {
         step: Step,
     },
     /// Ask the engine whether `step` may run. The engine answers on `reply`, at once or
-    /// after a client answers the approval card. Dropping `reply` means deny.
+    /// after a client answers the approval card. Dropping `reply` means deny. `reviewable`:
+    /// the turn can have the call reviewed ([`Verdict::Review`]); questions a tool asks
+    /// while running can't.
     Gate {
         id: u64,
         step: Step,
         reply: Sender<Verdict>,
+        reviewable: bool,
+    },
+    /// A helper model request of entry `id` finished (the reviewer's): its tokens count
+    /// toward the chat's use; the context is unchanged.
+    Spent {
+        id: u64,
+        prompt: u64,
+        completion: u64,
     },
     Finished {
         id: u64,
@@ -1113,6 +1128,7 @@ impl Turn {
             delegation: None,
             ask,
             views: vec![],
+            review: None,
         };
         self.emit(TurnEvent::Step { id: self.s.entry, step: step.clone() });
         // Plugins first (they may change the arguments, decide, or ask), then the gate.
@@ -1137,10 +1153,11 @@ impl Turn {
                 let text = if message.is_empty() { "A plugin asks you to confirm this call.".to_owned() } else { prefix(&message, MAX_ASK_TEXT).to_owned() };
                 let warning = step.ask.take().and_then(|a| a.warning);
                 step.ask = Some(Box::new(Ask { text, warning, always: true, choice: None, card: None }));
-                self.confirm_gate(&mut step, &args)
+                // A plugin asked for a person: no reviewer answers it.
+                self.confirm_gate(&mut step, &args, false)
             }
-            Decision::Allow | Decision::Continue if step.ask.as_ref().is_some_and(|a| a.always) => self.confirm_gate(&mut step, &args),
-            Decision::Allow | Decision::Continue => self.gate(&step),
+            Decision::Allow | Decision::Continue if step.ask.as_ref().is_some_and(|a| a.always) => self.confirm_gate(&mut step, &args, true),
+            Decision::Allow | Decision::Continue => self.gate(&mut step, Some(&args)),
         };
         if let Some(reason) = verdict.denied() {
             step.status = StepStatus::Denied;
@@ -1294,10 +1311,12 @@ impl Turn {
     /// rather than approved unread. Tools with their own preview (a diff) keep it; a tool's
     /// own account in words (an args preview that isn't the default one, like a routine's
     /// "When: Every day at 8:00 AM") comes first, above the arguments in full.
-    fn confirm_gate(&self, step: &mut Step, args: &Value) -> Verdict {
+    /// `reviewable`: in the Reviewed mode the reviewer may answer it.
+    fn confirm_gate(&mut self, step: &mut Step, args: &Value, reviewable: bool) -> Verdict {
+        let review = reviewable.then_some(args);
         // The tool's own card says it all, in words a person reads (see `Tool::card`).
         if step.ask.as_ref().is_some_and(|a| a.card.is_some()) {
-            return self.gate(step);
+            return self.gate(step, review);
         }
         if matches!(step.preview, None | Some(byob_protocol::Preview::Args { .. })) {
             let default = Some(crate::steps::bound_preview(byob_tools::preview::args(args)));
@@ -1323,14 +1342,62 @@ impl Turn {
                 }
             }
         }
-        self.gate(step)
+        self.gate(step, review)
     }
 
-    /// Ask the engine for permission; blocks until answered or the turn is cancelled.
-    fn gate(&self, step: &Step) -> Verdict {
+    /// Ask the engine for permission; blocks until answered or the turn is cancelled. With
+    /// `args` (the call's arguments) the call may be reviewed: if the engine says so, the
+    /// reviewer model is asked here first; an approval runs the call ("Reviewed: …" on the
+    /// step), anything else asks the user, the card showing the reviewer's reason.
+    fn gate(&mut self, step: &mut Step, args: Option<&Value>) -> Verdict {
+        let verdict = self.ask_engine(step, args.is_some());
+        let Verdict::Review(by) = verdict else { return verdict };
+        let review = match args {
+            Some(args) => match self.review(&by, step, args) {
+                Some(r) => r,
+                None => return Verdict::Deny("stopped".into()),
+            },
+            None => Review { decision: ReviewDecision::Failed, reason: "this call can't be reviewed".into() },
+        };
+        let approved = review.approved();
+        step.review = Some(review);
+        if approved {
+            self.emit(TurnEvent::Step { id: self.s.entry, step: step.clone() });
+            return Verdict::Allow;
+        }
+        self.ask_engine(step, false)
+    }
+
+    fn ask_engine(&self, step: &Step, reviewable: bool) -> Verdict {
         let (reply, answer) = channel();
-        self.emit(TurnEvent::Gate { id: self.s.entry, step: step.clone(), reply });
+        self.emit(TurnEvent::Gate { id: self.s.entry, step: step.clone(), reply, reviewable });
         wait_verdict(&answer, &self.s.cancel)
+    }
+
+    /// Have `by` review the call of `step`. `None`: the turn was stopped meanwhile.
+    fn review(&mut self, by: &crate::review::Reviewer, step: &Step, args: &Value) -> Option<Review> {
+        let request = crate::review::latest_request(&self.s.history);
+        let call = crate::review::Call {
+            tool: &step.tool,
+            access: step.access,
+            args,
+            workspace: self.s.workspace.as_path(),
+            warning: step.ask.as_ref().and_then(|a| a.warning.as_deref()),
+            request: &request,
+            recent: &self.messages,
+        };
+        let (outcome, usage) = crate::review::review(by, &call, &self.s.cancel);
+        if usage.prompt_tokens > 0 || usage.completion_tokens > 0 {
+            // In the reply's stats too, so a reloaded chat counts it (as automatic
+            // compactions are).
+            self.add_usage(usage.prompt_tokens, usage.completion_tokens);
+            self.model_calls = self.model_calls.saturating_add(1);
+            self.emit(TurnEvent::Spent { id: self.s.entry, prompt: usage.prompt_tokens, completion: usage.completion_tokens });
+        }
+        match outcome {
+            crate::review::Outcome::Done(r) => Some(r),
+            crate::review::Outcome::Stopped => None,
+        }
     }
 
     /// A call the reply was cut off in (at the output limit): not run; the model is told
@@ -1364,6 +1431,7 @@ impl Turn {
             delegation: None,
             ask: None,
             views: vec![],
+            review: None,
         };
         self.emit(TurnEvent::Step { id: self.s.entry, step });
     }
@@ -1478,15 +1546,16 @@ impl Asker for TurnAsker {
                 delegation: None,
                 ask,
                 views: vec![],
+                review: None,
             },
         };
         emit_to(&self.inbox, self.child, TurnEvent::Step { id: self.entry, step: step.clone() });
         let (reply, answer) = channel();
-        emit_to(&self.inbox, self.child, TurnEvent::Gate { id: self.entry, step: step.clone(), reply });
+        emit_to(&self.inbox, self.child, TurnEvent::Gate { id: self.entry, step: step.clone(), reply, reviewable: false });
         let verdict = wait_verdict(&answer, &self.cancel);
         let answer = match &verdict {
             Verdict::Allow => Answer::AutoYes,
-            Verdict::Deny(_) => Answer::AutoNo,
+            Verdict::Deny(_) | Verdict::Review(_) => Answer::AutoNo,
             Verdict::Answered(true) | Verdict::Replied(_) => Answer::Yes,
             Verdict::Answered(false) => Answer::No,
         };
@@ -1530,17 +1599,18 @@ impl Asker for TurnAsker {
                 card: None,
             })),
             views: vec![],
+            review: None,
         };
         emit_to(&self.inbox, self.child, TurnEvent::Step { id: self.entry, step: step.clone() });
         let (reply, answer) = channel();
-        emit_to(&self.inbox, self.child, TurnEvent::Gate { id: self.entry, step: step.clone(), reply });
+        emit_to(&self.inbox, self.child, TurnEvent::Gate { id: self.entry, step: step.clone(), reply, reviewable: false });
         let verdict = wait_verdict(&answer, &self.cancel);
         let reply = match verdict {
             Verdict::Replied(text) => UserReply::Answered(text),
             // An older client's Allow: no text to give.
             Verdict::Answered(true) | Verdict::Allow => UserReply::Answered(String::new()),
             Verdict::Answered(false) => UserReply::Skipped,
-            Verdict::Deny(_) => UserReply::NoOne,
+            Verdict::Deny(_) | Verdict::Review(_) => UserReply::NoOne,
         };
         match &reply {
             UserReply::Answered(text) => {

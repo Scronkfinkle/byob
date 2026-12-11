@@ -155,6 +155,7 @@ fn a_busy_replys_details_can_each_be_hidden() {
         delegation: None,
         ask: None,
         views: vec![],
+        review: None,
     };
     let busy = || {
         let stats = byob_protocol::TurnStats { prompt_tokens: 10, completion_tokens: 5, elapsed_ms: 1000, model_calls: 1, context_tokens: 0 };

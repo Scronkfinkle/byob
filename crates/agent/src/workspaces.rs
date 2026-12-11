@@ -465,6 +465,17 @@ impl Engine {
         }
     }
 
+    /// Who reviews calls in the Reviewed approvals mode: the `reviewer` model role, else the
+    /// `utility` one, else the chat's own model (`chat`).
+    pub(crate) fn reviewer(&self, chat: &byob_llm::Client) -> crate::review::Reviewer {
+        use byob_types::profile::{ROLE_REVIEWER, ROLE_UTILITY};
+        let role = [ROLE_REVIEWER, ROLE_UTILITY].into_iter().find_map(|role| {
+            let config = self.models.get(role)?;
+            byob_llm::Client::new(config.clone()).map_err(|e| log::warn!("model role {role}: {e}")).ok()
+        });
+        crate::review::Reviewer { llm: role.unwrap_or_else(|| chat.clone()), timeout: self.review_timeout }
+    }
+
     /// The prompt parts of `chat`'s last turn (byob's defaults before its first).
     pub(crate) fn chat_prompt(&self, chat: &str) -> crate::ChatPrompt {
         self.chat_prompts.get(chat).cloned().unwrap_or_else(|| crate::ChatPrompt { hooks: self.default_hooks.clone(), compaction: true, ..Default::default() })
@@ -741,7 +752,15 @@ impl Engine {
 
     pub(crate) fn send_config(&mut self, client: ClientId, scope: ConfigScope) {
         match self.view(client, &scope) {
-            Ok(v) => self.send_to(client, ServerMsg::Config(Box::new(v))),
+            Ok(mut v) => {
+                // A client older than the Reviewed mode can't read it in `effective` (its own
+                // layer skips unknown modes by itself): it shows the closest, Ask.
+                let knows = self.clients.get(&client).is_some_and(|c| c.caps.iter().any(|c| c == byob_protocol::CAP_REVIEWED));
+                if !knows && v.effective.approvals.value == byob_types::config::Approvals::Reviewed {
+                    v.effective.approvals.value = byob_types::config::Approvals::Ask;
+                }
+                self.send_to(client, ServerMsg::Config(Box::new(v)));
+            }
             Err(e) => self.notice(client, e),
         }
     }

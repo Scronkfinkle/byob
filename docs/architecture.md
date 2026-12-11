@@ -1432,7 +1432,7 @@ usage meter, the header (`EngineState.chat_endpoint`), the environment of `run_c
 |---|---|---|---|
 | Endpoint: URL + model (+ key, engine-side) | `inference` | ✓ | ✓ |
 | Tool calling (auto / native / prompt) | `tool_mode` | ✓ | ✓ |
-| Approvals (ask / allow edits / allow all / read only) | `approvals` | ✓ | ✓ |
+| Approvals (ask / allow edits / allow all / reviewed / yolo / read only) | `approvals` | ✓ | ✓ |
 | Compaction (on/off, threshold %) | `compaction` | ✓ | ✓ |
 | Subagents on/off | `subagents.enabled` | ✓ | ✓ |
 | Subagent model (a profile) | `roles.subagents` | ✓ | ✓ |
@@ -1449,8 +1449,25 @@ usage meter, the header (`EngineState.chat_endpoint`), the environment of `run_c
 - **Global only**: theme, storage, plugin folders, server options, container runtime, the
   workspaces folder (`workspaces_root`, default `~/byob-workspaces`), model roles, subagent
   limits and slots (one engine-wide semaphore, so not per chat).
-- **Testing flags beat every level** for the run: `--auto-approve`, `--tool-mode`; and
-  `--inference-url` / `--model` stand in for the global endpoint.
+- **Testing flags beat every level** for the run: `--auto-approve`, `--reviewed`, `--yolo`,
+  `--tool-mode`; and `--inference-url` / `--model` stand in for the global endpoint.
+- **Reviewed approvals** (`approvals: "reviewed"`, `Policy::REVIEWED`, protocol 13.25, cap
+  `reviewed_approvals`): reads and file edits run; a call that would show an approval card
+  (network, commands, must-confirm calls) goes to a reviewer model first: the `reviewer`
+  role, else `utility`, else the chat's own model (`byob-agent::review`). The engine answers
+  such a gate with `Verdict::Review`; the turn thread asks the reviewer (strict system
+  prompt; the tool, access, workspace, capped arguments, the user's latest request and the
+  last few messages go between random `BEGIN DATA`/`END DATA` markers as data) and reads
+  `{"decision": "approve" | "deny", "reason": …}` defensively (code fences and extra text are
+  fine; any denial, no verdict or an unknown one is not an approval). Approved: the call
+  runs, `Step::review` says "Reviewed: …". Denied, unparseable, an error or past the timeout
+  (`EngineConfig::review_timeout`, 60 s): the ordinary card, showing the reason; nothing runs
+  on a failure. Turned-off levels stay refused unreviewed; grants and reads skip it; a
+  plugin's `ask` and questions tools ask mid-call go to the user. Stopping the turn stops
+  the review. Its tokens count with the reply's (subagents': with theirs); the verdict is
+  stored with the step's card (`{"review": …}`, which older builds skip as a view).
+  Subagents and routine runs follow the mode they inherit. A client without the cap is sent
+  `ask` in `ConfigView::effective`.
 - **Model profiles.** A level may pick a saved model (`Layer::profile`, below); its
   endpoint, key and (when set) tool mode stand in for the level's own.
 - **Environment.** Auto is today's behavior (asked once per folder). Host never uses a

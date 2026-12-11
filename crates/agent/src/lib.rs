@@ -72,6 +72,9 @@ mod profiles;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
+pub mod review;
+#[cfg(test)]
+mod review_tests;
 mod rewind;
 mod routine_tools;
 pub mod routines;
@@ -197,6 +200,9 @@ pub struct EngineConfig {
     pub artifact_types: byob_tools::ArtifactTypes,
     /// What time it is (routines' schedules and approval timeouts); tests move it.
     pub clock: Clock,
+    /// How long the reviewer model may take over one call in the Reviewed approvals mode
+    /// ([`review::DEFAULT_TIMEOUT`]) before the user is asked instead.
+    pub review_timeout: Duration,
 }
 
 impl EngineConfig {
@@ -232,6 +238,7 @@ impl EngineConfig {
             channels: PluginChannels::default(),
             artifact_types: byob_tools::ArtifactTypes::builtin(),
             clock: system_clock(),
+            review_timeout: review::DEFAULT_TIMEOUT,
         }
     }
 }
@@ -729,6 +736,8 @@ struct Engine {
     routines: routines::Routines,
     /// Channels: My phone, paired peers, pairing, deliveries ([`messaging`]).
     messaging: messaging::Messaging,
+    /// See [`EngineConfig::review_timeout`].
+    review_timeout: Duration,
 }
 
 fn run(mut engine: Engine, rx: Receiver<Input>) {
@@ -881,6 +890,7 @@ impl Engine {
             envs: config.envs,
             routines,
             messaging,
+            review_timeout: config.review_timeout,
         };
         engine.rebuild_models();
         engine.check_link();
@@ -1985,8 +1995,10 @@ impl Engine {
         }
     }
 
-    /// A turn (or one of its subagents, `child`) asks whether a step may run.
-    fn gate(&mut self, entry: u64, mut step: Step, reply: Sender<turn::Verdict>, child: Option<u64>) {
+    /// A turn (or one of its subagents, `child`) asks whether a step may run. In the
+    /// Reviewed mode a `reviewable` call that would ask, and that has no review yet, goes
+    /// to the reviewer first (the turn asks it, then gates again with its verdict).
+    fn gate(&mut self, entry: u64, mut step: Step, reply: Sender<turn::Verdict>, child: Option<u64>, reviewable: bool) {
         let Some(run) = self.turns.get(&entry).filter(|t| !t.cancel.load(Ordering::Relaxed)) else {
             let _ = reply.send(turn::Verdict::Deny("stopped".into()));
             return;
@@ -2008,6 +2020,10 @@ impl Engine {
             }
             permissions::Gate::Deny(reason) => {
                 let _ = reply.send(turn::Verdict::Deny(reason));
+            }
+            permissions::Gate::Ask if reviewable && run.policy.reviewed && step.review.is_none() => {
+                let by = self.reviewer(&run.llm);
+                let _ = reply.send(turn::Verdict::Review(Box::new(by)));
             }
             permissions::Gate::Ask => {
                 step.status = StepStatus::Waiting;
@@ -2381,7 +2397,14 @@ impl Engine {
                     self.update_step(id, step);
                 }
             }
-            turn::TurnEvent::Gate { id, step, reply } => self.gate(id, step, reply, None),
+            turn::TurnEvent::Gate { id, step, reply, reviewable } => self.gate(id, step, reply, None, reviewable),
+            turn::TurnEvent::Spent { id, prompt, completion } => {
+                let Some(chat) = self.turns.get(&id).map(|t| t.chat.clone()) else { return };
+                if let Some(live) = self.live.get_mut(&chat) {
+                    live.tally.helper_call(prompt, completion);
+                }
+                self.send_usage(&chat);
+            }
             turn::TurnEvent::Undo { id, ops, complete } => self.add_undo(id, ops, complete),
             turn::TurnEvent::Finished { id, error, stats } => self.finish_turn(id, error, stats),
             turn::TurnEvent::Usage { id, prompt, completion, context, estimated } => {

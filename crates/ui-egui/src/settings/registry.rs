@@ -22,7 +22,7 @@ macro_rules! keys {
 }
 
 keys! {
-    ModelList, VisionRole, SubagentRole, UtilityRole,
+    ModelList, VisionRole, SubagentRole, UtilityRole, ReviewerRole,
     Instructions, Approvals, ToolCalls, Subagents, Compaction, ModelImages, ToolCalling, WorkspaceSettings,
     Phone, PluginList,
     Mode, ThemePair, Accent, Background, Foreground, Font, Radius, ChartColors, MessageLayout, UserBubble, ReplyBubble, BubblePadding, LineSpacing, ShownPreset, ShownList, ThinkingSize, Controls, Backdrop, Glass, Frost, PanelGap, Arrangement, ImportTheme, ExportTheme, ResetLook, ResetAppearance,
@@ -197,6 +197,15 @@ pub static SETTINGS: &[Setting] = &[
         "Titles & summaries",
         "Names chats and writes the summaries that compact them (else the chat's model); a small, fast one will do.",
         "utility title summary compaction small fast role",
+        Row,
+    ),
+    s(
+        Key::ReviewerRole,
+        "reviewer-role",
+        &ROLES,
+        "Reviewer",
+        "In Reviewed mode, okays commands and the like or leaves them to you (unset: the titles model, else the chat's).",
+        "reviewer review reviewed approve approvals permissions judge check commands safety yolo role",
         Row,
     ),
     // Chats: the global layer of the layered settings (settings.json).

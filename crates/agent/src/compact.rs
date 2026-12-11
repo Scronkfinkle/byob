@@ -589,6 +589,14 @@ impl Tally {
         self.last_prompt = prompt;
         self.last_completion = completion;
     }
+
+    /// A helper model request of a reply finished (the reviewer's): counted with the chat's
+    /// use, but it isn't the chat's latest request.
+    pub fn helper_call(&mut self, prompt: u64, completion: u64) {
+        self.prompt_tokens = self.prompt_tokens.saturating_add(prompt);
+        self.completion_tokens = self.completion_tokens.saturating_add(completion);
+        self.model_calls = self.model_calls.saturating_add(1);
+    }
 }
 
 /// The compaction hook's id (bundled plugin `compaction`, `hooks[].native`).
@@ -781,6 +789,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            review: None,
         };
         stopped.steps = vec![step("Read notes.md", StepStatus::Done), step("Ran `make`", StepStatus::Failed)];
         // Stopped before it wrote or did anything: still there, still saying so.
@@ -834,6 +843,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            review: None,
         }
     }
 

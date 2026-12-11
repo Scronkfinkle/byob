@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use byob_protocol::profiles::{Effort, Params, Profile, ProfileList, ProfileView, ROLE_MAIN, ROLE_SUBAGENTS, ROLE_UTILITY, ROLE_VISION};
+use byob_protocol::profiles::{Effort, Params, Profile, ProfileList, ProfileView, ROLE_MAIN, ROLE_REVIEWER, ROLE_SUBAGENTS, ROLE_UTILITY, ROLE_VISION};
 use byob_protocol::workspace::ToolMode;
 use byob_protocol::{ClientMsg, EngineState, InferenceTest, Link, PRESETS, Preset, ServerMsg};
 use egui::RichText;
@@ -208,6 +208,7 @@ fn role_label(role: &str) -> String {
         ROLE_VISION => "Vision".into(),
         ROLE_SUBAGENTS => "Subagents".into(),
         ROLE_UTILITY => "Titles".into(),
+        ROLE_REVIEWER => "Reviewer".into(),
         other => other.to_owned(),
     }
 }

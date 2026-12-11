@@ -247,6 +247,7 @@ fn the_first_open_card_asks_once_and_not_beside_the_approval_card() {
         delegation: None,
         ask: None,
         views: vec![],
+        review: None,
     };
     entries.push(Entry {
         id: 2,
@@ -290,6 +291,7 @@ fn step_with(id: u64, views: Vec<View>) -> Step {
         delegation: None,
         ask: None,
         views,
+        review: None,
     }
 }
 

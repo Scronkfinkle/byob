@@ -16,6 +16,7 @@ pub mod phone;
 pub mod plugins;
 pub mod profiles;
 pub mod queue;
+pub mod review;
 pub mod routines;
 pub mod sites;
 pub mod tree;
@@ -39,6 +40,7 @@ pub use plugins::{
 };
 pub use profiles::{CAP_PROFILES, Profile, ProfileList, ProfileTest, ProfileView};
 pub use queue::{ChatQueue, QueuePause, QueuedMessage};
+pub use review::{CAP_REVIEWED, Review, ReviewDecision};
 pub use routines::{CAP_ROUTINES, RoutineEventKind, RoutineView};
 pub use sites::{LiveView, Site, ViewDecl, ViewRef};
 pub use usage::{ChatUsage, Compaction};
@@ -901,6 +903,11 @@ pub struct Step {
     /// transcript loaded from storage has them too).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<View>,
+    /// What the reviewer model said about this call in the Reviewed approvals mode (13.25):
+    /// it approved it (the call ran: "Reviewed: …"), or it said no or couldn't decide (the
+    /// approval card shows why). `None`: not reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
 }
 
 impl Step {
@@ -1331,6 +1338,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            review: None,
         }
     }
 

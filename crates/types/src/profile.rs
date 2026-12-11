@@ -32,9 +32,12 @@ pub const ROLE_SUBAGENTS: &str = "subagents";
 pub const ROLE_VISION: &str = "vision";
 /// Writes chat titles and compaction summaries (unset: the chat's own model).
 pub const ROLE_UTILITY: &str = "utility";
+/// Decides tool calls in the Reviewed approvals mode ([`crate::config::Approvals::Reviewed`])
+/// before a person is asked (unset: the utility model, else the chat's own).
+pub const ROLE_REVIEWER: &str = "reviewer";
 /// The roles byob knows, in the order the UI lists them. Other role names (from
 /// `settings.json` `models.<name>` of older builds) are kept and work as agents' `model:`.
-pub const ROLES: [&str; 4] = [ROLE_MAIN, ROLE_SUBAGENTS, ROLE_VISION, ROLE_UTILITY];
+pub const ROLES: [&str; 5] = [ROLE_MAIN, ROLE_SUBAGENTS, ROLE_VISION, ROLE_UTILITY, ROLE_REVIEWER];
 
 /// Longest profile id.
 pub const MAX_ID_CHARS: usize = 64;

@@ -214,6 +214,7 @@ fn harness_defaults(
         channels: Default::default(),
         artifact_types: Default::default(),
         clock: crate::system_clock(),
+        review_timeout: crate::review::DEFAULT_TIMEOUT,
     };
     Harness { engine: EngineHandle::spawn_with(config).unwrap(), requests, runs }
 }
@@ -782,6 +783,7 @@ fn approval_card_then_undo_the_turn() {
         channels: Default::default(),
         artifact_types: Default::default(),
         clock: crate::system_clock(),
+        review_timeout: crate::review::DEFAULT_TIMEOUT,
     };
     let h = Harness { engine: EngineHandle::spawn_with(config).unwrap(), requests: Arc::default(), runs: Arc::default() };
     let (mut c, _) = client(&h);
@@ -900,6 +902,7 @@ fn artifact_engine(script: Vec<Reply>, workspace: &std::path::Path, paths: byob_
         channels: Default::default(),
         artifact_types: Default::default(),
         clock: crate::system_clock(),
+        review_timeout: crate::review::DEFAULT_TIMEOUT,
     };
     (EngineHandle::spawn_with(config).unwrap(), requests)
 }
@@ -1344,7 +1347,7 @@ fn a_tool_can_ask_and_grants_never_answer_for_the_user() {
 
 #[test]
 fn auto_approve_answers_questions_but_not_must_confirm_calls() {
-    let all = Policy { read: Rule::Allow, write: Rule::Allow, network: Rule::Allow, execute: Rule::Allow, yolo: false };
+    let all = Policy { read: Rule::Allow, write: Rule::Allow, network: Rule::Allow, execute: Rule::Allow, yolo: false, reviewed: false };
     let script = vec![call("load", "{}"), call("brew", r#"{"n":1}"#), call("brew", r#"{"n":2}"#), Reply::Text("done")];
     let (engine, requests) = question_engine(script, all);
     let mut c = hello(&engine);
@@ -1372,7 +1375,7 @@ fn auto_approve_answers_questions_but_not_must_confirm_calls() {
 /// own text is the tool's result, Skip says so, and only question cards take answers.
 #[test]
 fn ask_user_waits_for_the_users_answer() {
-    let all = Policy { read: Rule::Allow, write: Rule::Allow, network: Rule::Allow, execute: Rule::Allow, yolo: false };
+    let all = Policy { read: Rule::Allow, write: Rule::Allow, network: Rule::Allow, execute: Rule::Allow, yolo: false, reviewed: false };
     let script = vec![
         call("ask_user", r#"{"question":"Which units?","options":["Metric","Imperial"]}"#),
         call("ask_user", r#"{"question":"Anything else?"}"#),
@@ -1618,7 +1621,7 @@ fn the_model_changes_the_layout_and_every_window_follows() {
     let home = tempfile::tempdir().unwrap();
     let paths = byob_store::Paths::at(home.path());
     paths.ensure().unwrap();
-    let ask = Policy { read: Rule::Allow, write: Rule::Ask, network: Rule::Ask, execute: Rule::Ask, yolo: false };
+    let ask = Policy { read: Rule::Allow, write: Rule::Ask, network: Rule::Ask, execute: Rule::Ask, yolo: false, reviewed: false };
     let script = vec![
         call("ui_layout", "{}"),
         call("ui_layout", r#"{"show": {"reply.tokens": "hidden", "reply.speed": "hover"}, "order": {"reply": ["reply.time"]}}"#),
@@ -1845,7 +1848,7 @@ fn the_model_undoes_its_layout_change() {
     let home = tempfile::tempdir().unwrap();
     let mut config = EngineConfig::new(InferenceConfig { base_url: url, ..Default::default() });
     config.workspace = home.path().join("ws");
-    config.policy = Some(Policy { read: Rule::Allow, write: Rule::Ask, network: Rule::Ask, execute: Rule::Ask, yolo: false });
+    config.policy = Some(Policy { read: Rule::Allow, write: Rule::Ask, network: Rule::Ask, execute: Rule::Ask, yolo: false, reviewed: false });
     config.auto_title = false;
     config.detect_local = false;
     config.plugins = Some(crate::extensions::PluginsConfig::default());

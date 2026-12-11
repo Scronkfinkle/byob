@@ -22,7 +22,7 @@ use serde_json::Value;
 /// Bumped on a change an older peer can't survive (see the module docs).
 pub const PROTOCOL_MAJOR: u32 = 13;
 /// Bumped on additive changes; peers with the same major but another minor still talk.
-pub const PROTOCOL_MINOR: u32 = 25;
+pub const PROTOCOL_MINOR: u32 = 26;
 // Minors: 1 — `Artifact::content_type` (open artifact types; `kind` stays for 13.0 clients);
 // 2 — `PluginInfo::backend` (plugin backend processes); 3 — render sites: `PluginInfo::views`,
 // `View::owner`, `OpenView`/`CloseView`/`ViewEvent`, `LiveView` (cap `view_sites`); 4 — bundled
@@ -67,6 +67,8 @@ pub const PROTOCOL_MINOR: u32 = 25;
 // 24 — steering a running reply: `ClientMsg::Steer`, `QueuedMessage::steer` (engine cap `steer`).
 // 25 — incognito chats: `ClientMsg::NewIncognitoChat`, `ChatSummary::incognito`,
 // `EngineState::incognito` (engine cap `incognito`).
+// 26 — reviewed approvals: `Approvals::Reviewed`, the `reviewer` model role, `Step::review`
+// (cap `reviewed_approvals`; clients without it get `reviewed` as `ask` in `ConfigView`).
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";
@@ -136,6 +138,7 @@ pub fn client_caps() -> Vec<String> {
         crate::phone::CAP_PHONE.to_owned(),
         crate::queue::CAP_STEER.to_owned(),
         CAP_INCOGNITO.to_owned(),
+        crate::review::CAP_REVIEWED.to_owned(),
     ]
 }
 
@@ -162,6 +165,7 @@ pub fn engine_caps() -> Vec<String> {
         crate::phone::CAP_PHONE.to_owned(),
         crate::queue::CAP_STEER.to_owned(),
         CAP_INCOGNITO.to_owned(),
+        crate::review::CAP_REVIEWED.to_owned(),
     ]
 }
 

@@ -187,6 +187,7 @@ fn allowed_label(a: Approvals) -> &'static str {
         Approvals::Ask => "Read the web and files; ask before anything else",
         Approvals::AllowEdits => "Read, and change files in its folder",
         Approvals::AllowAll => "Work freely: anything but what always asks you",
+        Approvals::Reviewed => "Reviewed: change files; a reviewer model okays the rest",
         Approvals::Yolo => "Anything, without ever asking",
     }
 }

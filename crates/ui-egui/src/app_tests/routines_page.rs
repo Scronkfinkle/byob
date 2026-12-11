@@ -345,6 +345,7 @@ fn done_step(tool: &str, detail: &str) -> byob_protocol::Step {
         delegation: None,
         ask: None,
         views: vec![],
+        review: None,
     }
 }
 

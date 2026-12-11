@@ -23,12 +23,19 @@ pub const MODES: [(Approvals, &str, &str); 4] = [
     (Approvals::AllowAll, "Work freely", "Runs everything, asks what you confirm"),
 ];
 
+/// After them, for an engine that has it: a reviewer model okays what would ask.
+pub const REVIEWED: (Approvals, &str, &str) = (Approvals::Reviewed, "Reviewed", "A reviewer model okays commands, else asks you");
+/// Last, set apart.
+pub const YOLO: (Approvals, &str, &str) = (Approvals::Yolo, "Never ask", "Every call runs, even ones to confirm");
+
+/// The modes the menu offers, in order (Reviewed only if the engine has it).
+pub fn menu_modes(reviewed: bool) -> Vec<(Approvals, &'static str, &'static str)> {
+    MODES.iter().copied().chain(reviewed.then_some(REVIEWED)).chain([YOLO]).collect()
+}
+
 /// The mode's short name on the chip.
 pub fn mode_name(a: Approvals) -> &'static str {
-    match a {
-        Approvals::Yolo => "Never ask",
-        other => MODES.iter().find(|m| m.0 == other).map_or("Ask before changes", |m| m.1),
-    }
+    MODES.iter().chain([&REVIEWED, &YOLO]).find(|m| m.0 == a).map_or("Ask before changes", |m| m.1)
 }
 
 /// An effort as people say it.
@@ -603,19 +610,20 @@ impl ByobApp {
             Approvals::ReadOnly => icons::eye,
             Approvals::Ask => icons::shield,
             Approvals::AllowEdits => icons::pencil,
+            Approvals::Reviewed => icons::list_checks,
             Approvals::AllowAll | Approvals::Yolo => icons::bolt,
         };
         let label = mode_name(now);
+        let all = menu_modes(self.engine_has(byob_protocol::CAP_REVIEWED));
         let r = chip(ui, t, Lead::Icon(paint), if narrow { "" } else { label }, None, true, 160.0);
-        let r = crate::tip::note(r, t, label, "What byob may do without asking · 1 to 5 pick");
+        let r = crate::tip::note(r, t, label, &format!("What byob may do without asking · 1 to {} pick", all.len()));
         self.composer_rects.mode = r.rect;
         let inherit = if self.sidebar.current_workspace().is_some() { "Use the project's mode" } else { "Use the default mode" };
         let mut set: Option<Option<Approvals>> = None;
         menu::below(&r, t, 300.0).show(|ui| {
             menu::tighten(ui);
             menu::heading(ui, t, "Mode");
-            let all = MODES.iter().copied().chain([(Approvals::Yolo, "Never ask", "Every call runs, even ones to confirm")]);
-            for (i, (a, title, what)) in all.enumerate() {
+            for (i, (a, title, what)) in all.into_iter().enumerate() {
                 if a == Approvals::Yolo {
                     menu::separator(ui, t);
                 }

@@ -1155,6 +1155,7 @@ mod tests {
             delegation: None,
             ask: None,
             views: vec![],
+            review: None,
         }
     }
 

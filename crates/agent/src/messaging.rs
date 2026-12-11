@@ -1279,6 +1279,9 @@ fn approval_text(who: &str, what: &str, step: &Step) -> String {
     if let Some(p) = step.preview.as_ref().map(preview_text).filter(|p| !p.is_empty()) {
         out.push_str(&format!("\n\n{p}"));
     }
+    if let Some(r) = &step.review {
+        out.push_str(&format!("\n\n{}", ch::cut(&r.line(), 400)));
+    }
     out.push_str(if must_confirm(step) { "\n\nThis always needs you to say yes." } else { "\n\nAllow it?" });
     out
 }
