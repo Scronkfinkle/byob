@@ -38,6 +38,7 @@ pub mod plugins;
 mod projects;
 pub mod queue;
 pub mod renderers;
+pub mod rooms;
 pub mod routines;
 mod settings;
 pub mod sidebar;
@@ -113,6 +114,8 @@ pub struct ByobApp {
     pending_artifact: Option<(String, String)>,
     /// The Apps and Library pages (one list of every chat's artifacts, shown two ways).
     library: library::Library,
+    /// The chat's seitan.chat rooms: the header's Linked label, the invite dialog.
+    rooms: rooms::RoomsUi,
     projects: projects::Projects,
     /// Routines: what the engine said, the Routines page and a routine's page.
     routines: routines::Routines,
@@ -283,6 +286,7 @@ impl ByobApp {
             chat_edit: None,
             pending_artifact: None,
             library: library::Library::default(),
+            rooms: rooms::RoomsUi::default(),
             projects: projects::Projects::default(),
             routines: routines::Routines::default(),
             run_runs_asked: None,
@@ -778,7 +782,7 @@ impl ByobApp {
                 self.send_all(msgs);
                 continue;
             }
-            if self.library.apply(&msg) || self.plugins.apply_logo(&msg) || self.plugins.phone.apply(&msg) {
+            if self.library.apply(&msg) || self.plugins.apply_logo(&msg) || self.plugins.phone.apply(&msg) || self.rooms.apply(&msg) {
                 continue;
             }
             if self.usage.apply(&msg) || self.workspaces.apply(&msg) || self.sidebar.apply(&msg) || self.artifacts.apply(&msg) || self.plugins.apply(&msg) {
@@ -905,7 +909,7 @@ impl ByobApp {
                 | ServerMsg::Library { .. }
                 | ServerMsg::LibraryFile { .. }
                 | ServerMsg::PluginLogo { .. } => {}
-                // A chat's seitan rooms: not shown yet.
+                // Handled by the rooms above.
                 ServerMsg::Rooms { .. } => {}
             }
         }
@@ -1692,6 +1696,7 @@ impl ByobApp {
         let t = self.tokens;
         let title = self.sidebar.current().map_or("New chat", |c| c.title.as_str()).to_owned();
         self.chat_edit_dialog(ctx);
+        self.rooms_dialogs(ctx);
         self.sidebar.space_dialog(ctx, &t);
         // "Keep in Library" on a changed file (in a reply's steps).
         if let Some(path) = ctx.data_mut(|d| d.remove_temp::<String>(steps::keep_live_id()))

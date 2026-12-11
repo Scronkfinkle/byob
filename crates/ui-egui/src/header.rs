@@ -82,6 +82,8 @@ enum ChatAction {
     Settings,
     Archive,
     Delete,
+    /// "Link with someone…": a seitan.chat room and an invite.
+    Link,
 }
 
 /// A dialog the title's menu opened.
@@ -613,6 +615,8 @@ impl ByobApp {
         } else {
             self.header_rects.incognito = Rect::NOTHING;
         }
+        // In a seitan room: who's there, the invite, leaving.
+        self.rooms_label(ui, t);
         let room = ui.available_width();
         let chat = self.sidebar.current().cloned();
         // The title, and a chevron when there is a chat to act on: its menu. All the room
@@ -658,6 +662,8 @@ impl ByobApp {
         let Some(chat) = chat else { return };
         let title_resp = crate::tip::note(title_resp.on_hover_cursor(egui::CursorIcon::PointingHand), t, &title, "Rename, pin, archive or delete this chat");
         let pinned = chat.pinned_at.is_some();
+        let can_link = self.can_link();
+        let link_tip = "A seitan.chat room shared with someone else's chat, and an invite to send them";
         if chat.incognito {
             let mut chosen = None;
             crate::menu::below_left(&title_resp, t, 230.0).show(|ui| {
@@ -665,6 +671,12 @@ impl ByobApp {
                 menu::tighten(ui);
                 if menu::item(ui, t, Some(icons::pencil), "Rename", Some("R")).clicked() || menu::key(ui, egui::Key::R) {
                     chosen = Some(ChatAction::Rename);
+                    ui.close();
+                }
+                if can_link
+                    && (menu::item(ui, t, Some(icons::users), "Link with someone…", Some("L")).on_hover_text(link_tip).clicked() || menu::key(ui, egui::Key::L))
+                {
+                    chosen = Some(ChatAction::Link);
                     ui.close();
                 }
                 menu::separator(ui, t);
@@ -678,6 +690,10 @@ impl ByobApp {
             match chosen {
                 Some(ChatAction::Rename) => self.chat_edit = Some(ChatEdit::Rename { id: chat.id.clone(), title: chat.title.clone() }),
                 Some(ChatAction::Delete) => self.conn.send(byob_protocol::ClientMsg::DeleteChat { id: chat.id.clone() }),
+                Some(ChatAction::Link) => {
+                    let msg = self.rooms.link(&chat.id);
+                    self.conn.send(msg);
+                }
                 _ => {}
             }
             return;
@@ -706,6 +722,12 @@ impl ByobApp {
                 chosen = Some(ChatAction::Project);
                 ui.close();
             }
+            if can_link
+                && (menu::item(ui, t, Some(icons::users), "Link with someone…", Some("L")).on_hover_text(link_tip).clicked() || menu::key(ui, egui::Key::L))
+            {
+                chosen = Some(ChatAction::Link);
+                ui.close();
+            }
             menu::separator(ui, t);
             if menu::item(ui, t, Some(icons::sliders), "Chat settings", Some("S")).clicked() || menu::key(ui, egui::Key::S) {
                 chosen = Some(ChatAction::Settings);
@@ -730,6 +752,10 @@ impl ByobApp {
             Some(ChatAction::Settings) if self.workspaces.chat.is_none() => self.workspaces.toggle_chat(),
             Some(ChatAction::Archive) => self.conn.send(byob_protocol::ClientMsg::ArchiveChat { id: chat.id.clone(), archived: !archived }),
             Some(ChatAction::Delete) => self.chat_edit = Some(ChatEdit::Delete { id: chat.id.clone(), title: chat.title.clone() }),
+            Some(ChatAction::Link) => {
+                let msg = self.rooms.link(&chat.id);
+                self.conn.send(msg);
+            }
             Some(ChatAction::Settings) | None => {}
         }
     }
