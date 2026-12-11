@@ -76,6 +76,21 @@ fn truncated_database_is_an_error_not_a_panic() {
     }
 }
 
+/// Regression: a database a Companions build had upgraded (schema 11: `actor` and `feedback`
+/// on messages) stopped main from starting ("version 11 is newer than this byob supports (9)").
+#[test]
+fn a_database_a_companions_build_upgraded_opens() {
+    let dir = TempDir::new();
+    let path = dir.path().join("byob.db");
+    {
+        let c = Connection::open(&path).unwrap();
+        schema::migrate_to(&c, 9).unwrap();
+        c.execute_batch("ALTER TABLE messages ADD COLUMN actor TEXT; ALTER TABLE messages ADD COLUMN feedback TEXT; PRAGMA user_version = 11;").unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert!(s.list_chats(10, None).is_ok());
+}
+
 #[test]
 fn newer_schema_is_refused_without_touching_it() {
     let dir = TempDir::new();

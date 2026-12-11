@@ -142,7 +142,20 @@ const V9: &str = "
 ALTER TABLE messages ADD COLUMN model_content TEXT;
 ";
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
+/// v10: the companion whose message it is (`companion` ids; NULL for byob's own replies and
+/// the user's messages, as on every older row). Unused without Companions; here so a database
+/// a Companions build upgraded still opens (the same steps, in the same order, as there).
+const V10: &str = "
+ALTER TABLE messages ADD COLUMN actor TEXT;
+";
+
+/// v11: the latest thumb the user gave a companion's message (`up`, `down`; NULL for none,
+/// as on every older row). Unused without Companions, as v10.
+const V11: &str = "
+ALTER TABLE messages ADD COLUMN feedback TEXT;
+";
+
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
 
 /// Schema version this build reads and writes.
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
