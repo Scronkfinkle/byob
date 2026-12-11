@@ -249,7 +249,11 @@ fn a_slow_or_missing_reviewer_asks_the_user() {
     let closed = TcpListener::bind("127.0.0.1:0").unwrap();
     let closed_url = format!("http://{}/v1", closed.local_addr().unwrap());
     drop(closed);
-    for (url, why) in [(silent_url, "it didn't answer within 400 ms"), (closed_url, "the reviewer model failed")] {
+    // Windows retries a refused connection for seconds, so there the closed port runs out the
+    // timeout before it fails: either reason is a card.
+    for (url, whys) in
+        [(silent_url, &["it didn't answer within 400 ms"][..]), (closed_url, &["the reviewer model failed", "it didn't answer within 400 ms"][..])]
+    {
         let s = setup(vec![call("shell", r#"{"text":"make"}"#), Reply::Text("ok")], APPROVE, Policy::REVIEWED, |c| {
             c.models.insert(byob_types::profile::ROLE_REVIEWER.into(), InferenceConfig { base_url: url.clone(), ..Default::default() });
             c.review_timeout = Duration::from_millis(400);
@@ -264,7 +268,7 @@ fn a_slow_or_missing_reviewer_asks_the_user() {
         assert!(started.elapsed() < Duration::from_secs(8));
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].decision, ReviewDecision::Failed);
-        assert!(cards[0].reason.starts_with(why), "{:?}", cards[0]);
+        assert!(whys.iter().any(|why| cards[0].reason.starts_with(why)), "{:?}", cards[0]);
         // The user allowed it; the chat's own model (which approves) wasn't the reviewer.
         assert_eq!(s.runs.load(Ordering::SeqCst), 1);
         assert!(reviews(&s.requests).is_empty());
