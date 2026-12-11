@@ -175,43 +175,44 @@ pub fn tex_delimiters(src: &str) -> std::borrow::Cow<'_, str> {
 /// Prices aren't math: a `$` before a digit ("$1,180") is escaped when nothing later on its
 /// line can close a formula. A closer is a lone `$` not after a space and not before a digit
 /// (Pandoc's rule), so "($1,180) or ($1,320 + $140)" stays prices while "$2x$" is math.
-/// Code fences and inline code are left alone.
+/// Only `$`s Markdown shows as text are escaped: code (fenced, indented, inline, in quotes
+/// and lists), autolinks and HTML are left alone, as a parse without math finds them.
 pub fn price_dollars(src: &str) -> std::borrow::Cow<'_, str> {
     let b = src.as_bytes();
+    if !b.windows(2).any(|w| w[0] == b'$' && w[1].is_ascii_digit()) {
+        return std::borrow::Cow::Borrowed(src);
+    }
+    let text = text_ranges(src);
     let lone = |i: usize| b.get(i) == Some(&b'$') && b.get(i + 1) != Some(&b'$') && (i == 0 || b[i - 1] != b'$');
+    let closer = |j: usize| j > 0 && lone(j) && !b[j - 1].is_ascii_whitespace() && b[j - 1] != b'\\' && !b.get(j + 1).is_some_and(u8::is_ascii_digit);
     let mut escape = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
+    let mut ranges = text.iter().peekable();
+    // closer_from[k - start]: a closer sits at k or later on the line. One backward pass per
+    // line, so a long line of prices stays linear.
+    let mut closer_from: Vec<bool> = Vec::new();
     let mut start = 0;
     for line in src.split_inclusive('\n') {
-        let after = next_fence(fence, line);
-        if fence.is_some() || after.is_some() {
-            fence = after;
-            start += line.len();
-            continue;
-        }
         let end = start + line.len();
-        let mut code: Option<usize> = None;
+        closer_from.clear();
+        closer_from.resize(line.len() + 1, false);
+        for j in (start..end).rev() {
+            let later = closer_from.get(j + 1 - start).copied().unwrap_or(false);
+            if let Some(slot) = closer_from.get_mut(j - start) {
+                *slot = later || closer(j);
+            }
+        }
         let mut i = start;
         while i < end {
             match b[i] {
-                b'`' => {
-                    let run = b[i..end].iter().take_while(|&&x| x == b'`').count();
-                    code = match code {
-                        None => Some(run),
-                        Some(open) if open == run => None,
-                        other => other,
-                    };
-                    i += run;
-                    continue;
-                }
-                b'\\' if code.is_none() => {
+                b'\\' => {
                     i += 2;
                     continue;
                 }
-                b'$' if code.is_none() && lone(i) && b.get(i + 1).is_some_and(u8::is_ascii_digit) => {
-                    let closes =
-                        (i + 2..end).any(|j| lone(j) && !b[j - 1].is_ascii_whitespace() && b[j - 1] != b'\\' && !b.get(j + 1).is_some_and(u8::is_ascii_digit));
-                    if !closes {
+                b'$' if lone(i) && b.get(i + 1).is_some_and(u8::is_ascii_digit) => {
+                    while ranges.next_if(|r| r.end <= i).is_some() {}
+                    let in_text = ranges.peek().is_some_and(|r| r.start <= i);
+                    let closes = closer_from.get(i + 2 - start).copied().unwrap_or(false);
+                    if in_text && !closes {
                         escape.push(i);
                     }
                 }
@@ -233,6 +234,26 @@ pub fn price_dollars(src: &str) -> std::borrow::Cow<'_, str> {
     }
     out.push_str(src.get(from..).unwrap_or_default());
     std::borrow::Cow::Owned(out)
+}
+
+/// Where `src`, parsed without math, has plain text (not code, HTML or an autolink's
+/// address), in source order.
+fn text_ranges(src: &str) -> Vec<Range<usize>> {
+    use pulldown_cmark::LinkType;
+    let mut out = Vec::new();
+    let mut code = 0usize;
+    let mut autolink = 0usize;
+    for (ev, range) in Parser::new_ext(src, options() - Options::ENABLE_MATH).into_offset_iter() {
+        match ev {
+            Event::Start(Tag::CodeBlock(_)) => code += 1,
+            Event::End(TagEnd::CodeBlock) => code = code.saturating_sub(1),
+            Event::Start(Tag::Link { link_type: LinkType::Autolink | LinkType::Email, .. }) => autolink += 1,
+            Event::End(TagEnd::Link) => autolink = autolink.saturating_sub(1),
+            Event::Text(_) if code == 0 && autolink == 0 => out.push(range),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Parse markdown into blocks.
@@ -1277,5 +1298,37 @@ mod math_tests {
         assert_eq!(price_dollars("$$1+1$$"), "$$1+1$$", "display math stays");
         assert_eq!(price_dollars("naïve $5 é"), "naïve \\$5 é");
         assert_eq!(runs("For \\(ax^2+bx+c=0\\), go")[1], ("ax^2+bx+c=0".into(), Math::Inline));
+    }
+
+    /// Regression: escaping prices added a backslash wherever Markdown shows `$` as written,
+    /// and the backslash showed: indented code, fences in quotes, code in lists, inline code
+    /// over two lines, autolinks (the link then opened another address) and HTML.
+    #[test]
+    fn prices_in_code_links_and_html_stay_as_written() {
+        for src in [
+            "Intro:\n\n    echo $1 $2\n\nend",
+            "> ```\n> echo $1\n> ```",
+            "- item\n\n      $5 indented code in list",
+            "See <https://x.com/a$5> now",
+            "A `code\n$5 inside` span",
+            "<div data-x=\"$5\">\n</div>",
+            "inline <span title=\"$5\">x</span>",
+        ] {
+            assert_eq!(price_dollars(src), src, "{src:?}");
+        }
+        assert_eq!(price_dollars("> costs $5 now"), "> costs \\$5 now", "quoted prose still escaped");
+        assert_eq!(price_dollars("- $5 item\n- `$6`"), "- \\$5 item\n- `$6`");
+        assert_eq!(parse("Intro:\n\n    echo $1 $2\n")[1], Block::Code { lang: String::new(), code: "echo $1 $2".into() });
+    }
+
+    /// Regression: each price scanned the rest of its line for a closer, so a long line of
+    /// prices took seconds on the UI thread (21 s at 480 KB).
+    #[test]
+    fn long_line_of_prices_is_linear() {
+        let src = "$1 ".repeat(100_000);
+        let t = std::time::Instant::now();
+        let out = price_dollars(&src);
+        assert_eq!(out.len(), src.len() + 100_000);
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "took {:?}", t.elapsed());
     }
 }
