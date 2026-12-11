@@ -113,8 +113,11 @@ impl Root {
                 continue;
             }
             if let Some(inst) = name.strip_suffix(".lock") {
-                // A lock whose folder is gone, not held: left by a byob that stopped.
-                if inst != self.instance && !self.base.join(inst).exists() && std::fs::File::open(e.path()).is_ok_and(|f| f.try_lock().is_ok()) {
+                // A lock whose folder is gone, not held: left by a byob that stopped. A new one
+                // may be a byob's between making it and locking it (its folder comes after):
+                // removed then, that byob would hold a lock no later start could see.
+                let settled = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= LOCK_SETTLED));
+                if inst != self.instance && settled && !self.base.join(inst).exists() && std::fs::File::open(e.path()).is_ok_and(|f| f.try_lock().is_ok()) {
                     let _ = std::fs::remove_file(e.path());
                 }
                 continue;
@@ -146,6 +149,9 @@ impl Root {
         }
     }
 }
+
+/// How old a lock file without its folder must be before the sweep takes it as left over.
+const LOCK_SETTLED: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The base folder for this data folder's incognito chats.
 fn base(paths: Option<&Paths>) -> PathBuf {
@@ -348,6 +354,33 @@ mod tests {
         other.end();
         let left: Vec<_> = std::fs::read_dir(&starting.base).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Another byob's start that sweeps while this one has made its lock file but not yet
+    /// locked it leaves the file (else this byob's folder would later be swept as left over,
+    /// while it runs); a lock file left long ago without its folder goes.
+    #[test]
+    fn the_sweep_leaves_a_lock_file_being_taken() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::at(home.path());
+        let mut taking = Root::new(Some(&paths));
+        private_dir(&taking.base).unwrap();
+        // `ready()` up to its lock: the file is there, not locked yet, no folder.
+        std::fs::File::create(taking.lock_path()).unwrap();
+        Root::new(Some(&paths)).sweep();
+        assert!(taking.lock_path().is_file(), "the lock file being taken stays");
+        let live = taking.ready().unwrap().join("c1");
+        std::fs::create_dir(&live).unwrap();
+        Root::new(Some(&paths)).sweep();
+        assert!(live.is_dir(), "its chat survives a later start");
+
+        let stale = taking.base.join("9-9-9.lock");
+        let f = std::fs::File::create(&stale).unwrap();
+        f.set_modified(std::time::SystemTime::now() - LOCK_SETTLED - std::time::Duration::from_secs(5)).unwrap();
+        drop(f);
+        Root::new(Some(&paths)).sweep();
+        assert!(!stale.exists(), "a lock file left long ago goes");
+        taking.end();
     }
 
     /// The folders are the user's alone: made 0700, and one found open to others is closed.
