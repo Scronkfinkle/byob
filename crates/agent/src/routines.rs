@@ -20,6 +20,7 @@
 //!   quiet, failed, stopped), clients get the event, backends `run_finished`, and run chats
 //!   beyond the routine's `keep` are deleted (their reports stay in the log).
 
+use byob_store::ChatStore as _;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 

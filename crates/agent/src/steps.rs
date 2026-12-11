@@ -1,6 +1,7 @@
 //! Step presentation and per-turn undo: bounding tool previews, collecting a call's undo
 //! ops, and reversing a reply's file changes on [`ClientMsg::Undo`](byob_protocol::ClientMsg::Undo).
 
+use byob_store::ChatStore as _;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

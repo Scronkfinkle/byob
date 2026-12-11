@@ -114,6 +114,8 @@ pub fn window_drag(ui: &Ui, rect: Rect, id: Id) {
 pub const NEW_CHAT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
 /// New chat anywhere, and the only one in the browser (Ctrl+N opens a browser window and
 /// pages can't have it; eframe keeps Ctrl+O combinations for the page).
+/// New incognito chat: Ctrl/Cmd+Shift+N (a browser keeps it for its own private window).
+pub const NEW_INCOGNITO_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::N);
 pub const NEW_CHAT_SHORTCUT_ALT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
 /// Focus the chat search.
 pub const SEARCH_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
@@ -413,6 +415,8 @@ pub struct Sidebar {
     /// Routine runs' chats (not pinned): kept out of Recent and search, reached from their
     /// routine's page.
     runs: Vec<ChatSummary>,
+    /// Incognito chats while they last: listed apart, at the top, never kept on this device.
+    incognito: Vec<ChatSummary>,
     /// Where the next page starts; `None` when everything is loaded.
     next: Option<ChatCursor>,
     loading: bool,
@@ -476,6 +480,8 @@ pub struct Sidebar {
     /// The engine starts chats without a project and turns them into projects (cap
     /// `unattached`; the app says, every frame).
     pub unattached: bool,
+    /// The engine starts incognito chats (cap `incognito`; the app says, every frame).
+    pub incognito_ok: bool,
     sections: Vec<Section>,
     group_by: GroupBy,
     sort_by: SortBy,
@@ -833,9 +839,14 @@ impl Sidebar {
                     self.pinned.clone_from(pinned);
                     self.recent.clear();
                     self.runs.clear();
+                    self.incognito.clear();
                 }
                 for c in recent {
-                    if c.origin.is_some() {
+                    if c.incognito {
+                        if !self.incognito.iter().any(|r| r.id == c.id) {
+                            self.incognito.push(c.clone());
+                        }
+                    } else if c.origin.is_some() {
                         // A routine's run: under its routine, not in Recent.
                         if !self.runs.iter().any(|r| r.id == c.id) {
                             self.runs.push(c.clone());
@@ -853,6 +864,7 @@ impl Sidebar {
                 self.pinned.retain(|c| &c.id != id);
                 self.recent.retain(|c| &c.id != id);
                 self.runs.retain(|c| &c.id != id);
+                self.incognito.retain(|c| &c.id != id);
                 self.history.forget(id);
                 self.pins.retain(|p| &p.chat != id);
                 self.seen.remove(id);
@@ -885,6 +897,16 @@ impl Sidebar {
     }
 
     fn upsert(&mut self, chat: ChatSummary) {
+        if chat.incognito {
+            if let Some(cur) = self.current.as_mut().filter(|c| c.id == chat.id) {
+                cur.clone_from(&chat);
+            }
+            match self.incognito.iter_mut().find(|c| c.id == chat.id) {
+                Some(c) => *c = chat,
+                None => self.incognito.insert(0, chat),
+            }
+            return;
+        }
         self.runs.retain(|c| c.id != chat.id);
         if chat.origin.is_some() && chat.pinned_at.is_none() {
             // A routine's run stays out of Recent (pinned, it's yours to see).
@@ -965,6 +987,22 @@ impl Sidebar {
         }
     }
 
+    /// Whether `id` is an incognito chat (still there).
+    pub fn is_incognito(&self, id: &str) -> bool {
+        self.incognito.iter().any(|c| c.id == id) || self.current.as_ref().is_some_and(|c| c.id == id && c.incognito)
+    }
+
+    /// The incognito chats there are.
+    pub fn incognito_chats(&self) -> &[ChatSummary] {
+        &self.incognito
+    }
+
+    /// Start a new incognito chat (its menu item, the shortcut): closes the list on phones.
+    pub fn new_incognito_chat(&mut self, narrow: bool) -> ClientMsg {
+        self.after_pick(narrow);
+        ClientMsg::NewIncognitoChat
+    }
+
     /// Start a new chat (the button, the shortcut): closes the list on phones.
     pub fn new_chat(&mut self, narrow: bool) -> ClientMsg {
         self.after_pick(narrow);
@@ -1021,9 +1059,9 @@ impl Sidebar {
             sections: self.sections.clone(),
             group: self.group_by,
             sort: self.sort_by,
-            quiet: self.quiet.clone(),
+            quiet: self.quiet.iter().filter(|id| !self.is_incognito(id)).cloned().collect(),
             pins: self.pins.clone(),
-            seen: self.seen.clone(),
+            seen: self.seen.iter().filter(|(id, _)| !self.is_incognito(id)).map(|(k, v)| (k.clone(), *v)).collect(),
             space: self.space.clone(),
             ..SidebarPrefs::default()
         }
@@ -2219,6 +2257,16 @@ impl Sidebar {
                 out.push(self.new_chat(narrow));
                 ui.close();
             }
+            if self.incognito_ok {
+                let keys = ui.ctx().format_shortcut(&NEW_INCOGNITO_SHORTCUT);
+                if menu::item(ui, t, Some(icons::incognito), "New incognito chat", Some(keys.as_str()))
+                    .on_hover_text("Nothing of it is saved on this computer; it's gone when you end it or quit byob")
+                    .clicked()
+                {
+                    out.push(self.new_incognito_chat(narrow));
+                    ui.close();
+                }
+            }
             if menu::item(ui, t, Some(icons::paperclip), "Open a file…", None)
                 .on_hover_text("A spreadsheet, a page, a document: work on it in a new chat")
                 .clicked()
@@ -2317,6 +2365,13 @@ impl Sidebar {
         let recent_all: Vec<ChatSummary> = self.recent.iter().filter(|c| c.archived_at.is_none()).cloned().collect();
         let pinned_groups: Vec<WorkspaceSummary> = self.pinned_projects.iter().filter_map(|id| workspaces_all.iter().find(|w| &w.id == id)).cloned().collect();
         let pinned_n = self.pinned.len() + self.pins.len() + pinned_groups.len();
+        // Incognito chats while they last, first: what's on screen now.
+        let incognito = self.incognito.clone();
+        if !incognito.is_empty() && self.fold(ui, t, "grp:incognito", "Incognito", incognito.len(), true, None) {
+            for chat in &incognito {
+                self.chat_row(ui, t, chat, PAD, None, narrow, out);
+            }
+        }
         if (pinned_n > 0 || dragging) && self.fold(ui, t, "grp:pinned", "Pinned", pinned_n, true, Some(Drop::Pin)) {
             // Pinned projects first (with their chats), then apps and documents, then chats.
             let all_groups = groups(&workspaces_all, &recent_all);
@@ -2920,6 +2975,20 @@ impl Sidebar {
     /// The same for "⋯" and a right click.
     fn chat_menu(&mut self, ui: &mut Ui, t: &Tokens, chat: &ChatSummary, out: &mut Vec<ClientMsg>) {
         menu::tighten(ui);
+        if chat.incognito {
+            if menu::item(ui, t, Some(icons::pencil), "Rename", Some("R")).clicked() || menu::key(ui, Key::R) {
+                self.renaming = Some((chat.id.clone(), chat.title.clone()));
+                ui.close();
+            }
+            menu::separator(ui, t);
+            if menu::danger(ui, t, Some(icons::trash), "End incognito chat", Some("D")).on_hover_text("Erase it now: its messages and files").clicked()
+                || menu::key(ui, Key::D)
+            {
+                out.push(ClientMsg::DeleteChat { id: chat.id.clone() });
+                ui.close();
+            }
+            return;
+        }
         let pinned = chat.pinned_at.is_some();
         if menu::item(ui, t, Some(icons::pin), if pinned { "Unpin" } else { "Pin" }, Some("P")).clicked() || menu::key(ui, Key::P) {
             out.push(ClientMsg::PinChat { id: chat.id.clone(), pinned: !pinned });
@@ -3233,7 +3302,17 @@ mod tests {
     use byob_protocol::workspace::EnvKind;
 
     fn chat(id: &str, updated_at: i64, pinned_at: Option<i64>) -> ChatSummary {
-        ChatSummary { id: id.into(), title: id.to_uppercase(), updated_at, pinned_at, busy: false, workspace: None, archived_at: None, origin: None }
+        ChatSummary {
+            id: id.into(),
+            title: id.to_uppercase(),
+            updated_at,
+            pinned_at,
+            busy: false,
+            workspace: None,
+            archived_at: None,
+            origin: None,
+            incognito: false,
+        }
     }
 
     fn in_ws(id: &str, updated_at: i64, ws: &str) -> ChatSummary {

@@ -230,6 +230,7 @@ fn run_chats_are_filed_under_their_routine() {
         workspace: None,
         archived_at: None,
         origin: origin.map(str::to_owned),
+        incognito: false,
     };
     let run = chat("run-Reported", "Loom deals · Tue Nov 24, 8:00 AM", Some("loom"));
     fake.inbox.lock().unwrap().extend([ServerMsg::Chats {

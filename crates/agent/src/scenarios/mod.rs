@@ -30,6 +30,7 @@ mod channels;
 mod chats;
 mod folders;
 mod images;
+mod incognito;
 mod recovery;
 mod routines;
 mod sheets;

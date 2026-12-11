@@ -2,6 +2,7 @@
 //! subagent's transcript in its `delegate` step, recording it as an agent run in the store,
 //! and routing its events (text, steps, approvals, usage) to the chat's viewers.
 
+use byob_store::ChatStore as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};

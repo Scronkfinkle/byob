@@ -112,6 +112,8 @@ pub struct Rects {
     pub home: Rect,
     /// The chat's title in the header.
     pub title: Rect,
+    /// The Incognito label (`Rect::NOTHING` for other chats).
+    pub incognito: Rect,
     /// Scripted runs: open the "⋯" menu on the next frame.
     pub open_menu: bool,
     /// Scripted runs: open the model switch on the next frame.
@@ -132,10 +134,21 @@ impl Default for Rects {
             settings_tabs: [Rect::NOTHING; crate::settings::Tab::ALL.len()],
             home: Rect::NOTHING,
             title: Rect::NOTHING,
+            incognito: Rect::NOTHING,
             open_menu: false,
             open_model_menu: false,
         }
     }
+}
+
+/// An incognito chat's header: the window's background darkened toward a neutral gray, in
+/// dark and light themes alike.
+pub(crate) fn incognito_fill(t: &theme::Tokens) -> egui::Color32 {
+    let [r, g, b, _] = t.app_bg.to_array();
+    let gray = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+    #[allow(clippy::cast_possible_truncation)] // at most 255
+    let dark = |c: u8| ((u16::from(c) + gray) / 2 * 4 / 5) as u8;
+    egui::Color32::from_rgb(dark(r), dark(g), dark(b))
 }
 
 /// "−  110 %  +  Reset": the zoom's controls (Settings and the ⋯ menu); the new zoom when one
@@ -194,6 +207,13 @@ impl ByobApp {
         // Ctrl+N for itself). Search the chats: Ctrl/Cmd+F (not with Shift: that maximizes
         // the artifact pane).
         let narrow = ctx.content_rect().width() < crate::sidebar::NARROW;
+        // New incognito chat: Ctrl/Cmd+Shift+N (in the browser it opens its own private
+        // window instead; the New chat menu has it there). Before Ctrl+N, which would take it.
+        if self.engine_has(byob_protocol::version::CAP_INCOGNITO) && ctx.input_mut(|i| i.consume_shortcut(&crate::sidebar::NEW_INCOGNITO_SHORTCUT)) {
+            let msg = self.sidebar.new_incognito_chat(narrow);
+            self.close_settings();
+            self.conn.send(msg);
+        }
         let new_chat = ctx.input_mut(|i| {
             i.consume_shortcut(&crate::sidebar::NEW_CHAT_SHORTCUT_ALT)
                 || (cfg!(not(target_arch = "wasm32")) && i.consume_shortcut(&crate::sidebar::NEW_CHAT_SHORTCUT))
@@ -282,7 +302,13 @@ impl ByobApp {
         };
         let margin = egui::Margin { left, right: 12, top: pad, bottom: pad };
         let t = self.tokens;
-        let frame = egui::Frame::NONE.fill(if self.show_settings { t.panel_bg } else { t.app_bg }).inner_margin(margin);
+        let fill = match (self.show_settings, self.incognito()) {
+            (true, _) => t.panel_bg,
+            // An incognito chat's header is darker and neutral: you can tell at a glance.
+            (false, true) => incognito_fill(&t),
+            (false, false) => t.app_bg,
+        };
+        let frame = egui::Frame::NONE.fill(fill).inner_margin(margin);
         let frame = crate::cockpit::framed(ui.ctx(), frame);
         let separator = self.show_settings && crate::cockpit::gap(ui.ctx()) <= 0.0;
         let shown = egui::Panel::top("header").show_separator_line(separator).frame(frame).show(ui, |ui| {
@@ -566,6 +592,27 @@ impl ByobApp {
             self.header_rects.title = Rect::NOTHING;
             return;
         }
+        if self.incognito() {
+            ui.add_space(6.0);
+            let pill = ui
+                .scope(|ui| {
+                    let size = t.text_size(13.0);
+                    let galley = ui.painter().layout_no_wrap("Incognito".into(), egui::TextStyle::Small.resolve(ui.style()), t.text_strong);
+                    let w = 8.0 + size + 4.0 + galley.size().x + 8.0;
+                    let h = galley.size().y.max(size) + 6.0;
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, t.round(10.0), t.text_strong.gamma_multiply(0.12));
+                    let icon = Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - size / 2.0), egui::vec2(size, size));
+                    icons::incognito(ui.painter(), icon, t.text_strong);
+                    ui.painter().galley(egui::pos2(icon.right() + 4.0, rect.center().y - galley.size().y / 2.0), galley, t.text_strong);
+                    resp
+                })
+                .inner;
+            self.header_rects.incognito = pill.rect;
+            pill.on_hover_text(crate::INCOGNITO_NOTE);
+        } else {
+            self.header_rects.incognito = Rect::NOTHING;
+        }
         let room = ui.available_width();
         let chat = self.sidebar.current().cloned();
         // The title, and a chevron when there is a chat to act on: its menu. All the room
@@ -611,6 +658,30 @@ impl ByobApp {
         let Some(chat) = chat else { return };
         let title_resp = crate::tip::note(title_resp.on_hover_cursor(egui::CursorIcon::PointingHand), t, &title, "Rename, pin, archive or delete this chat");
         let pinned = chat.pinned_at.is_some();
+        if chat.incognito {
+            let mut chosen = None;
+            crate::menu::below_left(&title_resp, t, 230.0).show(|ui| {
+                use crate::menu;
+                menu::tighten(ui);
+                if menu::item(ui, t, Some(icons::pencil), "Rename", Some("R")).clicked() || menu::key(ui, egui::Key::R) {
+                    chosen = Some(ChatAction::Rename);
+                    ui.close();
+                }
+                menu::separator(ui, t);
+                if menu::danger(ui, t, Some(icons::trash), "End incognito chat", Some("D")).on_hover_text("Erase it now: its messages and files").clicked()
+                    || menu::key(ui, egui::Key::D)
+                {
+                    chosen = Some(ChatAction::Delete);
+                    ui.close();
+                }
+            });
+            match chosen {
+                Some(ChatAction::Rename) => self.chat_edit = Some(ChatEdit::Rename { id: chat.id.clone(), title: chat.title.clone() }),
+                Some(ChatAction::Delete) => self.conn.send(byob_protocol::ClientMsg::DeleteChat { id: chat.id.clone() }),
+                _ => {}
+            }
+            return;
+        }
         let can_project = self.engine_has(byob_protocol::version::CAP_UNATTACHED) && chat.workspace.is_none();
         let can_archive = self.engine_has(byob_protocol::version::CAP_ARCHIVE);
         let archived = chat.archived_at.is_some();

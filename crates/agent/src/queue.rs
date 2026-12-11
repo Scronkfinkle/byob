@@ -15,6 +15,7 @@
 //!   splits the reply around them in the transcript. When a turn ends, the ones left over
 //!   become ordinary items (so the first starts the next turn, or waits in a paused queue).
 
+use byob_store::ChatStore as _;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

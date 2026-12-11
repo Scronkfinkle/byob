@@ -52,6 +52,7 @@ mod forget;
 pub mod hooks;
 #[cfg(test)]
 mod hooks_tests;
+mod incognito;
 pub mod layout;
 mod limits;
 mod live_views;
@@ -333,6 +334,10 @@ enum Input {
     },
     /// A channel's delivery finished, or a run's `text_me` (see [`messaging`]).
     Channel(messaging::Event),
+    /// byob quits: end every incognito chat, then say so.
+    EndIncognito {
+        reply: Sender<()>,
+    },
     /// The backend of the plugin in `dir` said something, started or exited.
     Backend {
         dir: PathBuf,
@@ -374,7 +379,7 @@ impl EngineHandle {
     pub fn spawn_with(config: EngineConfig) -> std::io::Result<Self> {
         #[cfg(test)]
         let config = test_store::applied(config);
-        let store = open_store(&config).map_err(std::io::Error::other)?;
+        let store = open_store(&config).and_then(byob_store::Incognito::new).map_err(std::io::Error::other)?;
         let (inbox, rx) = channel();
         let artifact_types = config.artifact_types.clone();
         let engine = Engine::new(config, store, inbox.clone());
@@ -393,6 +398,15 @@ impl EngineHandle {
         let (reply, answer) = channel();
         self.inbox.send(Input::ChatWorkspace { chat: chat.to_owned(), reply }).ok()?;
         answer.recv_timeout(Duration::from_secs(5)).ok().flatten()
+    }
+
+    /// byob quits: end every incognito chat (their folders go now; the engine's memory goes
+    /// with the process). Waits a few seconds at most.
+    pub fn end_incognito(&self) {
+        let (reply, answer) = channel();
+        if self.inbox.send(Input::EndIncognito { reply }).is_ok() {
+            let _ = answer.recv_timeout(Duration::from_secs(5));
+        }
     }
 
     /// Attach a new client. `wake` is called whenever a message is queued for it.
@@ -470,6 +484,9 @@ struct Client {
     /// The new chat belongs to no project: it gets a folder of its own
     /// ([`Engine::unattached_root`]) when its first message creates it.
     new_unattached: bool,
+    /// The new chat is incognito: its id and temporary folder, made up front (so files
+    /// attached before its first message land there; see [`incognito`]).
+    new_incognito: Option<(String, PathBuf)>,
     new_layer: Layer,
     new_key: Option<String>,
     /// Its look as it last reported it, and when (`Engine::look_seq`; see [`look`]).
@@ -486,6 +503,7 @@ impl Client {
             caps: Vec::new(),
             new_in: None,
             new_unattached: false,
+            new_incognito: None,
             new_layer: Layer::default(),
             new_key: None,
             look: None,
@@ -597,8 +615,11 @@ struct Engine {
     inbox: Sender<Input>,
     /// Message ids it issues are only valid while it is open (the folder backend renumbers
     /// them per run): never persist one, use positions or the store's own references.
-    store: Box<dyn ChatStore>,
+    store: byob_store::Incognito,
     paths: Option<Paths>,
+    /// Where incognito chats keep their folders while they last (in the system's temporary
+    /// folder, one per data folder; swept at startup, see [`incognito`]).
+    incognito_root: PathBuf,
     /// Where chats without a project keep their folders (`<data>/chats-files/<chat>`).
     unattached_root: PathBuf,
     default_workspace: PathBuf,
@@ -733,7 +754,7 @@ fn run(mut engine: Engine, rx: Receiver<Input>) {
 }
 
 impl Engine {
-    fn new(config: EngineConfig, store: Box<dyn ChatStore>, inbox: Sender<Input>) -> Self {
+    fn new(config: EngineConfig, store: byob_store::Incognito, inbox: Sender<Input>) -> Self {
         let llm = byob_llm::Client::new(config.inference.clone()).map_err(|e| e.to_string());
         let mut endpoints = adapt::Endpoints::new(config.adapt);
         if let Ok(client) = &llm {
@@ -822,6 +843,7 @@ impl Engine {
             clients: BTreeMap::new(),
             inbox,
             store,
+            incognito_root: incognito::root(config.paths.as_ref()),
             unattached_root: config.paths.as_ref().map_or_else(|| std::env::temp_dir().join("byob-chats-files"), |p| p.data_dir.join("chats-files")),
             paths: config.paths,
             default_workspace: config.workspace,
@@ -874,6 +896,8 @@ impl Engine {
             }
         }
         engine.refresh_folder_stats();
+        // Incognito chats a crash left behind: their folders go now.
+        incognito::sweep(&engine.incognito_root);
         engine
     }
 
@@ -983,6 +1007,9 @@ impl Engine {
             None => (Vec::new(), Vec::new(), Vec::new()),
         };
         let summary = chat.as_deref().and_then(|c| self.summary(c));
+        if chat.is_some() {
+            self.drop_new_incognito(id);
+        }
         if let Some(client) = self.clients.get_mut(&id) {
             client.chat.clone_from(&chat);
         }
@@ -1018,7 +1045,11 @@ impl Engine {
         match (pinned, page) {
             (Ok(pinned), Ok(page)) => {
                 let pinned = pinned.iter().map(|c| self.chat_summary(c)).collect();
-                let recent = page.chats.iter().filter(|c| !c.pinned()).map(|c| self.chat_summary(c)).collect();
+                let mut recent: Vec<ChatSummary> = page.chats.iter().filter(|c| !c.pinned()).map(|c| self.chat_summary(c)).collect();
+                // Incognito chats are in no list of the store's: the first page carries them.
+                if after.is_none() {
+                    recent.extend(self.store.incognito_chats().unwrap_or_default().iter().map(|c| self.chat_summary(c)));
+                }
                 let next = page.next.as_ref().map(chats::protocol_cursor);
                 self.send_to(id, ServerMsg::Chats { pinned, recent, after, next });
             }
@@ -1031,6 +1062,9 @@ impl Engine {
     /// workspace with the global settings).
     pub(crate) fn create_chat(&mut self, client: Option<ClientId>, first_message: &str) -> Result<String, StoreError> {
         let title = chats::heuristic_title(first_message);
+        if let Some((id, folder)) = client.and_then(|c| self.clients.get_mut(&c)).and_then(|c| c.new_incognito.take()) {
+            return self.create_incognito_chat(client, &id, &title, &folder);
+        }
         let unattached = client.and_then(|c| self.clients.get(&c)).is_some_and(|c| c.new_unattached);
         let mut attempt = 0;
         let chat = loop {
@@ -1075,6 +1109,28 @@ impl Engine {
         Ok(chat.id)
     }
 
+    /// [`Self::create_chat`] for an incognito chat: in the store's memory, in its own
+    /// temporary folder, with no settings of its own and no project.
+    fn create_incognito_chat(&mut self, client: Option<ClientId>, id: &str, title: &str, folder: &std::path::Path) -> Result<String, StoreError> {
+        let chat = self.store.create_incognito_chat(id, title, folder)?;
+        if let Some(c) = client.and_then(|c| self.clients.get_mut(&c)) {
+            c.new_layer = Layer::default();
+            c.new_key = None;
+        }
+        let live = Live {
+            entries: Vec::new(),
+            workspace: Arc::new(chat.workspace.clone()),
+            artifacts: Vec::new(),
+            compactions: Vec::new(),
+            tally: compact::Tally::default(),
+            app_context: BTreeMap::new(),
+            sent: BTreeMap::new(),
+        };
+        self.live.insert(chat.id.clone(), live);
+        self.broadcast(ServerMsg::ChatUpdated(self.chat_summary(&chat)));
+        Ok(chat.id)
+    }
+
     /// Tell every client about a chat's new title, pin, activity or busy state.
     fn chat_changed(&mut self, chat: &str) {
         if let Some(s) = self.summary(chat) {
@@ -1115,6 +1171,9 @@ impl Engine {
     /// refreshes the workspace list.
     fn remove_chat(&mut self, chat: &str) -> Result<(), String> {
         let workspace = self.chat_workspace(chat);
+        if self.is_incognito(chat) {
+            return self.end_incognito_chat(chat, workspace.as_deref());
+        }
         // Read before the messages go: the files it attached.
         let uploads = self.store.messages(chat).map(|m| forget::attached_uploads(&m)).unwrap_or_else(|e| {
             log::warn!("reading the attachments of chat {chat}: {e}");
@@ -1138,7 +1197,7 @@ impl Engine {
             if self.is_unattached(folder) {
                 forget::remove_upload_folder(folder);
             } else {
-                match forget::uploads_in_use(self.store.as_ref(), folder, chat) {
+                match forget::uploads_in_use(&self.store, folder, chat) {
                     Ok(used) => forget::remove_uploads(folder, &uploads.difference(&used).cloned().collect()),
                     Err(e) => log::warn!("keeping chat {chat}'s uploads: other chats couldn't be read ({e})"),
                 }
@@ -1156,6 +1215,27 @@ impl Engine {
             log::warn!("forgetting the settings of chat {chat}: {e}");
         }
         self.set_scoped_key(&format!("chat:{chat}"), None);
+        self.broadcast(ServerMsg::ChatDeleted { id: chat.to_owned() });
+        let viewers: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.chat.as_deref() == Some(chat)).map(|(id, _)| *id).collect();
+        for id in viewers {
+            self.show_chat(id, None);
+        }
+        Ok(())
+    }
+
+    /// End incognito chat `chat`: the store forgets it, its folder goes, and so does
+    /// everything kept for it in memory.
+    fn end_incognito_chat(&mut self, chat: &str, folder: Option<&std::path::Path>) -> Result<(), String> {
+        self.store.delete_chat(chat).map_err(|e| format!("couldn't end the incognito chat: {e}"))?;
+        self.erase_incognito_files(folder);
+        self.live.remove(chat);
+        self.queues.remove(chat);
+        self.provisional.remove(chat);
+        self.chat_prompts.remove(chat);
+        self.drafts.retain(|(c, _), _| c != chat);
+        if let Some(ext) = self.ext.as_mut() {
+            ext.forget_chat(chat);
+        }
         self.broadcast(ServerMsg::ChatDeleted { id: chat.to_owned() });
         let viewers: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.chat.as_deref() == Some(chat)).map(|(id, _)| *id).collect();
         for id in viewers {
@@ -1345,14 +1425,14 @@ impl Engine {
     /// The state as the viewers of `chat` see it.
     fn state(&self, chat: Option<&str>) -> EngineState {
         let effective = chat.map(|c| self.chat_settings(Some(c), None));
-        self.state_with(chat, effective)
+        EngineState { incognito: chat.is_some_and(|c| self.is_incognito(c)), ..self.state_with(chat, effective) }
     }
 
     /// The state as client `id` sees it (its chat, or the new chat it is about to start).
     fn client_state(&self, id: ClientId) -> EngineState {
         let chat = self.client_chat(id);
         let effective = self.chat_settings(chat.as_deref(), Some(id));
-        self.state_with(chat.as_deref(), Some(effective))
+        EngineState { incognito: self.client_incognito(id), ..self.state_with(chat.as_deref(), Some(effective)) }
     }
 
     fn state_with(&self, chat: Option<&str>, effective: Option<workspaces::ChatSettings>) -> EngineState {
@@ -1390,6 +1470,7 @@ impl Engine {
             routines_active: self.routines.any_scheduled(),
             keep_running: Some(self.keep_running),
             routines_paused: Some(self.routines.paused),
+            incognito: false,
         }
     }
 
@@ -1422,6 +1503,7 @@ impl Engine {
                 self.clients.insert(id, Client::new(tx, wake));
             }
             Input::Disconnect { id } => {
+                self.drop_new_incognito(id);
                 self.clients.remove(&id);
                 self.live_views.forget_client(id);
                 self.gc();
@@ -1462,6 +1544,10 @@ impl Engine {
             }
             Input::Reported { chat, report } => self.routine_reported(&chat, report),
             Input::Channel(event) => self.channel_event(event),
+            Input::EndIncognito { reply } => {
+                self.end_incognito();
+                let _ = reply.send(());
+            }
         }
     }
 
@@ -1533,6 +1619,7 @@ impl Engine {
             ClientMsg::ListChats { after, limit } => self.send_chats(id, after, usize::try_from(limit).unwrap_or(FIRST_PAGE)),
             ClientMsg::NewChat { workspace } => self.new_chat(id, workspace),
             ClientMsg::NewUnattachedChat => self.new_unattached_chat(id),
+            ClientMsg::NewIncognitoChat => self.new_incognito_chat(id),
             ClientMsg::ChatToProject { chat } => self.chat_to_project(id, &chat),
             ClientMsg::OpenChat { id: chat } => self.show_chat(id, Some(chat)),
             ClientMsg::RenameChat { id: chat, title } => self.rename_chat(id, &chat, &title),
@@ -1827,6 +1914,8 @@ impl Engine {
             // Questions and must-confirm calls are never granted for good.
             _ if step.ask.is_some() => None,
             ApprovalAnswer::Always => chat.map(GrantScope::Chat),
+            // An incognito chat's "everywhere" is for it alone (and goes with it).
+            ApprovalAnswer::AlwaysEverywhere if chat.as_deref().is_some_and(|c| self.is_incognito(c)) => chat.map(GrantScope::Chat),
             ApprovalAnswer::AlwaysEverywhere => Some(GrantScope::Global),
             ApprovalAnswer::Allow | ApprovalAnswer::Deny | ApprovalAnswer::Unknown => None,
         };
@@ -2109,7 +2198,8 @@ impl Engine {
         let composed = self.compose_for(Some(&chat), None, true);
         // `/name args`: what the model gets instead (the transcript keeps what was typed).
         let model_text = composed.as_ref().and_then(|c| extensions::expand_slash(&text, c)).unwrap_or_else(|| text.clone());
-        let from_phone = self.messaging.next_turn.take();
+        // Phones never start or hear of an incognito chat's turns.
+        let from_phone = if self.is_incognito(&chat) { None } else { self.messaging.next_turn.take() };
         let model_text = match (&run, &from_phone) {
             (Some(r), _) => format!("{}\n\n{model_text}", r.note),
             (None, Some(f)) => format!("{}\n\n{model_text}", self.phone_note(f)),
@@ -2204,7 +2294,8 @@ impl Engine {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let steer = Arc::new(AtomicBool::new(false));
-        let title_from = (first && self.auto_title && self.provisional.contains_key(&chat)).then(|| text.clone());
+        // Not for an incognito chat: naming it would send its words to the utility model.
+        let title_from = (first && self.auto_title && self.provisional.contains_key(&chat) && !self.is_incognito(&chat)).then(|| text.clone());
         self.turns.insert(
             reply,
             Running {

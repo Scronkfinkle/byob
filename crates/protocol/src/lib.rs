@@ -175,6 +175,11 @@ pub enum ClientMsg {
     /// in whatever folder byob was started in. [`ClientMsg::ChatToProject`] can make that
     /// folder a project later (13.16, engine cap [`version::CAP_UNATTACHED`]).
     NewUnattachedChat,
+    /// Start a new, empty incognito chat in this client, like a browser's private window:
+    /// nothing of it is saved (it lives in the engine's memory and a temporary folder until
+    /// it is ended with [`ClientMsg::DeleteChat`] or byob quits), nothing is learned from it,
+    /// and it belongs to no project (13.25, engine cap [`version::CAP_INCOGNITO`]).
+    NewIncognitoChat,
     /// Make chat `chat`'s folder a project named after the chat (its chats, this one
     /// included, then belong to it). For a chat without a project; answered with
     /// [`ServerMsg::Workspaces`] (13.16, engine cap [`version::CAP_UNATTACHED`]).
@@ -700,6 +705,9 @@ pub struct ChatSummary {
     /// The routine whose run it is (19+): filed under the routine, kept out of Recent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// An incognito chat (25+): kept in memory only, listed apart while it lasts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incognito: bool,
 }
 
 impl ChatSummary {
@@ -1091,6 +1099,10 @@ pub struct EngineState {
     /// `None` from older engines).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routines_paused: Option<bool>,
+    /// The chat this client looks at, or the new chat it is about to start, is incognito
+    /// (25+; see [`ClientMsg::NewIncognitoChat`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incognito: bool,
 }
 
 /// How turns pass tools to the model.
@@ -1427,6 +1439,7 @@ mod tests {
             workspace: Some("w1".into()),
             archived_at: None,
             origin: None,
+            incognito: false,
         };
         for m in [
             ServerMsg::Chats { pinned: vec![], recent: vec![summary.clone()], after: None, next: Some(summary.cursor()) },
@@ -1559,6 +1572,7 @@ mod tests {
             ClientMsg::Retry,
             ClientMsg::Rewind { entry: 7, text: "again, differently".into() },
             ClientMsg::NewUnattachedChat,
+            ClientMsg::NewIncognitoChat,
             ClientMsg::ChatToProject { chat: "c1".into() },
         ] {
             assert_eq!(ClientMsg::from_json(&m.to_json()).unwrap(), m);

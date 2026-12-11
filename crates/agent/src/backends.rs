@@ -371,7 +371,8 @@ impl Engine {
 
     /// Engine event `event` in `chat`: to the backends that subscribed.
     pub(crate) fn emit(&mut self, chat: &str, event: &str, data: Value) {
-        if self.ext.as_ref().is_none_or(|e| e.backends.is_empty()) {
+        // Plugins' backends never hear about an incognito chat.
+        if self.ext.as_ref().is_none_or(|e| e.backends.is_empty()) || self.is_incognito(chat) {
             return;
         }
         let ws = match self.live.get(chat) {

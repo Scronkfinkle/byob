@@ -176,6 +176,11 @@ pub fn eye(p: &egui::Painter, r: Rect, c: Color32) {
     outline(p, r, regular::EYE, c);
 }
 
+/// "Incognito: nothing kept".
+pub fn incognito(p: &egui::Painter, r: Rect, c: Color32) {
+    outline(p, r, regular::EYE_SLASH, c);
+}
+
 /// "Kept safe".
 pub fn shield(p: &egui::Painter, r: Rect, c: Color32) {
     outline(p, r, regular::SHIELD, c);
@@ -518,6 +523,7 @@ pub fn name_of(paint: Paint) -> Option<&'static str> {
         (chevron_right, "open"),
         (arrow_left, "back"),
         (eye, "view"),
+        (incognito, "incognito"),
         (shield, "safety"),
         (bolt, "power"),
         (check, "done"),
@@ -567,6 +573,7 @@ pub fn glyph_name(text: &str) -> Option<&'static str> {
     const GLYPHS: &[(&str, &str)] = &[
         (regular::SLIDERS_HORIZONTAL, "chat settings"),
         (regular::GEAR_SIX, "settings"),
+        (regular::EYE_SLASH, "incognito"),
         (regular::SIDEBAR_SIMPLE, "sidebar"),
         (regular::DOTS_THREE, "more"),
         (regular::PUZZLE_PIECE, "plugins"),

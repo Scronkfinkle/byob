@@ -38,6 +38,7 @@ pub fn summary(chat: &Chat, busy: bool, workspace: Option<String>) -> ChatSummar
         updated_at: chat.updated_at,
         pinned_at: chat.pinned_at,
         busy,
+        incognito: false,
         workspace,
         archived_at: chat.archived_at,
         origin: chat.origin.clone(),

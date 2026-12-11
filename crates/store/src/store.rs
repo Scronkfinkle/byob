@@ -64,6 +64,16 @@ impl Store {
         Self::init(conn, PathBuf::from(":memory:"), false)
     }
 
+    /// An in-memory database that never touches the disk (temporary tables and sorts stay
+    /// in memory too) and numbers its messages from `first_message_id` (so its ids can't be
+    /// mistaken for another store's; see [`crate::Incognito`]).
+    pub fn open_in_memory_from(first_message_id: i64) -> Result<Self> {
+        let store = Self::open_in_memory()?;
+        store.conn.pragma_update(None, "temp_store", "MEMORY")?;
+        store.conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('messages', ?1)", params![first_message_id.saturating_sub(1)])?;
+        Ok(store)
+    }
+
     fn init(conn: Connection, path: PathBuf, wal: bool) -> Result<Self> {
         let classify = |e| StoreError::classify(e, &path);
         conn.busy_timeout(BUSY_TIMEOUT).map_err(classify)?;

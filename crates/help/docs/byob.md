@@ -108,6 +108,24 @@ sliders next to a chat's title show what's inherited and what's set there: model
 saved models), approvals, tool calling, compaction, subagents and their model, extra
 instructions.
 
+**Deleting a chat** deletes what was only its own: its messages, the files you attached to it
+(in a workspace, those no other chat there attached too), its plan, its undo backups and its
+settings. What it made (artifacts) stays in the Library, marked as from a deleted chat, until
+you delete it there.
+
+**Incognito chats** (New chat's arrow → New incognito chat, or Ctrl/Cmd+Shift+N on the
+desktop) work like a browser's private window. Nothing of one is saved on this computer: its
+messages live in byob's memory only, its files (what you attach, what its tools write) in a
+temporary folder of its own, and it has no settings of its own and no project. Nothing is
+learned from it: memory, routines and making or keeping plugins aren't offered there, plugins'
+background processes don't hear of it, "always allow everywhere" counts for it alone, its title
+is its first line (no titling request), and your phone and notifications never carry it. It's
+listed under Incognito while it lasts and in no search, the Library or the phone's `/chats`.
+Ending it (its menu → End incognito chat) or quitting byob erases it and its folder; after a
+crash, byob sweeps the folder away at its next start. What it doesn't change: the model's server
+still sees the conversation (a hosted provider may keep it), and plugins, tools or MCP servers
+you installed may keep their own copies of what they're given or reach on the web.
+
 **While a reply runs** you can keep typing. Enter (or **Send**) sends your message to the reply
 itself: byob reads it at its next step, as soon as the tools it is running finish, and it
 carries on with your correction in view; the message shows in the chat where it landed. Until

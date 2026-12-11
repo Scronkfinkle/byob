@@ -903,6 +903,9 @@ fn run_ui(args: Args, engine: EngineHandle, saved_theme: byob_ui_egui::theme::Th
             break Ok(());
         }
     };
+    // Quitting ends incognito chats: their folders go now (a crash leaves them for the next
+    // start to sweep).
+    engine.end_incognito();
     if let Some(path) = scratch_state {
         let _ = std::fs::remove_file(path);
     }

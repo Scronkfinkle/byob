@@ -26,6 +26,7 @@
 //!   in order, through one courier thread. Per routine at most [`DAILY_CAP`] texts a day
 //!   (beyond that they're held and go as one message); at most [`HOURLY_CAP`] an hour overall.
 
+use byob_store::ChatStore as _;
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
@@ -1121,6 +1122,10 @@ impl Engine {
     pub(crate) fn phone_waiting(&mut self, entry: u64, step: &Step) {
         let Some(run) = self.turns.get(&entry) else { return };
         let (routine, from, chat) = (run.routine.clone(), run.phone.clone(), run.chat.clone());
+        // A phone never hears of an incognito chat.
+        if self.is_incognito(&chat) {
+            return;
+        }
         // A phone unpaired (or replaced) since it started the turn gets nothing more.
         let from = from.filter(|f| self.messaging.file.paired(&f.channel, &f.peer));
         let texts = routine.as_deref().is_some_and(|r| self.texts_me(r));

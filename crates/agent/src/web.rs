@@ -16,6 +16,7 @@
 //! Anything slow (servers, backends, files) runs on a worker thread that answers with
 //! `Input::Reply`, so a stuck server never blocks the engine.
 
+use byob_store::ChatStore as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

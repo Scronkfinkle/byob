@@ -7,6 +7,7 @@
 //! `byob_types::config::resolve` and turns the result into the endpoint, the permission
 //! policy and the environment plan for `run_command`.
 
+use byob_store::ChatStore as _;
 use std::path::{Path, PathBuf};
 
 use byob_protocol::workspace::{MAX_LISTED_FOLDERS, NewFolder};
@@ -146,7 +147,9 @@ pub(crate) fn folder_list(path: Option<&str>) -> FolderList {
 impl Engine {
     /// A chat as the chat list shows it, with its workspace.
     pub(crate) fn chat_summary(&self, c: &Chat) -> byob_protocol::ChatSummary {
-        chats::summary(c, self.chat_busy(&c.id), self.workspaces.by_folder(&c.workspace).map(|w| w.id.clone()))
+        let mut s = chats::summary(c, self.chat_busy(&c.id), self.workspaces.by_folder(&c.workspace).map(|w| w.id.clone()));
+        s.incognito = self.is_incognito(&c.id);
+        s
     }
 
     /// Make `folder` a workspace if it isn't one; true if it is new.
@@ -217,8 +220,8 @@ impl Engine {
     /// default one (registered or not: `None` means the default folder). `None` too for a
     /// new chat without a project.
     pub(crate) fn new_chat_workspace(&self, id: ClientId) -> Option<WorkspaceRow> {
-        // A chat without a project has none, not even the default one.
-        if self.clients.get(&id).is_some_and(|c| c.new_unattached) {
+        // A chat without a project has none, not even the default one (nor an incognito one).
+        if self.clients.get(&id).is_some_and(|c| c.new_unattached || c.new_incognito.is_some()) {
             return None;
         }
         let picked = self.clients.get(&id).and_then(|c| c.new_in.as_deref()).and_then(|w| self.workspaces.get(w));
@@ -240,6 +243,9 @@ impl Engine {
     /// The folder client `client`'s new chat works in before its first message creates it:
     /// its project's, else (no project) the shared drafts folder, else the default folder.
     pub(crate) fn new_chat_folder(&self, client: ClientId) -> PathBuf {
+        if let Some((_, folder)) = self.clients.get(&client).and_then(|c| c.new_incognito.as_ref()) {
+            return folder.clone();
+        }
         if self.clients.get(&client).is_some_and(|c| c.new_unattached) {
             let drafts = self.unattached_root.join("drafts");
             let _ = std::fs::create_dir_all(&drafts);
@@ -250,6 +256,7 @@ impl Engine {
 
     /// `ClientMsg::NewUnattachedChat`: a new chat that belongs to no project.
     pub(crate) fn new_unattached_chat(&mut self, client: ClientId) {
+        self.drop_new_incognito(client);
         if let Some(c) = self.clients.get_mut(&client) {
             c.new_in = None;
             c.new_unattached = true;
@@ -262,6 +269,10 @@ impl Engine {
     /// `ClientMsg::ChatToProject`: register a chat's own folder as a project named after
     /// the chat; its chats then belong to it.
     pub(crate) fn chat_to_project(&mut self, client: ClientId, chat: &str) {
+        if self.is_incognito(chat) {
+            self.notice(client, "an incognito chat can't become a project: its folder goes when it ends".into());
+            return;
+        }
         let Some(folder) = self.chat_folder(chat) else {
             self.notice(client, "that chat no longer exists".into());
             return;
@@ -286,6 +297,7 @@ impl Engine {
     /// `ClientMsg::NewChat`: a new chat in `workspace`, else in the workspace of the chat
     /// in view (or, for a chat without one, another chat without one), else in the default.
     pub(crate) fn new_chat(&mut self, client: ClientId, workspace: Option<String>) {
+        self.drop_new_incognito(client);
         let in_view_unattached = workspace.is_none() && self.client_chat(client).and_then(|c| self.chat_folder(&c)).is_some_and(|f| self.is_unattached(&f));
         if in_view_unattached {
             self.new_unattached_chat(client);
@@ -395,7 +407,8 @@ impl Engine {
                 (ws, self.workspaces.chat_config(c).cloned(), self.scoped_key(&format!("chat:{c}")).cloned())
             }
             None => {
-                let ws = client.and_then(|id| self.new_chat_workspace(id)).or_else(|| self.default_workspace_row().cloned());
+                let incognito = client.and_then(|id| self.clients.get(&id)).is_some_and(|c| c.new_incognito.is_some());
+                let ws = client.and_then(|id| self.new_chat_workspace(id)).or_else(|| self.default_workspace_row().cloned().filter(|_| !incognito));
                 let pending = client.and_then(|id| self.clients.get(&id));
                 (ws, pending.map(|p| p.new_layer.clone()), pending.and_then(|p| p.new_key.clone()))
             }
@@ -785,6 +798,9 @@ impl Engine {
                     self.record_env_choice(&old.folder, layer.env);
                 }
                 self.broadcast_workspaces();
+            }
+            ConfigScope::Chat if self.client_incognito(client) => {
+                return Err("an incognito chat uses your usual settings: settings of its own would be saved".into());
             }
             ConfigScope::Chat => {
                 let mut layer = layer.validated(Level::Chat)?;

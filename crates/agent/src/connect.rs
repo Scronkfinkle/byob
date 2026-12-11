@@ -5,6 +5,7 @@
 //! Everything that talks to a server runs on its own short-lived thread and reports back
 //! through the engine inbox ([`Input::Link`]).
 
+use byob_store::ChatStore as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::Sender;
 use std::thread;

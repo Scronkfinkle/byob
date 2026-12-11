@@ -242,6 +242,12 @@ fn draft_key(chat: Option<&str>, workspace: Option<&str>) -> String {
     }
 }
 
+/// The draft key of a new incognito chat (never stored).
+const INCOGNITO_DRAFT: &str = "incognito:new";
+
+/// What an empty incognito chat says: honestly, what is and isn't kept.
+pub const INCOGNITO_NOTE: &str = "Incognito: nothing of this chat is saved on this computer, and nothing is learned from it. It's gone when you end it or quit byob.\n\nThe model's server still sees the conversation (a hosted provider may keep it), and plugins or MCP servers you installed may keep their own copies of what they're given.";
+
 /// Drafts kept across launches, at most.
 const MAX_DRAFTS: usize = 100;
 
@@ -628,8 +634,15 @@ impl ByobApp {
         p.projects_reverse = self.projects.reverse;
         p.routines_seen = self.routines.seen.clone();
         let current = (!self.draft_key.is_empty() && !self.input.trim().is_empty()).then(|| (self.draft_key.clone(), self.input.clone()));
-        p.drafts = self.drafts.iter().map(|(k, v)| (k.clone(), v.clone())).chain(current).take(MAX_DRAFTS).collect();
+        // Incognito chats' unsent text is never kept on this device.
+        let kept = |k: &String| k != INCOGNITO_DRAFT && k.strip_prefix("chat:").is_none_or(|id| !self.sidebar.is_incognito(id));
+        p.drafts = self.drafts.iter().map(|(k, v)| (k.clone(), v.clone())).chain(current).filter(|(k, _)| kept(k)).take(MAX_DRAFTS).collect();
         p
+    }
+
+    /// Whether the chat on screen (or the new chat about to start) is incognito.
+    pub fn incognito(&self) -> bool {
+        self.state.as_ref().is_some_and(|s| s.incognito) || self.sidebar.current().is_some_and(|c| c.incognito)
     }
 
     /// Restore them (at startup, before the engine said which chat is in view).
@@ -675,7 +688,10 @@ impl ByobApp {
     }
 
     pub fn pane_prefs(&self) -> pane::PanePrefs {
-        self.artifacts.pane_prefs()
+        let mut p = self.artifacts.pane_prefs();
+        // Nor are its open tabs.
+        p.chats.retain(|c| !self.sidebar.is_incognito(&c.chat));
+        p
     }
 
     /// Where the desktop app serves artifacts for "Open in browser" (may start a server).
@@ -713,7 +729,12 @@ impl ByobApp {
                 // The queued message being edited stays queued in the chat we leave.
                 self.end_edit();
                 // Each chat keeps its unsent text (and the new chat its own).
-                self.switch_draft(draft_key(chat.as_ref().map(|c| c.id.as_str()), workspace.as_deref()), chat.is_some());
+                let key = match chat {
+                    // A new incognito chat's text has a place of its own (never stored).
+                    None if self.state.as_ref().is_some_and(|s| s.incognito) => INCOGNITO_DRAFT.to_owned(),
+                    _ => draft_key(chat.as_ref().map(|c| c.id.as_str()), workspace.as_deref()),
+                };
+                self.switch_draft(key, chat.is_some());
                 // A new chat: its composer is the form, ready to type in (with the first words
                 // when a page started it).
                 if chat.is_none() {
@@ -1388,6 +1409,7 @@ impl ByobApp {
         let t = self.tokens;
         self.sidebar.set_artifacts(self.artifacts.len());
         self.sidebar.unattached = self.engine_has(byob_protocol::version::CAP_UNATTACHED);
+        self.sidebar.incognito_ok = self.engine_has(byob_protocol::version::CAP_INCOGNITO);
         self.sidebar.archive = self.engine_has(byob_protocol::version::CAP_ARCHIVE);
         self.sidebar.status = self.footer_status();
         self.sidebar.page = match self.page {
@@ -1853,6 +1875,21 @@ impl ByobApp {
                 Some(connect::CardAction::OpenSettings) => self.open_connection(),
                 None => {}
             },
+            connect::EmptyView::Ready | connect::EmptyView::Waiting if self.incognito() => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.3).max(t.pad(12.0)));
+                    let size = t.text_size(28.0);
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                    icons::incognito(ui.painter(), rect, t.text_dim);
+                    ui.add_space(t.pad(6.0));
+                    ui.set_max_width(460.0);
+                    for (i, para) in INCOGNITO_NOTE.split("\n\n").enumerate() {
+                        let text = egui::RichText::new(para).color(if i == 0 { t.text } else { t.text_dim });
+                        ui.add(egui::Label::new(text).wrap());
+                        ui.add_space(t.pad(6.0));
+                    }
+                });
+            }
             connect::EmptyView::Ready | connect::EmptyView::Waiting => {
                 // Switched-on plugins' starters (`starters` in their manifests): a click
                 // sends the prompt.
@@ -2210,6 +2247,9 @@ mod app_tests {
     mod look;
     mod rewind;
 
+    /// Incognito chats: the label and note, the list, and nothing kept in the prefs.
+    mod incognito;
+
     /// Fluid in the window: inserts (the plugins' too) and their actions.
     mod inserts;
 
@@ -2315,6 +2355,7 @@ mod app_tests {
                     workspace: Some("w".into()),
                     archived_at: None,
                     origin: None,
+                    incognito: false,
                 }),
                 workspace: Some("w".into()),
             },
@@ -2776,6 +2817,7 @@ mod app_tests {
             workspace: None,
             archived_at: None,
             origin: None,
+            incognito: false,
         };
         fake.inbox.lock().unwrap().push(ServerMsg::ChatOpened { chat: Some(other), workspace: None });
         frame(&ctx, &mut app, 1000.0);
@@ -3025,6 +3067,7 @@ mod app_tests {
             workspace: Some(ws.into()),
             archived_at: None,
             origin: None,
+            incognito: false,
         }
     }
 

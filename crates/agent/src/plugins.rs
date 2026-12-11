@@ -3,6 +3,7 @@
 //! ([`PluginOp`]), MCP servers connecting on worker threads, plugin cards on steps, and the
 //! clients' plugin messages (switches, settings, keep, remove, trust).
 
+use byob_store::ChatStore as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -107,6 +108,9 @@ impl Engine {
                 return w.workspace;
             }
         }
+        if let Some((_, folder)) = client.and_then(|id| self.clients.get(&id)).and_then(|c| c.new_incognito.as_ref()) {
+            return folder.clone();
+        }
         client.and_then(|id| self.new_chat_workspace(id)).map_or_else(|| self.default_workspace.clone(), |w| w.folder)
     }
 
@@ -126,7 +130,14 @@ impl Engine {
                 self.revoke_grants(scope, chat, &ws, &tools);
             }
         }
-        let composed = self.compose_now(chat, &ws, &effective);
+        let mut composed = self.compose_now(chat, &ws, &effective);
+        let incognito = match chat {
+            Some(c) => self.is_incognito(c),
+            None => client.is_some_and(|id| self.client_incognito(id)),
+        };
+        if incognito && let Some(c) = composed.as_mut() {
+            Self::incognito_composed(c);
+        }
         if changed_any {
             self.extensions_changed();
         }

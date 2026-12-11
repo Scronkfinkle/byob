@@ -37,6 +37,7 @@ mod files;
 mod folder;
 mod grants;
 mod import;
+mod incognito;
 mod journal;
 mod messages;
 pub mod model;
@@ -58,6 +59,7 @@ pub use compactions::MAX_SUMMARY;
 pub use error::{Result, StoreError};
 pub use files::Loaded;
 pub use folder::FolderStore;
+pub use incognito::{Incognito, MEMORY_IDS};
 pub use model::{
     AgentRun, Attachment, Chat, ChatCursor, ChatPage, Compaction, GrantScope, MAX_STORED_ATTACHMENTS, MessageId, MessageStats, Millis, NewAgentRun,
     NewCompaction, NewMessage, NewStep, Role, Step, StepAccess, StepChange, StepResult, StoredMessage, UndoOp, agent_run_id_ok,

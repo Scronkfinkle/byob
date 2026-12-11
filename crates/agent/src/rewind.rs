@@ -3,6 +3,7 @@
 //! Files the removed replies changed stay as they are.
 
 use byob_protocol::{EntryRole, NoticeLevel, ServerMsg};
+use byob_store::ChatStore as _;
 
 use crate::{ClientId, Engine, chats};
 
