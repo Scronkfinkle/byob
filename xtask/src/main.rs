@@ -26,6 +26,8 @@ const LAYERS: &[(&str, u8)] = &[
     ("byob-docs", 1),
     // times, zones, recurrence and schedules (pure; used by calendar and the engine's routines)
     ("byob-when", 1),
+    // seitan.chat rooms: the wire format and a blocking relay client (used by the engine's room tools)
+    ("byob-seitan", 1),
     ("byob-tools", 2),
     ("byob-mcp", 2),
     ("byob-sandbox", 2),

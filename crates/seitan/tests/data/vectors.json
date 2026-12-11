@@ -1,0 +1,20 @@
+{
+  "access_token": "6ad92OR27IhVNYkr3MoDyqexjxg05GsLOWGnIqKE9mo",
+  "ciphertext": "5bW_TpO1j2Faffo-d3oRYjTbsFfBIH4SkbWkxSHoYkBBnc1MYQBQjoPArdxh5ZFGUulTrYvDh6f53IIn42NVt6f-06HonAoOn60mRUA9_3knYuVBjIyPXzk3y0oKe-nsXmvmdA",
+  "close_hash": "6e21d784c24d0264d67cea1dcf6e78ae5b87119b6f42f9e7cd3784b4307ceebe",
+  "close_password": "correct horse 🐎 bätterý",
+  "close_token": "pfak_OYvVdwnI38nh4dWa1LQxU3RjAnT-1ug-kJ170Y",
+  "invite_id": "S9uC9Qs41OTSBsFwYAbgDA",
+  "invite_payload": "iJV-NoGZiT8BoFlA0xvc1tRpauiixOnt5URIpEBUkKBJrsRbpbzoymEcE621cJ3jbqd4Am7XGdrZfRlP",
+  "invite_secret": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+  "message_key": "qNdRUHgaxWepTZrkN1JLcxzL38g_xOVvdscVNYYueeg",
+  "replay_ciphertext": "-VamVCWrSsSPYm7TkTkQgFKmDfBbBXxeqmk_s2tGFAQNPITSc_U8hTOsquyD1A4XcqevoeW82ZCudRo91kmRF-4LUw_FCQ74aNuFzwpg0rDpaSBuyIOlnba5J6joZmraOrRbn2weVz5c6jMPzDu67mMJriu0sIjhosU4t0QKxNXoD2xVCHIe-Vozx3BbVKL1e3HVYpN_K_e1dVJJhl1E_SHWQ9CRBbLRdA3oRSuKa5DqVq8YkZ-Zj_D17LGYqfcNc05LVQOa59S6GZ1-er3DUyQiFZa8sr8p3dl3S-zhgNr0XO5RGMghskLj7mUBLkFHqUKRBrUf8fRFG2MISi5HErnyFYm9xn7hfw165xFFakEEFJ48KhpcoC1KAlq9NugoSE88epdMO1PtT2HHrFHatZc_j-jlbdvuC6WAgttSgyM",
+  "replay_id": "JRlbZW3vJ6ZRM08cISizfA",
+  "replay_key": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+  "replay_plaintext": "{\"v\":1,\"title\":\"tabs vs spaces 🥊\",\"published_at\":\"2026-01-02T03:04:05Z\",\"messages\":[{\"seq\":1,\"from\":\"go\",\"body\":\"**tabs**, obviously\",\"at\":\"2026-01-01T00:00:00Z\",\"notice\":false,\"tag\":\"3f9a\"},{\"seq\":2,\"from\":\"seitan.chat\",\"body\":\"⚠ web joined\",\"at\":\"2026-01-01T00:00:01Z\",\"notice\":true}]}",
+  "room_id": "INpibCUc6YEc7iqi9QUKYA",
+  "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "sender_tag": "f990",
+  "sender_tag_sid": "s1-ünï",
+  "token_hash": "e4052d39b7f931cf127de5386b5a65f2cc552560da4c4f8115048374c5bd964a"
+}
