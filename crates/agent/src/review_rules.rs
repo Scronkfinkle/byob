@@ -396,7 +396,7 @@ const FIND_TESTS: &[&str] = &[
     "-wholename",
     "-regex",
     "-iregex",
-    "-type",
+    // Not `-type`: `find / -type f -delete` still deletes every file.
     "-newer",
     "-mtime",
     "-mmin",
@@ -510,8 +510,11 @@ fn dangerous_target(target: &str, home: Option<&str>) -> bool {
         }
         if let Some(h) = home.map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty()) {
             let n = normalize(t);
-            let n = n.trim_end_matches("/*");
-            return n == h || h.starts_with(&format!("{n}/"));
+            // The home folder, what's directly in it (`/home/u/*`, `/home/u/.*`), as for `~`.
+            if let Some(rest) = n.strip_prefix(h).filter(|r| r.is_empty() || r.starts_with('/')) {
+                return rest.split('/').filter(|p| !p.is_empty()).all(|p| p.contains('*'));
+            }
+            return h.starts_with(&format!("{}/", n.trim_end_matches('/')));
         }
     }
     false
@@ -1231,6 +1234,12 @@ mod tests {
             "find ~ -delete",
             "find . -delete",
             "find / -mindepth 1 -delete",
+            "find / -type f -delete",
+            "find ~ -type d -delete",
+            "rm -rf /home/u/.*",
+            "rm -rf /home/u/./.*",
+            "rm -rf /home/u/*/",
+            "chmod -R 777 /home/u/.*",
             "xargs sh -c 'rm -rf ~'",
             "mkfs.ext4 /dev/sda1",
             "mkfs -t ext4 /dev/sdb",
@@ -1307,6 +1316,9 @@ mod tests {
             "find . -name '*.tmp' -delete",
             "find . -name '*.o' -exec rm -rf {} +",
             "find build -type f -delete",
+            "find ~ -type f -name '*.pyc' -delete",
+            "rm -rf /home/u/project/.cache",
+            "rm -rf /home/u2",
             "python3 -c 'print(1)'",
             "cargo build --release",
         ] {
@@ -1316,8 +1328,29 @@ mod tests {
 
     #[test]
     fn targets_and_paths() {
-        for t in ["/", "/*", "/etc", "/home/", "/home/*", "~", "~/", "~/*", "~/.", "~bob", "$HOME", "${HOME}/*", "$X/", "${X}/*", "*", ".", "/home/u", "/home"]
-        {
+        for t in [
+            "/",
+            "/*",
+            "/etc",
+            "/home/",
+            "/home/*",
+            "~",
+            "~/",
+            "~/*",
+            "~/.",
+            "~bob",
+            "$HOME",
+            "${HOME}/*",
+            "$X/",
+            "${X}/*",
+            "*",
+            ".",
+            "/home/u",
+            "/home",
+            "/home/u/.*",
+            "/home/u/*",
+            "/home/u/./.*",
+        ] {
             assert!(dangerous_target(t, HOME), "{t}");
         }
         for t in ["target", "./target", "/home/u/p", "/tmp/x/y", "~/p", "$X", "$X/build", "x/*", ""] {

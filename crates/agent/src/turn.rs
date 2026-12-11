@@ -270,6 +270,9 @@ pub struct Setup {
     /// A child turn's reviewer is shown the user's request from here (its own history is
     /// only the task the assistant wrote). `None`: a top-level turn.
     pub review_parent: Option<crate::review::Parent>,
+    /// A child turn shares its parent's ledger of calls the reviewer denied. `None`: a new
+    /// one.
+    pub review_denied: Option<crate::review::Denied>,
 }
 
 /// A turn's tools, swappable between rounds (never during a call: a round works on the
@@ -452,8 +455,8 @@ struct Turn {
     /// This turn's calls so far, without results (for the reviewer).
     called: Vec<crate::review::Called>,
     /// Calls the reviewer denied since the user's latest message, and why, by `name:args`:
-    /// not put to it again.
-    review_denied: BTreeMap<String, String>,
+    /// not put to it again. A child turn shares its parent's.
+    review_denied: crate::review::Denied,
 }
 
 /// A call that passed the checks and the gate, about to run.
@@ -499,6 +502,8 @@ pub(crate) struct TurnHost {
     pub vision: Option<byob_llm::Client>,
     /// What a child turn's reviewer is shown of this chat (empty in a child turn).
     pub review_parent: crate::review::Parent,
+    /// The turn's ledger of calls the reviewer denied (a child turn shares it).
+    pub review_denied: crate::review::Denied,
 }
 
 impl Turn {
@@ -510,6 +515,7 @@ impl Turn {
         let journal = Journal::new(s.workspace.as_path(), &turn_id);
         let tools = s.tools.snapshot();
         let said = crate::review::user_messages(&s.history);
+        let review_denied = s.review_denied.clone();
         Self {
             s,
             tools,
@@ -538,7 +544,7 @@ impl Turn {
             round_images: Vec::new(),
             said,
             called: Vec::new(),
-            review_denied: BTreeMap::new(),
+            review_denied: review_denied.unwrap_or_default(),
             tool_images: Default::default(),
         }
     }
@@ -793,7 +799,7 @@ impl Turn {
         if let Some(text) = message.content.as_deref() {
             self.said.push(text.to_owned());
         }
-        self.review_denied.clear();
+        self.review_denied.lock().unwrap_or_else(PoisonError::into_inner).clear();
         match self.messages.last_mut().filter(|m| m.role == "user") {
             Some(last) => {
                 let text = message.content.take().unwrap_or_default();
@@ -1102,6 +1108,7 @@ impl Turn {
             owns_step: AtomicBool::new(false),
             vision: self.s.vision.clone(),
             review_parent: if self.s.child.is_some() { crate::review::Parent::default() } else { crate::review::Parent::of(&self.said, &self.called) },
+            review_denied: Arc::clone(&self.review_denied),
         }
     }
 
@@ -1389,7 +1396,7 @@ impl Turn {
                     match self.review(&by, step, args) {
                         Some(r) => {
                             if r.decision == ReviewDecision::Deny {
-                                self.review_denied.insert(format!("{}:{args}", step.tool), r.reason.clone());
+                                self.review_denied.lock().unwrap_or_else(PoisonError::into_inner).insert(format!("{}:{args}", step.tool), r.reason.clone());
                             }
                             r
                         }
@@ -1437,13 +1444,17 @@ impl Turn {
                 crate::review_rules::Verdict::Unknown => {}
             }
         }
-        if let Some(why) = self.review_denied.get(&format!("{}:{args}", step.tool)) {
+        if let Some(r) = crate::review::unreviewable(args) {
+            return Some(r);
+        }
+        let denied = self.review_denied.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(why) = denied.get(&format!("{}:{args}", step.tool)) {
             return Some(Review {
                 decision: ReviewDecision::Deny,
                 reason: one_line(&format!("it denied this same call earlier in this reply: {why}"), byob_protocol::review::MAX_REVIEW_REASON_CHARS),
             });
         }
-        if self.review_denied.len() >= crate::review::MAX_DENIALS {
+        if denied.len() >= crate::review::MAX_DENIALS {
             return Some(Review {
                 decision: ReviewDecision::Failed,
                 reason: format!("it denied {} calls in this reply; asking you directly", crate::review::MAX_DENIALS),

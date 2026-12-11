@@ -256,6 +256,8 @@ pub struct Launch {
     pub vision: Option<byob_llm::Client>,
     /// What the subagent's reviewer is shown of the chat (Reviewed approvals).
     pub review_parent: crate::review::Parent,
+    /// The chat's ledger of calls the reviewer denied: the subagent shares it.
+    pub review_denied: crate::review::Denied,
 }
 
 /// The `delegate` tool of one turn: checks the call, starts the subagent through the turn
@@ -311,6 +313,7 @@ impl byob_tools::Tool for DelegateTool {
             hooks: host.hooks.clone(),
             vision: host.vision.clone(),
             review_parent: host.review_parent.clone(),
+            review_denied: Arc::clone(&host.review_denied),
         };
         match launch_job(&self.env, job, launch) {
             Ok(report) => {
@@ -700,6 +703,7 @@ fn run(job: Job, l: &Launch, step: &mut Step, (slots, leases): (&Arc<Slots>, &Ar
         scripted: None,
         steer: None,
         review_parent: Some(l.review_parent.clone()),
+        review_denied: Some(Arc::clone(&l.review_denied)),
     };
     let out = turn::run_child(setup);
     done.store(true, Ordering::Relaxed);

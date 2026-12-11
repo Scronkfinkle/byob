@@ -2383,6 +2383,7 @@ impl Engine {
             scripted,
             steer: Some(steer),
             review_parent: None,
+            review_denied: None,
         };
         if let Err(e) = turn::spawn(setup) {
             self.handle_turn(turn::TurnEvent::Finished { id: reply, error: Some(format!("could not start turn: {e}")), stats: None });
