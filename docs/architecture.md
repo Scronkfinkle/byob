@@ -680,7 +680,7 @@ plugin. Switched off, the feature is hidden and nothing gets looser. The user's 
   the last 500); `<data>/companions/<id>/files` its computer; `<config>/companions/<id>/` its
   memory (kept out of any project). Its chats have `origin` `companion:<id>`, a room's
   `room:<id>` (`byob_types::origin::Origin::parse` reads every origin: a bare id is still a
-  routine's run). Schema v10 adds `messages.actor` (the folder store's `message_added.actor`;
+  routine's run). Schema v10 adds `messages.actor` and `messages.feedback` (the folder store's `message_added.actor`;
   chat.md labels the message with it).
 - **Saving** a new one (`ClientMsg::SaveCompanion`, or `create_companion` after a must-confirm
   card) makes its computer, a project with `extra.companion` = its id, env Container when

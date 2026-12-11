@@ -188,43 +188,43 @@ fn migrates_v9_messages_to_having_no_actor() {
     assert_eq!(s.message(id).unwrap().unwrap().actor.as_deref(), Some("wren"));
 }
 
-/// A v10 database (companions' `actor`) gets `feedback`: none on older rows; a thumb is
-/// kept and taken back.
+/// A v9 database's messages get `feedback` in v10 too: none on older rows; a thumb is kept
+/// and taken back.
 #[test]
-fn migrates_v10_messages_to_having_no_thumb() {
+fn migrates_v9_messages_to_having_no_thumb() {
     let dir = TempDir::new();
     let path = dir.path().join("byob.db");
     {
         let c = Connection::open(&path).unwrap();
-        schema::migrate_to(&c, 10).unwrap();
+        schema::migrate_to(&c, 9).unwrap();
         c.execute_batch(
             "INSERT INTO chats (id, title, workspace, created_at, updated_at) VALUES ('old', 'Old chat', '/w', 1, 2);
-             INSERT INTO messages (chat_id, role, content, created_at, actor) VALUES ('old', 'assistant', 'hello', 2, 'wren');",
+             INSERT INTO messages (chat_id, role, content, created_at) VALUES ('old', 'assistant', 'hello', 2);",
         )
         .unwrap();
     }
     let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 11);
+    assert_eq!(s.schema_version().unwrap(), 10);
     let m = s.messages("old").unwrap().remove(0);
-    assert_eq!((m.actor.as_deref(), m.feedback), (Some("wren"), None));
+    assert_eq!((m.actor.as_deref(), m.feedback), (None, None));
     s.set_message_feedback(m.id, Some("down")).unwrap();
     assert_eq!(s.message(m.id).unwrap().unwrap().feedback.as_deref(), Some("down"));
     s.set_message_feedback(m.id, None).unwrap();
     assert_eq!(s.message(m.id).unwrap().unwrap().feedback, None);
 }
 
-/// A database a newer build made (v12, one past this build's) is refused, not opened.
+/// A database a newer build made (v11, one past this build's) is refused, not opened.
 #[test]
-fn a_v12_database_is_refused() {
+fn a_v11_database_is_refused() {
     let dir = TempDir::new();
     let path = dir.path().join("byob.db");
     {
         let c = Connection::open(&path).unwrap();
-        schema::migrate_to(&c, 11).unwrap();
-        c.pragma_update(None, "user_version", 12).unwrap();
+        schema::migrate_to(&c, 10).unwrap();
+        c.pragma_update(None, "user_version", 11).unwrap();
     }
     let err = Store::open(&path).unwrap_err();
-    assert!(matches!(err, StoreError::TooNew { found: 12, supported: 11 }), "{err:?}");
+    assert!(matches!(err, StoreError::TooNew { found: 11, supported: 10 }), "{err:?}");
 }
 
 #[test]

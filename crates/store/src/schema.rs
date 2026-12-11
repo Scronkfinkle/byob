@@ -142,19 +142,15 @@ const V9: &str = "
 ALTER TABLE messages ADD COLUMN model_content TEXT;
 ";
 
-/// v10: the companion whose message it is (`companion` ids; NULL for byob's own replies and
-/// the user's messages, as on every older row).
+/// v10: Companions. The companion whose message it is (`actor`: a companion id) and the
+/// latest thumb the user gave a companion's message (`feedback`: `up`, `down`); NULL for
+/// none, as on every older row (byob's own replies and the user's messages have neither).
 const V10: &str = "
 ALTER TABLE messages ADD COLUMN actor TEXT;
-";
-
-/// v11: the latest thumb the user gave a companion's message (`up`, `down`; NULL for none,
-/// as on every older row).
-const V11: &str = "
 ALTER TABLE messages ADD COLUMN feedback TEXT;
 ";
 
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
 
 /// Schema version this build reads and writes.
 pub const LATEST: i64 = MIGRATIONS.len() as i64;
