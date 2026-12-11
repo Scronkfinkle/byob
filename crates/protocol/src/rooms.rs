@@ -6,7 +6,9 @@
 //! [`crate::ServerMsg::Rooms`] for the chat a client shows, after `ChatOpened` and whenever
 //! its rooms change. A client links the chat, makes a new invite or leaves a room with
 //! [`crate::ClientMsg::Room`]. An invite link *is* sent: it's for the user to hand on, it
-//! works once and for a short while.
+//! works once and for a short while. A close password goes from the client to the engine
+//! once, to make a room or to close one, and is never stored or sent anywhere else (the relay
+//! gets a hash of a token derived from it); the model never sees it.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +19,8 @@ pub const CAP_ROOMS: &str = "seitan_rooms";
 
 /// Longest display name a client may ask for.
 pub const MAX_ROOM_NAME_CHARS: usize = 64;
+/// Longest close password a client may send.
+pub const MAX_CLOSE_PASSWORD_CHARS: usize = 256;
 
 /// A room a chat is in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +43,9 @@ pub struct LinkedRoom {
     /// The room tools use it when the model names none.
     #[serde(default)]
     pub default: bool,
+    /// Closing it needs its close password (typed by the user; never kept).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close_protected: bool,
 }
 
 /// An invite link to hand to someone.
@@ -51,8 +58,8 @@ pub struct RoomInvite {
     pub expires_at: Option<String>,
 }
 
-/// What a client asks of a chat's rooms.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a client asks of a chat's rooms. Its `Debug` never shows a close password.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum RoomAction {
     /// Make a new room on the default relay, join it as `name` (the engine picks one when
@@ -60,6 +67,9 @@ pub enum RoomAction {
     Link {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// Only someone who knows it can close the room (at least 12 characters).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        close_password: Option<String>,
     },
     /// A fresh single-use invite to room `alias`.
     Invite { alias: String },
@@ -68,10 +78,25 @@ pub enum RoomAction {
         alias: String,
         #[serde(default)]
         close: bool,
+        /// A protected room's close password, to close it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        close_password: Option<String>,
     },
     /// An action a newer client asks that this engine doesn't know (a notice).
     #[serde(other)]
     Unknown,
+}
+
+impl std::fmt::Debug for RoomAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pw = |p: &Option<String>| if p.is_some() { "Some(<hidden>)" } else { "None" };
+        match self {
+            Self::Link { name, close_password } => write!(f, "Link {{ name: {name:?}, close_password: {} }}", pw(close_password)),
+            Self::Invite { alias } => write!(f, "Invite {{ alias: {alias:?} }}"),
+            Self::Leave { alias, close, close_password } => write!(f, "Leave {{ alias: {alias:?}, close: {close}, close_password: {} }}", pw(close_password)),
+            Self::Unknown => f.write_str("Unknown"),
+        }
+    }
 }
 
 /// Size checks of [`ClientMsg::Room`].
@@ -81,7 +106,12 @@ pub(crate) fn check_sizes(msg: &ClientMsg) -> Result<(), String> {
         return Err("bad chat".into());
     }
     match action {
-        RoomAction::Link { name: Some(n) } if n.chars().count() > MAX_ROOM_NAME_CHARS => Err("the name is too long".into()),
+        RoomAction::Link { name: Some(n), .. } if n.chars().count() > MAX_ROOM_NAME_CHARS => Err("the name is too long".into()),
+        RoomAction::Link { close_password: Some(p), .. } | RoomAction::Leave { close_password: Some(p), .. }
+            if p.chars().count() > MAX_CLOSE_PASSWORD_CHARS =>
+        {
+            Err("the close password is too long".into())
+        }
         RoomAction::Invite { alias } | RoomAction::Leave { alias, .. } if alias.is_empty() || alias.len() > 32 => Err("bad room".into()),
         _ => Ok(()),
     }
@@ -95,10 +125,11 @@ mod tests {
     #[test]
     fn room_messages_round_trip() {
         for action in [
-            RoomAction::Link { name: None },
-            RoomAction::Link { name: Some("byob".into()) },
+            RoomAction::Link { name: None, close_password: None },
+            RoomAction::Link { name: Some("byob".into()), close_password: Some("correct horse battery".into()) },
             RoomAction::Invite { alias: "work".into() },
-            RoomAction::Leave { alias: "work".into(), close: true },
+            RoomAction::Leave { alias: "work".into(), close: true, close_password: None },
+            RoomAction::Leave { alias: "work".into(), close: true, close_password: Some("correct horse battery".into()) },
         ] {
             let m = ClientMsg::Room { chat: "c1".into(), action };
             assert!(m.check_sizes().is_ok());
@@ -107,8 +138,17 @@ mod tests {
         let newer = ClientMsg::from_json(r#"{"type":"room","chat":"c1","action":{"do":"teleport","to":"mars"}}"#).unwrap();
         assert_eq!(newer, ClientMsg::Room { chat: "c1".into(), action: RoomAction::Unknown });
         assert!(ClientMsg::Room { chat: "c1".into(), action: RoomAction::Invite { alias: String::new() } }.check_sizes().is_err());
-        assert!(ClientMsg::Room { chat: String::new(), action: RoomAction::Link { name: None } }.check_sizes().is_err());
-        assert!(ClientMsg::Room { chat: "c".into(), action: RoomAction::Link { name: Some("x".repeat(65)) } }.check_sizes().is_err());
+        assert!(ClientMsg::Room { chat: String::new(), action: RoomAction::Link { name: None, close_password: None } }.check_sizes().is_err());
+        assert!(ClientMsg::Room { chat: "c".into(), action: RoomAction::Link { name: Some("x".repeat(65)), close_password: None } }.check_sizes().is_err());
+        let long = RoomAction::Leave { alias: "a".into(), close: true, close_password: Some("x".repeat(257)) };
+        assert!(ClientMsg::Room { chat: "c".into(), action: long }.check_sizes().is_err());
+        // A 13.28 client from before close passwords still reads and writes the same.
+        let old = ClientMsg::from_json(r#"{"type":"room","chat":"c","action":{"do":"leave","alias":"a","close":true}}"#).unwrap();
+        assert_eq!(old, ClientMsg::Room { chat: "c".into(), action: RoomAction::Leave { alias: "a".into(), close: true, close_password: None } });
+        assert!(!ClientMsg::Room { chat: "c".into(), action: RoomAction::Link { name: None, close_password: None } }.to_json().contains("close_password"));
+        // Debug output (logs) never shows one.
+        let secret = RoomAction::Link { name: None, close_password: Some("correct horse battery".into()) };
+        assert!(!format!("{:?}", ClientMsg::Room { chat: "c".into(), action: secret }).contains("horse"));
         let s = ServerMsg::Rooms {
             chat: "c1".into(),
             rooms: vec![LinkedRoom {
@@ -119,6 +159,7 @@ mod tests {
                 expires_at: Some("2026-12-11T12:00:00Z".into()),
                 invite: Some(RoomInvite { link: "https://seitan.chat/i#x".into(), expires_at: None }),
                 default: true,
+                close_protected: true,
             }],
         };
         let json = serde_json::to_string(&s).unwrap();

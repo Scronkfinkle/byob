@@ -690,10 +690,7 @@ impl ByobApp {
             match chosen {
                 Some(ChatAction::Rename) => self.chat_edit = Some(ChatEdit::Rename { id: chat.id.clone(), title: chat.title.clone() }),
                 Some(ChatAction::Delete) => self.conn.send(byob_protocol::ClientMsg::DeleteChat { id: chat.id.clone() }),
-                Some(ChatAction::Link) => {
-                    let msg = self.rooms.link(&chat.id);
-                    self.conn.send(msg);
-                }
+                Some(ChatAction::Link) => self.rooms.setup = Some(chat.id.clone()),
                 _ => {}
             }
             return;
@@ -752,10 +749,7 @@ impl ByobApp {
             Some(ChatAction::Settings) if self.workspaces.chat.is_none() => self.workspaces.toggle_chat(),
             Some(ChatAction::Archive) => self.conn.send(byob_protocol::ClientMsg::ArchiveChat { id: chat.id.clone(), archived: !archived }),
             Some(ChatAction::Delete) => self.chat_edit = Some(ChatEdit::Delete { id: chat.id.clone(), title: chat.title.clone() }),
-            Some(ChatAction::Link) => {
-                let msg = self.rooms.link(&chat.id);
-                self.conn.send(msg);
-            }
+            Some(ChatAction::Link) => self.rooms.setup = Some(chat.id.clone()),
             Some(ChatAction::Settings) | None => {}
         }
     }

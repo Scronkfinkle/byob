@@ -41,6 +41,10 @@ pub enum Error {
     InviteUsed,
     /// The invite expired, its room closed, or the link is wrong.
     InviteNotFound,
+    /// Closing this room needs its close password.
+    ClosePasswordRequired,
+    /// The close password given is wrong.
+    WrongClosePassword,
     /// The relay refused, in its own (sanitized, cut) words.
     Relay(String),
     /// No answer, or one that broke off.
@@ -58,6 +62,8 @@ impl fmt::Display for Error {
             Self::Closed => f.write_str("room was closed by a participant"),
             Self::InviteUsed => f.write_str("invite was already used (if you didn't redeem it yourself, someone else did); ask for a new invite"),
             Self::InviteNotFound => f.write_str("invite not found: expired or wrong link; ask for a new invite"),
+            Self::ClosePasswordRequired => f.write_str("this room has a close password"),
+            Self::WrongClosePassword => f.write_str("wrong close password"),
             Self::Relay(s) => write!(f, "relay: {s}"),
             Self::Network(s) | Self::Invalid(s) => f.write_str(s),
             Self::Stopped => f.write_str("stopped"),
@@ -113,6 +119,8 @@ struct ListResponse {
     never_expires: bool,
     #[serde(default)]
     closed: bool,
+    #[serde(default)]
+    close_protected: bool,
     #[serde(default)]
     more: bool,
 }
@@ -181,6 +189,11 @@ fn room_answer<T: for<'de> Deserialize<'de>>((status, body): Answer) -> Result<T
     match status {
         404 => Err(Error::Gone),
         410 => Err(Error::Closed),
+        403 => Err(match refusal(403, &body) {
+            Error::Relay(t) if t == "this room has a close password" => Error::ClosePasswordRequired,
+            Error::Relay(t) if t == "wrong close password" => Error::WrongClosePassword,
+            other => other,
+        }),
         s if s >= 300 => Err(refusal(s, &body)),
         _ => serde_json::from_slice(if body.is_empty() { b"null" } else { &body }).map_err(|_| Error::Network("the relay's answer can't be read".into())),
     }
@@ -199,10 +212,16 @@ impl Relay {
         format!("Bearer {}", keys.access_token)
     }
 
-    /// Register a new room; `ttl_secs` 0 is the relay's default (an hour on seitan.chat).
-    pub fn create(&self, server: &str, secret: &Secret, ttl_secs: u64) -> Result<RoomInfo, Error> {
+    /// Register a new room; `ttl_secs` 0 is the relay's default (an hour on seitan.chat). With
+    /// a close password, only someone who knows it can close the room: the relay gets the hash
+    /// of its close token ([`protocol::close_token`]), never the password.
+    pub fn create(&self, server: &str, secret: &Secret, ttl_secs: u64, close_password: Option<&str>) -> Result<RoomInfo, Error> {
         let keys = secret.keys();
-        let body = json!({"token_hash": hash_token(&keys.access_token), "ttl_seconds": ttl_secs});
+        let mut body = json!({"token_hash": hash_token(&keys.access_token), "ttl_seconds": ttl_secs});
+        if let Some(pw) = close_password {
+            protocol::check_close_password(pw)?;
+            body["close_hash"] = json!(hash_token(&protocol::close_token(pw, &keys.room_id)));
+        }
         let res = self.agent.post(&Self::room_url(server, &keys, "")).header("Authorization", &Self::bearer(&keys)).send_json(&body);
         let mut info: RoomInfo = room_answer(read(res)?)?;
         info.expires_at = expiry(info.expires_at.take(), info.never_expires);
@@ -231,9 +250,14 @@ impl Relay {
         room_answer(read(res)?)
     }
 
-    /// Close the room for everyone.
-    pub fn close(&self, server: &str, keys: &Keys) -> Result<(), Error> {
-        let res = self.agent.delete(&Self::room_url(server, keys, "")).header("Authorization", &Self::bearer(keys)).call();
+    /// Close the room for everyone; a protected room needs its close password (sent as the
+    /// close token, never as itself).
+    pub fn close(&self, server: &str, keys: &Keys, close_password: Option<&str>) -> Result<(), Error> {
+        let mut req = self.agent.delete(&Self::room_url(server, keys, "")).header("Authorization", &Self::bearer(keys));
+        if let Some(pw) = close_password.filter(|p| !p.is_empty()) {
+            req = req.header(protocol::CLOSE_TOKEN_HEADER, &protocol::close_token(pw, &keys.room_id));
+        }
+        let res = req.call();
         room_answer::<Value>(read(res)?).map(|_| ())
     }
 
@@ -278,6 +302,8 @@ pub struct Page {
     pub expires_at: Option<String>,
     /// The relay keeps it readable but closed (`--keep-closed`).
     pub closed: bool,
+    /// Closing it needs a close password.
+    pub close_protected: bool,
 }
 
 /// Serialized as the base64url secret (only into byob's own state file).
@@ -326,6 +352,9 @@ pub struct Membership {
     /// Joined with a permanent link (the key may be in a transcript).
     #[serde(default)]
     pub via_room_link: bool,
+    /// Closing it needs a close password (never stored: whoever closes it types it).
+    #[serde(default)]
+    pub close_protected: bool,
 }
 
 impl fmt::Debug for Membership {
@@ -406,22 +435,25 @@ pub fn join(relay: &Relay, link: &Link, name: &str, alias: &str) -> Result<Joine
         expires_at: None,
         others: Vec::new(),
         via_room_link: !via_invite,
+        close_protected: false,
     };
     let page = m.read(relay, 0, 0, None)?;
     m.name = format::free_name(&name, &page.messages);
     m.expires_at = page.expires_at;
     m.others = format::participants(&page.messages);
+    m.close_protected = page.close_protected;
     let renamed_from = (m.name != name).then_some(name);
     // The model starts with what was said before it came (room_read with full history).
     Ok(Joined { membership: m, via_invite, renamed_from, history: page.messages.len() })
 }
 
-/// Make a new room on `server` and join it as `name`.
-pub fn create(relay: &Relay, server: &str, name: &str, alias: &str, ttl_secs: u64) -> Result<Membership, Error> {
+/// Make a new room on `server` and join it as `name`; with `close_password`, only someone
+/// who knows it can close the room.
+pub fn create(relay: &Relay, server: &str, name: &str, alias: &str, ttl_secs: u64, close_password: Option<&str>) -> Result<Membership, Error> {
     let server = protocol::check_relay(server)?;
     let name = clean_name(name)?;
     let secret = Secret::new()?;
-    let info = relay.create(&server, &secret, ttl_secs)?;
+    let info = relay.create(&server, &secret, ttl_secs, close_password)?;
     Ok(Membership {
         alias: alias.to_owned(),
         server,
@@ -434,6 +466,7 @@ pub fn create(relay: &Relay, server: &str, name: &str, alias: &str, ttl_secs: u6
         expires_at: info.expires_at,
         others: Vec::new(),
         via_room_link: false,
+        close_protected: close_password.is_some(),
     })
 }
 
@@ -499,7 +532,7 @@ impl Membership {
             Some(stop) if wait_secs > 0 => poll_stoppable(relay, &self.server, &keys, after, wait_secs, stop)?,
             _ => relay.page(&self.server, &keys, after, wait_secs)?,
         };
-        let (expires_at, closed) = (expiry(first.expires_at.clone(), first.never_expires), first.closed);
+        let (expires_at, closed, close_protected) = (expiry(first.expires_at.clone(), first.never_expires), first.closed, first.close_protected);
         let mut all = Vec::new();
         let mut last = after;
         let mut res = first;
@@ -518,7 +551,7 @@ impl Membership {
             }
             res = relay.page(&self.server, &keys, last, 0)?;
         }
-        Ok(Page { messages: self.decrypt(&keys, all), expires_at, closed })
+        Ok(Page { messages: self.decrypt(&keys, all), expires_at, closed, close_protected })
     }
 
     /// Wait until someone else posts after `after` (or `timeout` passes): every message
@@ -551,9 +584,9 @@ impl Membership {
         relay.create_invite(&self.server, &self.secret, ttl_secs, uses)
     }
 
-    /// Close the room for everyone.
-    pub fn close(&self, relay: &Relay) -> Result<(), Error> {
-        relay.close(&self.server, &self.keys())
+    /// Close the room for everyone (`close_password` for a protected room).
+    pub fn close(&self, relay: &Relay, close_password: Option<&str>) -> Result<(), Error> {
+        relay.close(&self.server, &self.keys(), close_password)
     }
 }
 
@@ -608,6 +641,7 @@ mod tests {
             expires_at: None,
             others: Vec::new(),
             via_room_link: false,
+            close_protected: false,
         };
         for s in 1..=1005 {
             m.record_posted(s);

@@ -21,7 +21,16 @@ impl Drop for Serve {
 }
 
 fn seitan(bin: &str, state: &std::path::Path, args: &[&str]) -> String {
-    let out = Command::new(bin).args(args).env("SEITAN_STATE", state).stdin(Stdio::null()).output().unwrap();
+    seitan_env(bin, state, args, None)
+}
+
+fn seitan_env(bin: &str, state: &std::path::Path, args: &[&str], close_password: Option<&str>) -> String {
+    let mut cmd = Command::new(bin);
+    cmd.args(args).env("SEITAN_STATE", state).stdin(Stdio::null());
+    if let Some(pw) = close_password {
+        cmd.env("SEITAN_CLOSE_PASSWORD", pw);
+    }
+    let out = cmd.output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "seitan {args:?}: {text}");
     text
@@ -54,7 +63,7 @@ fn byob_and_the_seitan_cli_share_a_room_on_a_real_relay() {
     let relay = Relay::new();
 
     // byob makes the room and an invite; the Go CLI joins with it and talks.
-    let mut byob = client::create(&relay, &base, "byob", "live", 0).unwrap();
+    let mut byob = client::create(&relay, &base, "byob", "live", 0, None).unwrap();
     let (invite, _) = byob.invite(&relay, 0, 0).unwrap();
     byob.post(&relay, "hello from byob ✓").unwrap();
     let joined = seitan(&bin, &state, &["join", &invite, "--as", "go-cli"]);
@@ -76,8 +85,29 @@ fn byob_and_the_seitan_cli_share_a_room_on_a_real_relay() {
     assert_eq!(client::join(&relay, &parse_link(&link).unwrap(), "x", "x").unwrap_err(), byob_seitan::Error::InviteUsed);
 
     // Closing from byob ends it for the CLI.
-    byob.close(&relay).unwrap();
+    byob.close(&relay, None).unwrap();
     let out = Command::new(&bin).args(["read"]).env("SEITAN_STATE", &state).output().unwrap();
     assert!(!out.status.success());
+
+    // Close passwords, byob's room: the CLI can't close it with a wrong one, byob can with it.
+    let pw = "correct horse battery staple";
+    let guarded = client::create(&relay, &base, "byob", "guarded", 0, Some(pw)).unwrap();
+    let (invite, _) = guarded.invite(&relay, 0, 0).unwrap();
+    seitan(&bin, &state, &["join", &invite, "--as", "go-cli", "--alias", "guarded"]);
+    let out =
+        Command::new(&bin).args(["close"]).env("SEITAN_STATE", &state).env("SEITAN_CLOSE_PASSWORD", "a wrong password").stdin(Stdio::null()).output().unwrap();
+    assert!(!out.status.success(), "the relay refused the CLI's wrong password");
+    assert!(guarded.read(&relay, 0, 0, None).unwrap().close_protected);
+    assert_eq!(guarded.close(&relay, None).unwrap_err(), byob_seitan::Error::ClosePasswordRequired);
+    guarded.close(&relay, Some(pw)).unwrap();
+
+    // The CLI's protected room: byob sees it's protected and closes it with the password.
+    let pw2 = "another long close password";
+    let made = seitan_env(&bin, &state, &["new", "--server", &base, "--as", "go-cli", "--alias", "cli-guarded", "--close-password"], Some(pw2));
+    let link = made.split_whitespace().find(|w| w.contains("/i#")).unwrap().to_owned();
+    let theirs = client::join(&relay, &parse_link(&link).unwrap(), "byob", "theirs").unwrap().membership;
+    assert!(theirs.close_protected);
+    assert_eq!(theirs.close(&relay, Some("wrong wrong wrong")).unwrap_err(), byob_seitan::Error::WrongClosePassword);
+    theirs.close(&relay, Some(pw2)).unwrap();
     let _ = std::fs::remove_dir_all(&tmp);
 }

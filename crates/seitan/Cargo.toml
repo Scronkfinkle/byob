@@ -19,6 +19,8 @@ url.workspace = true
 ureq.workspace = true
 # HKDF-SHA256, AES-256-GCM and SHA-256: already linked through rustls. Apache-2.0 AND ISC.
 ring.workspace = true
+# Close passwords: NFC before PBKDF2 (seitan's rule). MIT OR Apache-2.0.
+unicode-normalization.workspace = true
 
 [features]
 # `byob_seitan::fake`, an in-process relay, for other crates' tests.

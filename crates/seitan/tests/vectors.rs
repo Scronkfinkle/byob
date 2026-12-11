@@ -42,6 +42,13 @@ fn derivations_and_ciphertexts_match_go() {
     assert_eq!(invite.seal(&secret).unwrap().len(), protocol::INVITE_PAYLOAD_LEN);
 
     assert_eq!(sender_tag(s(&v, "sender_tag_sid")), s(&v, "sender_tag"));
+
+    // Close passwords: the token for the fixed room, and what the relay keeps of it.
+    let token = protocol::close_token(s(&v, "close_password"), &keys.room_id);
+    assert_eq!(token, s(&v, "close_token"));
+    assert_eq!(hash_token(&token), s(&v, "close_hash"));
+    // Go's known answer (computed independently with Python's hashlib).
+    assert_eq!(protocol::close_token("password", "room"), "lbO8UAYLbBtfryzSm1IGcnIEtuaoDlZ24NmqYC0diMs");
 }
 
 #[test]
@@ -70,6 +77,12 @@ fn strict_decoding_matches_go() {
         let (name, tag, want) = (d[0].as_str().unwrap(), d[1].as_str().unwrap(), d[2].as_str().unwrap());
         assert_eq!(display_name(name, tag), want, "{name:?} {tag:?}");
     }
+    // The same password typed composed or decomposed gives the same token (NFC first).
+    let want = s(&v, "close_token_nfc_ans");
+    assert_eq!(protocol::close_token(s(&v, "close_password_nfc"), "room"), want);
+    assert_eq!(protocol::close_token(s(&v, "close_password_nfd"), "room"), want);
+    assert!(protocol::check_close_password("short pw").is_err());
+    assert!(protocol::check_close_password(s(&v, "close_password_nfd")).is_ok(), "13 characters after NFC (14 before)");
     for r in v["reserved_names"].as_array().unwrap() {
         let r = r.as_array().unwrap();
         assert_eq!(reserved_name(r[0].as_str().unwrap()), r[1].as_str() == Some("1"), "{:?}", r[0]);

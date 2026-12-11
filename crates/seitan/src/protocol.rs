@@ -133,6 +133,38 @@ pub fn hash_token(token: &str) -> String {
     sha256_hex(token.as_bytes())
 }
 
+/// The header that carries a close token when closing a protected room.
+pub const CLOSE_TOKEN_HEADER: &str = "Seitan-Close-Token";
+/// PBKDF2 rounds of a close token (seitan raised them from 210,000 in its 2026-12-08 audit).
+pub const CLOSE_TOKEN_ITERATIONS: u32 = 600_000;
+/// The shortest close password clients accept for a new room (characters, after NFC).
+pub const MIN_CLOSE_PASSWORD: usize = 12;
+
+/// A room's close token: `base64url(PBKDF2-HMAC-SHA256(NFC(password), "seitan/v1/close:" +
+/// room id, 600000, 32))`. The password never leaves this machine; the relay keeps only
+/// [`hash_token`] of the token and compares at close time. Slow on purpose (a fraction of a
+/// second): call it off the engine's thread.
+pub fn close_token(password: &str, room_id: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let nfc: String = password.nfc().collect();
+    let salt = format!("seitan/v1/close:{room_id}");
+    let mut out = [0u8; 32];
+    let rounds = std::num::NonZeroU32::new(CLOSE_TOKEN_ITERATIONS).unwrap_or(std::num::NonZeroU32::MIN);
+    ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA256, rounds, salt.as_bytes(), nfc.as_bytes(), &mut out);
+    b64(&out)
+}
+
+/// Whether `password` will do for a new room: at least [`MIN_CLOSE_PASSWORD`] characters
+/// (Unicode code points, after NFC), as seitan's clients require.
+pub fn check_close_password(password: &str) -> Result<(), Invalid> {
+    use unicode_normalization::UnicodeNormalization;
+    let n = password.nfc().count();
+    if n < MIN_CLOSE_PASSWORD {
+        return Err(invalid(format!("close password too short ({n} characters): use at least {MIN_CLOSE_PASSWORD}, e.g. a few random words")));
+    }
+    Ok(())
+}
+
 /// A room's root secret. Its `Debug` never shows it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Secret([u8; SECRET_SIZE]);

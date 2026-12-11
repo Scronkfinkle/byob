@@ -36,7 +36,7 @@ mod tests {
     fn two_sides_talk_through_an_invite() {
         let relay_srv = fake::FakeRelay::start();
         let relay = Relay::new();
-        let mut alice = client::create(&relay, &relay_srv.base, "alice", "work", 0).unwrap();
+        let mut alice = client::create(&relay, &relay_srv.base, "alice", "work", 0, None).unwrap();
         assert!(alice.expires_at.is_some());
         let (link, info) = alice.invite(&relay, 0, 0).unwrap();
         assert!(link.starts_with(&format!("{}/i#", relay_srv.base)), "{link}");
@@ -84,7 +84,7 @@ mod tests {
         assert!(last[0].spoof && !last[0].mine, "{last:?}");
 
         // Closing ends it for everyone.
-        bob.close(&relay).unwrap();
+        bob.close(&relay, None).unwrap();
         assert_eq!(alice.read(&relay, 0, 0, None).unwrap_err(), Error::Closed);
     }
 
@@ -92,7 +92,7 @@ mod tests {
     fn a_wait_can_be_stopped_and_times_out() {
         let srv = fake::FakeRelay::start();
         let relay = Relay::new();
-        let alice = client::create(&relay, &srv.base, "alice", "a", 0).unwrap();
+        let alice = client::create(&relay, &srv.base, "alice", "a", 0, None).unwrap();
         let stop = AtomicBool::new(false);
         let started = std::time::Instant::now();
         let (msgs, cursor) = alice.wait_others(&relay, 0, Duration::from_secs(1), &stop).unwrap();
@@ -107,6 +107,33 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(alice.wait_others(&relay, 0, Duration::from_secs(30), &stop).unwrap_err(), Error::Stopped);
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn close_passwords() {
+        let srv = fake::FakeRelay::start();
+        let relay = Relay::new();
+        assert!(client::create(&relay, &srv.base, "alice", "a", 0, Some("too short")).is_err(), "checked before anything is sent");
+        assert_eq!(srv.count("POST", "/api/rooms/"), 0);
+        let pw = "correct horse battery staple";
+        let alice = client::create(&relay, &srv.base, "alice", "a", 0, Some(pw)).unwrap();
+        assert!(alice.close_protected);
+        // Someone who joins sees it's protected; the password is kept nowhere.
+        let (link, _) = alice.invite(&relay, 0, 0).unwrap();
+        let bob = client::join(&relay, &parse_link(&link).unwrap(), "bob", "b").unwrap().membership;
+        assert!(bob.close_protected);
+        assert!(!serde_json::to_string(&bob).unwrap().contains(pw));
+        assert_eq!(bob.close(&relay, None).unwrap_err(), Error::ClosePasswordRequired);
+        assert_eq!(bob.close(&relay, Some("not the password!")).unwrap_err(), Error::WrongClosePassword);
+        assert!(bob.read(&relay, 0, 0, None).unwrap().close_protected, "still open");
+        assert_eq!(bob.close(&relay, Some(pw)), Ok(()));
+        assert_eq!(alice.read(&relay, 0, 0, None).unwrap_err(), Error::Closed);
+        // Too many wrong guesses: the relay says to wait, in its words.
+        let carol = client::create(&relay, &srv.base, "carol", "c", 0, Some(pw)).unwrap();
+        for _ in 0..fake::CLOSE_TRIES {
+            assert_eq!(carol.close(&relay, Some("wrong guess here")).unwrap_err(), Error::WrongClosePassword);
+        }
+        assert!(matches!(carol.close(&relay, Some(pw)).unwrap_err(), Error::Relay(t) if t.contains("too many wrong close passwords")));
     }
 
     #[test]

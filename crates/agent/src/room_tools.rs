@@ -386,6 +386,7 @@ impl Tool for RoomRead {
         if page.expires_at.is_some() {
             m.expires_at = page.expires_at;
         }
+        m.close_protected = page.close_protected;
         note_others(&mut m, &page.messages);
         self.0.update(chat, &m);
         let msgs: Vec<format::Message> = page.messages.into_iter().filter(|x| full || !x.mine).collect();
@@ -440,7 +441,8 @@ impl Tool for RoomList {
             .map(|m| {
                 let mark = if m.alias == default { " (default)" } else { "" };
                 let others = if m.others.is_empty() { "nobody else seen yet".to_owned() } else { m.others.join(", ") };
-                format!("{}{mark}: you appear as {} on {}; others: {others}; it {}", m.alias, m.who(), m.host(), expiry(m.expires_at.as_deref()))
+                let lock = if m.close_protected { "; it has a close password (only your user can close it)" } else { "" };
+                format!("{}{mark}: you appear as {} on {}; others: {others}; it {}{lock}", m.alias, m.who(), m.host(), expiry(m.expires_at.as_deref()))
             })
             .collect();
         ToolOutput::ok(lines.join("\n"))
@@ -524,7 +526,7 @@ impl Tool for RoomLeave {
         ToolSpec {
             name: LEAVE.into(),
             description:
-                "Leave a seitan room: this chat forgets its key; the others carry on. close: true ends the room for everyone (only when your user asks).".into(),
+                "Leave a seitan room: this chat forgets its key; the others carry on. close: true ends the room for everyone (only when your user asks; one with a close password only your user can close, from the chat's header).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -558,8 +560,22 @@ impl Tool for RoomLeave {
             Err(e) => return ToolOutput::err(e),
         };
         if closes(args) {
-            match m.close(&self.0.relay) {
+            // The close password is the user's alone: the model never gets or gives it.
+            let protected = format!(
+                "Not closed: room {:?} has a close password, which only your user can give. Tell them to close it from the Linked label in the chat's header (Close), or use room_leave without close to leave it.",
+                m.alias
+            );
+            if m.close_protected {
+                return ToolOutput::err(protected);
+            }
+            match m.close(&self.0.relay, None) {
                 Ok(()) | Err(Error::Gone | Error::Closed) => {}
+                Err(Error::ClosePasswordRequired) => {
+                    let mut m = m;
+                    m.close_protected = true;
+                    self.0.update(chat, &m);
+                    return ToolOutput::err(protected);
+                }
                 Err(e) => return ToolOutput::err(format!("room {:?} wasn't closed: {e}", m.alias)),
             }
             self.0.remove(chat, &m.alias);

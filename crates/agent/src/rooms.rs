@@ -204,7 +204,7 @@ impl Rooms {
         let shown = {
             let mut s = self.lock();
             let Some(r) = s.chats.get_mut(chat).and_then(|r| r.rooms.iter_mut().find(|r| r.alias == m.alias && r.sender_id == m.sender_id)) else { return };
-            let shown = r.others != m.others || r.expires_at != m.expires_at;
+            let shown = r.others != m.others || r.expires_at != m.expires_at || r.close_protected != m.close_protected;
             *r = m.clone();
             shown
         };
@@ -269,6 +269,7 @@ impl Rooms {
                 expires_at: m.expires_at.clone(),
                 invite: s.invites.get(&(chat.to_owned(), m.alias.clone())).cloned(),
                 default: m.alias == rooms.default,
+                close_protected: m.close_protected,
             })
             .collect()
     }
@@ -284,7 +285,9 @@ impl Rooms {
             .map(|m| {
                 let others = if m.others.is_empty() { "nobody else seen yet".to_owned() } else { format!("seen: {}", m.others.join(", ")) };
                 let mark = if m.alias == default { " (default)" } else { "" };
-                format!("- {}{mark} on {}: you appear as {}; {others}", m.alias, m.host(), m.who())
+                let lock =
+                    if m.close_protected { "; it has a close password: only your user can close it, from the Linked label in the chat's header" } else { "" };
+                format!("- {}{mark} on {}: you appear as {}; {others}{lock}", m.alias, m.host(), m.who())
             })
             .collect();
         format!(
@@ -353,10 +356,13 @@ impl crate::Engine {
         }
         let (rooms, inbox, chat) = (Arc::clone(&self.rooms), self.inbox.clone(), chat.to_owned());
         let job: Box<dyn FnOnce() -> Result<(), String> + Send> = match action {
-            RoomAction::Link { name } => Box::new(move || {
+            // The close password is used here and dropped: never stored, never logged, and the
+            // relay only gets the hash of a token derived from it.
+            RoomAction::Link { name, close_password } => Box::new(move || {
                 let name = name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(DEFAULT_NAME);
+                let close_password = close_password.filter(|p| !p.is_empty());
                 let alias = rooms.free_alias(&chat, "room");
-                let m = byob_seitan::client::create(&rooms.relay, &rooms.default_relay, name, &alias, 0)
+                let m = byob_seitan::client::create(&rooms.relay, &rooms.default_relay, name, &alias, 0, close_password.as_deref())
                     .map_err(|e| format!("Couldn't make a seitan room: {e}"))?;
                 let (link, info) = m.invite(&rooms.relay, 0, 1).map_err(|e| format!("Made a room, but no invite: {e}"))?;
                 rooms.add(&chat, m)?;
@@ -369,11 +375,17 @@ impl crate::Engine {
                 rooms.set_invite(&chat, &alias, RoomInvite { link, expires_at: info.expires_at });
                 Ok(())
             }),
-            RoomAction::Leave { alias, close } => Box::new(move || {
-                let m = rooms.get(&chat, Some(&alias))?;
+            RoomAction::Leave { alias, close, close_password } => Box::new(move || {
+                let mut m = rooms.get(&chat, Some(&alias))?;
                 if close {
-                    match m.close(&rooms.relay) {
+                    match m.close(&rooms.relay, close_password.as_deref()) {
                         Ok(()) | Err(byob_seitan::Error::Gone | byob_seitan::Error::Closed) => {}
+                        Err(byob_seitan::Error::ClosePasswordRequired) => {
+                            m.close_protected = true;
+                            rooms.update(&chat, &m);
+                            return Err(format!("Room {alias} has a close password: type it to close the room."));
+                        }
+                        Err(byob_seitan::Error::WrongClosePassword) => return Err(format!("Wrong close password; room {alias} is still open.")),
                         Err(e) => return Err(format!("Couldn't close the room: {e}")),
                     }
                 }

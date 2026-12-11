@@ -20,6 +20,10 @@ struct Room {
     messages: Vec<(i64, String, String)>,
     expires_at: String,
     closed: bool,
+    /// The hash of its close token (empty: anyone with the key may close it).
+    close_hash: String,
+    /// Wrong close passwords so far.
+    wrong: u32,
 }
 
 struct Invite {
@@ -97,7 +101,7 @@ fn serve(state: &Arc<(Mutex<State>, Condvar)>, stream: std::net::TcpStream) {
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_owned();
     let target = parts.next().unwrap_or_default().to_owned();
-    let (mut len, mut auth) = (0usize, String::new());
+    let (mut len, mut auth, mut close_token) = (0usize, String::new(), String::new());
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
@@ -108,6 +112,8 @@ fn serve(state: &Arc<(Mutex<State>, Condvar)>, stream: std::net::TcpStream) {
                 len = v.trim().parse().unwrap_or(0);
             } else if k.eq_ignore_ascii_case("authorization") {
                 auth = v.trim().trim_start_matches("Bearer ").to_owned();
+            } else if k.eq_ignore_ascii_case(crate::protocol::CLOSE_TOKEN_HEADER) {
+                close_token = v.trim().to_owned();
             }
         }
     }
@@ -122,7 +128,7 @@ fn serve(state: &Arc<(Mutex<State>, Condvar)>, stream: std::net::TcpStream) {
         ("POST", ["api", "rooms", id]) => create(state, id, &body),
         ("POST", ["api", "rooms", id, "messages"]) => post(state, id, &auth, &body),
         ("GET", ["api", "rooms", id, "messages"]) => list(state, id, &auth, q("after"), q("wait")),
-        ("DELETE", ["api", "rooms", id]) => close(state, id, &auth),
+        ("DELETE", ["api", "rooms", id]) => close(state, id, &auth, &close_token),
         ("POST", ["api", "rooms", id, "invites"]) => invite(state, id, &auth, &body),
         ("POST", ["api", "invites", id, "redeem"]) => redeem(state, id),
         _ => (404, json!({"error": "not found"})),
@@ -150,10 +156,9 @@ fn create(state: &Arc<(Mutex<State>, Condvar)>, id: &str, body: &Value) -> Reply
     }
     let ttl = body["ttl_seconds"].as_i64().filter(|t| *t > 0).unwrap_or(3600);
     let expires_at = now(ttl);
-    s.rooms.insert(
-        id.to_owned(),
-        Room { token_hash: body["token_hash"].as_str().unwrap_or_default().to_owned(), expires_at: expires_at.clone(), ..Room::default() },
-    );
+    let token_hash = body["token_hash"].as_str().unwrap_or_default().to_owned();
+    let close_hash = body["close_hash"].as_str().unwrap_or_default().to_owned();
+    s.rooms.insert(id.to_owned(), Room { token_hash, close_hash, expires_at: expires_at.clone(), ..Room::default() });
     (201, json!({"id": id, "expires_at": expires_at}))
 }
 
@@ -184,16 +189,25 @@ fn list(state: &Arc<(Mutex<State>, Condvar)>, id: &str, token: &str, after: i64,
             r.messages.iter().filter(|m| m.0 > after).map(|(seq, ct, at)| json!({"seq": seq, "ciphertext": ct, "received_at": at})).collect();
         let now_t = Instant::now();
         if !msgs.is_empty() || now_t >= deadline {
-            return (200, json!({"messages": msgs, "expires_at": r.expires_at, "closed": false, "close_protected": false}));
+            return (200, json!({"messages": msgs, "expires_at": r.expires_at, "closed": false, "close_protected": !r.close_hash.is_empty()}));
         }
         s = cv.wait_timeout(s, deadline - now_t).unwrap().0;
     }
 }
 
-fn close(state: &Arc<(Mutex<State>, Condvar)>, id: &str, token: &str) -> Reply {
+/// Wrong close passwords before the room refuses more tries (the real relay: 10 in 10 minutes).
+pub const CLOSE_TRIES: u32 = 3;
+
+fn close(state: &Arc<(Mutex<State>, Condvar)>, id: &str, token: &str, close_token: &str) -> Reply {
     let (lock, cv) = &**state;
     let mut s = lock.lock().unwrap();
     match room(&mut s, id, token) {
+        Ok(r) if r.wrong >= CLOSE_TRIES => return (429, json!({"error": "too many wrong close passwords from your network; try again later"})),
+        Ok(r) if !r.close_hash.is_empty() && close_token.is_empty() => return (403, json!({"error": "this room has a close password"})),
+        Ok(r) if !r.close_hash.is_empty() && hash_token(close_token) != r.close_hash => {
+            r.wrong += 1;
+            return (403, json!({"error": "wrong close password"}));
+        }
         Ok(r) => r.closed = true,
         Err(e) => return e,
     }

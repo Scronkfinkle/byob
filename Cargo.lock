@@ -978,6 +978,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "ureq",
  "url",
 ]

@@ -76,6 +76,9 @@ ureq = { version = "3", features = ["json"] }
 # seitan.chat rooms (byob-seitan): HKDF, AES-256-GCM and SHA-256. Already linked by rustls.
 # Apache-2.0 AND ISC.
 ring = "0.17"
+# Close passwords are NFC-normalized before PBKDF2, as seitan does (MIT OR Apache-2.0; already
+# linked through ratex).
+unicode-normalization = "0.1"
 
 # Remote UI transport. Deliberately runtime-free (no tokio): a personal harness
 # serves a handful of clients, so thread-per-connection is plenty.

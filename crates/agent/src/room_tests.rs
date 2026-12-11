@@ -104,7 +104,7 @@ fn two_byob_chats_talk_through_a_room() {
     let mut a = hello(&alice);
     let (_, seen) = turn(&mut a, "hi", |_, _| {});
     let chat_a = chat_of(&seen);
-    a.send(ClientMsg::Room { chat: chat_a.clone(), action: RoomAction::Link { name: Some("alice".into()) } });
+    a.send(ClientMsg::Room { chat: chat_a.clone(), action: RoomAction::Link { name: Some("alice".into()), close_password: None } });
     let invite = loop {
         if let ServerMsg::Rooms { chat, rooms } = recv(&mut a)
             && let Some(inv) = rooms.first().and_then(|r| r.invite.clone())
@@ -190,14 +190,14 @@ fn leaving_from_the_client_and_closing() {
             return rooms;
         }
     };
-    c.send(ClientMsg::Room { chat: chat.clone(), action: RoomAction::Link { name: None } });
+    c.send(ClientMsg::Room { chat: chat.clone(), action: RoomAction::Link { name: None, close_password: None } });
     let first = wait_rooms(&mut c, 1);
     assert!(first[0].me.starts_with("byob#"));
-    c.send(ClientMsg::Room { chat: chat.clone(), action: RoomAction::Link { name: None } });
+    c.send(ClientMsg::Room { chat: chat.clone(), action: RoomAction::Link { name: None, close_password: None } });
     let both = wait_rooms(&mut c, 2);
     assert_eq!(both.iter().map(|r| (r.alias.as_str(), r.default)).collect::<Vec<_>>(), [("room", false), ("room-2", true)]);
     // Closing ends it at the relay; leaving only forgets it here.
-    c.send(ClientMsg::Room { chat: chat.clone(), action: RoomAction::Leave { alias: "room-2".into(), close: true } });
+    c.send(ClientMsg::Room { chat: chat.clone(), action: RoomAction::Leave { alias: "room-2".into(), close: true, close_password: None } });
     let left = loop {
         if let ServerMsg::Rooms { rooms, .. } = recv(&mut c)
             && rooms.len() == 1
@@ -207,12 +207,66 @@ fn leaving_from_the_client_and_closing() {
     };
     assert_eq!(left[0].alias, "room");
     assert_eq!(relay.count("DELETE", "/api/rooms/"), 1);
-    c.send(ClientMsg::Room { chat: chat.clone(), action: RoomAction::Leave { alias: "room".into(), close: false } });
+    c.send(ClientMsg::Room { chat: chat.clone(), action: RoomAction::Leave { alias: "room".into(), close: false, close_password: None } });
     while !matches!(recv(&mut c), ServerMsg::Rooms { rooms, .. } if rooms.is_empty()) {}
     assert_eq!(relay.count("DELETE", "/api/rooms/"), 1);
     // A room that isn't there is a notice, not a crash.
     c.send(ClientMsg::Room { chat, action: RoomAction::Invite { alias: "nope".into() } });
     while !matches!(recv(&mut c), ServerMsg::Notice { text, .. } if text.contains("isn't in a seitan room")) {}
+}
+
+/// The notice the engine sends next that contains `words`.
+fn notice(c: &mut LocalConnection, words: &str) -> String {
+    loop {
+        if let ServerMsg::Notice { text, .. } = recv(c) {
+            assert!(text.contains(words), "{text}");
+            return text;
+        }
+    }
+}
+
+#[test]
+fn close_passwords_stay_with_the_user() {
+    let relay = FakeRelay::start();
+    let home = tempfile::tempdir().unwrap();
+    let pw = "fennel lantern quartz meadow";
+    let (e, requests) = engine(vec![Reply::Text("ok"), call("room_leave", r#"{"close": true}"#), Reply::Text("done")], home.path(), &relay.base);
+    let mut c = hello(&e);
+    let (_, seen) = turn(&mut c, "hi", |_, _| {});
+    let chat = chat_of(&seen);
+    let link =
+        |close_password: &str| ClientMsg::Room { chat: chat.clone(), action: RoomAction::Link { name: None, close_password: Some(close_password.into()) } };
+    c.send(link("too short"));
+    notice(&mut c, "close password too short");
+    c.send(link(pw));
+    let rooms = loop {
+        if let ServerMsg::Rooms { rooms, .. } = recv(&mut c)
+            && rooms.first().is_some_and(|r| r.invite.is_some())
+        {
+            break rooms;
+        }
+    };
+    assert!(rooms[0].close_protected);
+    // The model can't close it, and is told the user must.
+    let (entry, _) = turn(&mut c, "close the room", |_, _| {});
+    assert_eq!(steps(&entry, "room_leave")[0].status, StepStatus::Failed);
+    assert!(results(&requests).iter().any(|r| r.contains("has a close password, which only your user can give")));
+    assert_eq!(relay.count("DELETE", "/api/rooms/"), 0, "it didn't even try");
+    // The user closes it from the window: no password, a wrong one, then the right one.
+    let leave = |close_password: Option<&str>| ClientMsg::Room {
+        chat: chat.clone(),
+        action: RoomAction::Leave { alias: "room".into(), close: true, close_password: close_password.map(str::to_owned) },
+    };
+    c.send(leave(None));
+    notice(&mut c, "has a close password");
+    c.send(leave(Some("not the password")));
+    notice(&mut c, "Wrong close password");
+    c.send(leave(Some(pw)));
+    while !matches!(recv(&mut c), ServerMsg::Rooms { rooms, .. } if rooms.is_empty()) {}
+    assert_eq!(relay.count("DELETE", "/api/rooms/"), 3);
+    // The password is nowhere: no file (store, transcript, room file), no model request.
+    assert_eq!(files_with(home.path(), pw, ""), Vec::<String>::new());
+    assert!(!requests.lock().unwrap().iter().any(|r| r.to_string().contains(pw)));
 }
 
 #[test]
