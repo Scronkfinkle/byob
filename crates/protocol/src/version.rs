@@ -22,7 +22,7 @@ use serde_json::Value;
 /// Bumped on a change an older peer can't survive (see the module docs).
 pub const PROTOCOL_MAJOR: u32 = 13;
 /// Bumped on additive changes; peers with the same major but another minor still talk.
-pub const PROTOCOL_MINOR: u32 = 27;
+pub const PROTOCOL_MINOR: u32 = 28;
 // Minors: 1 — `Artifact::content_type` (open artifact types; `kind` stays for 13.0 clients);
 // 2 — `PluginInfo::backend` (plugin backend processes); 3 — render sites: `PluginInfo::views`,
 // `View::owner`, `OpenView`/`CloseView`/`ViewEvent`, `LiveView` (cap `view_sites`); 4 — bundled
@@ -73,6 +73,8 @@ pub const PROTOCOL_MINOR: u32 = 27;
 // timeout, `Layer::review_timeout_s` (global only) and `Effective::review_timeout_s`.
 // 27 — SVG pictures: the `image/svg+xml` artifact type (sent as kind `text`), `ArtifactFile::picture`
 // and `LibraryFile::picture` (cap `artifact_pictures`); `.svg` media are `image`s (served as PNG).
+// 28 — seitan.chat rooms: `ClientMsg::Room` (`RoomAction`), `ServerMsg::Rooms` (`LinkedRoom`) (cap
+// `seitan_rooms`).
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";
@@ -148,6 +150,7 @@ pub fn client_caps() -> Vec<String> {
         CAP_INCOGNITO.to_owned(),
         crate::review::CAP_REVIEWED.to_owned(),
         CAP_PICTURES.to_owned(),
+        crate::rooms::CAP_ROOMS.to_owned(),
     ]
 }
 
@@ -176,6 +179,7 @@ pub fn engine_caps() -> Vec<String> {
         CAP_INCOGNITO.to_owned(),
         crate::review::CAP_REVIEWED.to_owned(),
         CAP_PICTURES.to_owned(),
+        crate::rooms::CAP_ROOMS.to_owned(),
     ]
 }
 

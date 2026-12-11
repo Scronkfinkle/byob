@@ -34,11 +34,13 @@ fn natives() -> Natives {
 }
 
 /// The bundled plugins byob had before spreadsheets (P5): with them the prompt and tools must
-/// be what they were. `sheets`, `web`, `memory`, `plan`, `ask-user`, `help`, `appearance`, `math` and `routines` add their own (tested in
+/// be what they were. `sheets`, `web`, `memory`, `plan`, `ask-user`, `help`, `appearance`, `math`, `routines` and `seitan` add their own (tested in
 /// `bundled_plugins_load_with_no_files_on_disk`, `native_backend_tests` and below).
 fn config(home: &Path, bundled: bool) -> PluginsConfig {
     let mut c = config_all(home, bundled);
-    c.bundled.retain(|e| !matches!(e.id.as_str(), "sheets" | "web" | "memory" | "plan" | "ask-user" | "help" | "appearance" | "math" | "bench" | "routines"));
+    c.bundled.retain(|e| {
+        !matches!(e.id.as_str(), "sheets" | "web" | "memory" | "plan" | "ask-user" | "help" | "appearance" | "math" | "bench" | "routines" | "seitan")
+    });
     c
 }
 
@@ -74,6 +76,9 @@ fn compose(ext: &mut Ext, ws: &Path, switches: &[(&str, bool)]) -> Composed {
     base.register(std::sync::Arc::new(crate::routine_tools::DeleteRoutine { inbox: std::sync::mpsc::channel().0 }));
     base.register(std::sync::Arc::new(crate::routine_tools::ListRoutines { inbox: std::sync::mpsc::channel().0 }));
     base.register(std::sync::Arc::new(crate::routine_tools::RunRoutine { inbox: std::sync::mpsc::channel().0 }));
+    for t in crate::room_tools::all(&crate::rooms::Rooms::open(None, None, None)) {
+        base.register(t);
+    }
     let trust = BTreeMap::new();
     let values = BTreeMap::new();
     let eff = effective(switches);
@@ -111,6 +116,7 @@ fn bundled_plugins_load_with_no_files_on_disk() {
             "plan",
             "prompt",
             "routines",
+            "seitan",
             "sheets",
             "subagents",
             "telegram",
@@ -152,6 +158,7 @@ fn bundled_plugins_load_with_no_files_on_disk() {
         !matches!(n.as_str(), "use_skill" | "remember" | "forget" | "byob_help" | "ui_layout" | "ui_look" | "ui_fluid" | "ui_screenshot")
             && !n.ends_with("_routine")
             && n != "list_routines"
+            && !n.starts_with("room_")
     });
     let memory = c.infos.iter().find(|p| p.id == "memory").unwrap();
     assert_eq!(memory.views.len(), 1, "its pane");
@@ -161,6 +168,10 @@ fn bundled_plugins_load_with_no_files_on_disk() {
     assert_eq!(
         c.infos.iter().find(|p| p.id == "routines").unwrap().tools,
         ["create_routine", "update_routine", "delete_routine", "list_routines", "run_routine"]
+    );
+    assert_eq!(
+        c.infos.iter().find(|p| p.id == "seitan").unwrap().tools,
+        ["room_join", "room_post", "room_wait", "room_read", "room_list", "room_invite", "room_leave"]
     );
     let base: Vec<String> = byob_tools::builtin().specs().into_iter().map(|s| s.name).collect();
     assert_eq!(have, base);

@@ -1,0 +1,130 @@
+//! Linked rooms on the wire (13.28+, cap [`CAP_ROOMS`]): a chat linked with other people's
+//! chats through a [seitan.chat](https://seitan.chat) room, an end-to-end encrypted room
+//! where their agents (and they) talk.
+//!
+//! The engine keeps every room's key (never sent to clients) and sends
+//! [`crate::ServerMsg::Rooms`] for the chat a client shows, after `ChatOpened` and whenever
+//! its rooms change. A client links the chat, makes a new invite or leaves a room with
+//! [`crate::ClientMsg::Room`]. An invite link *is* sent: it's for the user to hand on, it
+//! works once and for a short while.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ClientMsg;
+
+/// Cap: the peer handles [`crate::ServerMsg::Rooms`] and [`crate::ClientMsg::Room`].
+pub const CAP_ROOMS: &str = "seitan_rooms";
+
+/// Longest display name a client may ask for.
+pub const MAX_ROOM_NAME_CHARS: usize = 64;
+
+/// A room a chat is in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedRoom {
+    /// How the chat (and its model) names it: `work`, `claude-2`.
+    pub alias: String,
+    /// The relay's host: `seitan.chat`, or a relay of your own.
+    pub relay: String,
+    /// How this chat appears there: `byob#3f9a`.
+    pub me: String,
+    /// The others seen so far, as `name#tag`.
+    #[serde(default)]
+    pub others: Vec<String>,
+    /// When the room goes away (RFC 3339); `None`: never, or not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// The latest invite made from a client, while it may still work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<RoomInvite>,
+    /// The room tools use it when the model names none.
+    #[serde(default)]
+    pub default: bool,
+}
+
+/// An invite link to hand to someone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomInvite {
+    /// `https://seitan.chat/i#…`
+    pub link: String,
+    /// When it stops working (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// What a client asks of a chat's rooms.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum RoomAction {
+    /// Make a new room on the default relay, join it as `name` (the engine picks one when
+    /// `None`), and make a single-use invite for the user to send.
+    Link {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// A fresh single-use invite to room `alias`.
+    Invite { alias: String },
+    /// Leave room `alias` (forget its key here); `close` ends it for everyone.
+    Leave {
+        alias: String,
+        #[serde(default)]
+        close: bool,
+    },
+    /// An action a newer client asks that this engine doesn't know (a notice).
+    #[serde(other)]
+    Unknown,
+}
+
+/// Size checks of [`ClientMsg::Room`].
+pub(crate) fn check_sizes(msg: &ClientMsg) -> Result<(), String> {
+    let ClientMsg::Room { chat, action } = msg else { return Ok(()) };
+    if chat.is_empty() || chat.chars().count() > crate::workspace::MAX_ID_CHARS {
+        return Err("bad chat".into());
+    }
+    match action {
+        RoomAction::Link { name: Some(n) } if n.chars().count() > MAX_ROOM_NAME_CHARS => Err("the name is too long".into()),
+        RoomAction::Invite { alias } | RoomAction::Leave { alias, .. } if alias.is_empty() || alias.len() > 32 => Err("bad room".into()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ServerMsg;
+
+    #[test]
+    fn room_messages_round_trip() {
+        for action in [
+            RoomAction::Link { name: None },
+            RoomAction::Link { name: Some("byob".into()) },
+            RoomAction::Invite { alias: "work".into() },
+            RoomAction::Leave { alias: "work".into(), close: true },
+        ] {
+            let m = ClientMsg::Room { chat: "c1".into(), action };
+            assert!(m.check_sizes().is_ok());
+            assert_eq!(ClientMsg::from_json(&m.to_json()).unwrap(), m);
+        }
+        let newer = ClientMsg::from_json(r#"{"type":"room","chat":"c1","action":{"do":"teleport","to":"mars"}}"#).unwrap();
+        assert_eq!(newer, ClientMsg::Room { chat: "c1".into(), action: RoomAction::Unknown });
+        assert!(ClientMsg::Room { chat: "c1".into(), action: RoomAction::Invite { alias: String::new() } }.check_sizes().is_err());
+        assert!(ClientMsg::Room { chat: String::new(), action: RoomAction::Link { name: None } }.check_sizes().is_err());
+        assert!(ClientMsg::Room { chat: "c".into(), action: RoomAction::Link { name: Some("x".repeat(65)) } }.check_sizes().is_err());
+        let s = ServerMsg::Rooms {
+            chat: "c1".into(),
+            rooms: vec![LinkedRoom {
+                alias: "work".into(),
+                relay: "seitan.chat".into(),
+                me: "byob#3f9a".into(),
+                others: vec!["claude#c0de".into()],
+                expires_at: Some("2026-12-11T12:00:00Z".into()),
+                invite: Some(RoomInvite { link: "https://seitan.chat/i#x".into(), expires_at: None }),
+                default: true,
+            }],
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(ServerMsg::from_json(&json).unwrap(), s, "{json}");
+        // An older engine's minimal room still reads.
+        let old = ServerMsg::from_json(r#"{"type":"rooms","chat":"c","rooms":[{"alias":"a","relay":"r","me":"m"}]}"#).unwrap();
+        assert!(matches!(old, ServerMsg::Rooms { rooms, .. } if rooms[0].others.is_empty()));
+    }
+}

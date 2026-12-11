@@ -215,6 +215,7 @@ fn harness_defaults(
         artifact_types: Default::default(),
         clock: crate::system_clock(),
         review_timeout: crate::review::DEFAULT_TIMEOUT,
+        seitan_relay: None,
     };
     Harness { engine: EngineHandle::spawn_with(config).unwrap(), requests, runs }
 }
@@ -784,6 +785,7 @@ fn approval_card_then_undo_the_turn() {
         artifact_types: Default::default(),
         clock: crate::system_clock(),
         review_timeout: crate::review::DEFAULT_TIMEOUT,
+        seitan_relay: None,
     };
     let h = Harness { engine: EngineHandle::spawn_with(config).unwrap(), requests: Arc::default(), runs: Arc::default() };
     let (mut c, _) = client(&h);
@@ -903,6 +905,7 @@ fn artifact_engine(script: Vec<Reply>, workspace: &std::path::Path, paths: byob_
         artifact_types: Default::default(),
         clock: crate::system_clock(),
         review_timeout: crate::review::DEFAULT_TIMEOUT,
+        seitan_relay: None,
     };
     (EngineHandle::spawn_with(config).unwrap(), requests)
 }

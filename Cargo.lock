@@ -785,6 +785,7 @@ dependencies = [
  "byob-plugins",
  "byob-protocol",
  "byob-sandbox",
+ "byob-seitan",
  "byob-sheets",
  "byob-store",
  "byob-telegram",

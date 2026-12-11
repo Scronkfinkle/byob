@@ -905,6 +905,8 @@ impl ByobApp {
                 | ServerMsg::Library { .. }
                 | ServerMsg::LibraryFile { .. }
                 | ServerMsg::PluginLogo { .. } => {}
+                // A chat's seitan rooms: not shown yet.
+                ServerMsg::Rooms { .. } => {}
             }
         }
     }
