@@ -409,13 +409,14 @@ impl Worker {
         let (rows, events) = menu_rows(&menu);
         let layout = MenuLayout::new(rows, &self.font, self.scale());
         let screen = self.screen().ok_or("no X screen")?;
-        let (sw, sh) = (i32::from(screen.width_in_pixels), i32::from(screen.height_in_pixels));
+        let whole = Area { x: 0, y: 0, w: i32::from(screen.width_in_pixels), h: i32::from(screen.height_in_pixels) };
         let (root_depth, root_visual) = (screen.root_depth, screen.root_visual);
         let (w, h) = (i32::try_from(layout.w)?, i32::try_from(layout.h)?);
-        // At the pointer, opening away from the screen's edges (a bar at the bottom: upward).
         let (px, py) = (i32::from(click.root_x), i32::from(click.root_y));
-        let x = if px + w > sw { (px - w).max(0) } else { px };
-        let y = if py + h > sh || py > sh / 2 { (py - h).max(0) } else { py };
+        // The X screen spans every monitor: keep to the one under the pointer, or the menu
+        // opened across the gap between two of them.
+        let area = self.monitor_at(px, py).unwrap_or(whole);
+        let (x, y) = place(px, py, w, h, area);
         let win = self.conn.generate_id()?;
         let aux = CreateWindowAux::new().override_redirect(1).save_under(1).event_mask(
             EventMask::EXPOSURE
@@ -490,12 +491,64 @@ impl Worker {
         let r = self.conn.get_keyboard_mapping(code, 1)?.reply()?;
         Ok(r.keysyms.first().copied().unwrap_or(0))
     }
+
+    /// The monitor (RandR 1.5) the point is on; `None` without RandR or monitors.
+    fn monitor_at(&self, px: i32, py: i32) -> Option<Area> {
+        use x11rb::protocol::randr::ConnectionExt as _;
+        let reply = self.conn.randr_get_monitors(self.root, true).ok()?.reply().ok()?;
+        let areas: Vec<Area> =
+            reply.monitors.iter().map(|m| Area { x: i32::from(m.x), y: i32::from(m.y), w: i32::from(m.width), h: i32::from(m.height) }).collect();
+        monitor_of(&areas, px, py)
+    }
+}
+
+/// A rectangle of the X screen, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Area {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+/// The area that holds the point.
+fn monitor_of(areas: &[Area], px: i32, py: i32) -> Option<Area> {
+    areas.iter().copied().find(|a| a.w > 0 && a.h > 0 && px >= a.x && px < a.x.saturating_add(a.w) && py >= a.y && py < a.y.saturating_add(a.h))
+}
+
+/// Where a `w`×`h` menu opened at the pointer goes: away from the area's edges (left of
+/// the pointer when there's no room to its right; upward from a bar at the bottom).
+fn place(px: i32, py: i32, w: i32, h: i32, area: Area) -> (i32, i32) {
+    let (right, bottom) = (area.x.saturating_add(area.w), area.y.saturating_add(area.h));
+    let x = if px.saturating_add(w) > right { px.saturating_sub(w).max(area.x) } else { px };
+    let y = if py.saturating_add(h) > bottom || py > area.y.saturating_add(area.h / 2) { py.saturating_sub(h).max(area.y) } else { py };
+    (x, y)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::background::tray::Routine;
+
+    /// Regression: with two monitors side by side, a tray at the right of the left one opened
+    /// its menu to the right, across the gap onto the other monitor.
+    #[test]
+    fn the_menu_stays_on_the_monitor_it_was_opened_on() {
+        let left = Area { x: 0, y: 0, w: 1920, h: 1080 };
+        let right = Area { x: 1920, y: 0, w: 2560, h: 1440 };
+        let monitors = [left, right];
+        // A bar at the bottom right of the left monitor.
+        let (px, py) = (1900, 1070);
+        assert_eq!(monitor_of(&monitors, px, py), Some(left));
+        let (x, y) = place(px, py, 200, 150, left);
+        assert_eq!((x, y), (1700, 920), "left of and above the pointer");
+        // At the top left of the right monitor: right of and below it.
+        assert_eq!(place(1930, 10, 200, 150, right), (1930, 10));
+        // Never past the monitor's left edge, even for a menu wider than the room there.
+        assert_eq!(place(1930, 10, 3000, 150, right).0, 1920);
+        // Off every monitor: none (the whole screen is used then).
+        assert_eq!(monitor_of(&monitors, 5000, 10), None);
+    }
 
     #[test]
     fn the_menu_has_open_run_pause_and_quit() {
