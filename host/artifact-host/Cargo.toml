@@ -18,8 +18,9 @@ publish = false
 
 [dependencies]
 byob-artifact-wire = { path = "../../crates/artifact-wire" }
-# No multiprocess/devtools/clipboard/gamepad; `bundled` = baked-in resources + freetype.
-servo = { version = "0.8.0", default-features = false, features = ["bundled", "js_jit"] }
+# No multiprocess/devtools/clipboard/gamepad; `bundled` = baked-in resources + freetype;
+# `webgl` (WebGL 1 and 2): without it a canvas has no WebGL at all, and 3D apps stop.
+servo = { version = "0.8.0", default-features = false, features = ["bundled", "js_jit", "webgl"] }
 euclid = "0.22"
 url = "2.5"
 dpi = "0.1"
@@ -33,7 +34,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] 
 # Direct3D's WARP software rasterizer, which every Windows has. It builds libEGL.dll and
 # libGLESv2.dll, which ship next to the helper.
 [target.'cfg(windows)'.dependencies]
-servo = { version = "0.8.0", default-features = false, features = ["no-wgl"] }
+servo = { version = "0.8.0", default-features = false, features = ["no-wgl", "webgl"] }
 
 [lints.rust]
 unsafe_code = "forbid"

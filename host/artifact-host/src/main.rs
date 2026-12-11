@@ -584,6 +584,9 @@ fn prefs() -> servo::Preferences {
         dom_webrtc_enabled: false,
         dom_bluetooth_enabled: false,
         dom_indexeddb_enabled: false,
+        // WebGL2 is off in Servo by default; without it three.js and most 3D or game code
+        // stop at "WebGL2 is not supported". A crash in it stays in this process.
+        dom_webgl2_enabled: true,
         // Small task tools, one process each: fewer threads, less memory.
         layout_threads: 1,
         thread_pool_workers_max: 2,

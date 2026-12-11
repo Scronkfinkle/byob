@@ -133,10 +133,12 @@
           # nixpkgs hook; the target-specific one wins.)
           AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu = "0";
           # python3: Servo generates its DOM bindings at build time.
+          # bindgenHook: libclang for mozangle's bindings (WebGL's shader translator).
           nativeBuildInputs = [
             pkgs.pkg-config
             pkgs.python3
             pkgs.makeWrapper
+            rustPlatform.bindgenHook
           ];
           buildInputs = [
             pkgs.fontconfig

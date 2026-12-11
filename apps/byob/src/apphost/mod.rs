@@ -914,6 +914,30 @@ mod tests {
         assert!(out.contains(&"selection \"pick\"".to_owned()), "{out:?}");
     }
 
+    /// Regression: WebGL2 was off in Servo (its default), so three.js and most 3D or game
+    /// apps stopped at "WebGL2 is not supported" (the helper was also built without Servo's
+    /// `webgl` feature, so there was no WebGL 1 either). A WebGL2 canvas now draws. Needs a
+    /// built helper; the drawing is skipped on a machine without GL for WebGL.
+    #[test]
+    fn a_webgl2_canvas_draws() {
+        let Some(path) = built_helper() else {
+            eprintln!("skipped: no byob-artifact-host built");
+            return;
+        };
+        let page = "<body style='margin:0'><canvas id=c width=400 height=300 style='display:block'></canvas>\
+            <script>const api='WebGLRenderingContext' in window&&'WebGL2RenderingContext' in window;const g=c.getContext('webgl2');\
+            if(g){g.clearColor(1,0,0,1);g.clear(g.COLOR_BUFFER_BIT)}\
+            addEventListener('load',()=>report('gl '+api+' '+!!g))</script>";
+        let (out, frame) = drive(&path, page, &[]);
+        // Built in and turned on: the interfaces exist whatever the machine's GL.
+        assert!(out.iter().any(|m| m.starts_with("gl true")), "WebGL isn't in the helper: {out:?}");
+        if out.contains(&"gl true false".to_owned()) {
+            eprintln!("skipped drawing: no GL for WebGL on this machine");
+            return;
+        }
+        assert_eq!(pixel(&frame, 200, 150), [255, 0, 0, 255], "the WebGL2 canvas is drawn");
+    }
+
     /// The bridge through the real helper: the page's posts come back as `Event::Message`,
     /// byob's `Request::Message`s reach the page as message events (an echo page answers
     /// each). Also times the round trip at the wire (no UI frames). Needs a built helper.
