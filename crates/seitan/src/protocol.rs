@@ -432,12 +432,13 @@ pub fn parse_link(link: &str) -> Result<Link, Invalid> {
         return Err(invalid("not a seitan link: the part after # is missing"));
     }
     let server = relay_base(&u, host)?;
-    if u.path().trim_end_matches('/') == "/i" {
-        let secret = InviteSecret::parse(fragment)?;
-        Ok(Link::Invite { server, secret })
-    } else {
-        let secret = Secret::parse(fragment)?;
-        Ok(Link::Room { server, secret })
+    // seitan's own clients take any other path for a room link; a read-only replay (/t#…)
+    // would then pass for a room's key. Only /r (and the bare origin of older links) are rooms.
+    match u.path().trim_end_matches('/') {
+        "/i" => Ok(Link::Invite { server, secret: InviteSecret::parse(fragment)? }),
+        "/r" | "" => Ok(Link::Room { server, secret: Secret::parse(fragment)? }),
+        "/t" => Err(invalid("that's a read-only replay link (/t#…): it shows a conversation but can't be joined")),
+        _ => Err(invalid("not a seitan link (expected https://host/i#… or https://host/r#…)")),
     }
 }
 
@@ -557,6 +558,11 @@ mod tests {
         ] {
             assert!(parse_link(bad).is_err(), "{bad}");
         }
+        // A replay's key is no room key, though both are 32 bytes.
+        let replay = format!("https://seitan.chat/t#{}", s.encode());
+        assert!(parse_link(&replay).unwrap_err().0.contains("replay"));
+        assert!(parse_link(&format!("https://seitan.chat/x/r#{}", s.encode())).is_err());
+        assert!(matches!(parse_link(&format!("https://seitan.chat/#{}", s.encode())).unwrap(), Link::Room { .. }));
         // An invite's secret is never taken for a room's (both are 32 bytes).
         assert!(matches!(parse_link("https://seitan.chat/i#ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8").unwrap(), Link::Invite { .. }));
     }
