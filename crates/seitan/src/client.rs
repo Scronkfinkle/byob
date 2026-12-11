@@ -355,6 +355,10 @@ pub struct Membership {
     /// Closing it needs a close password (never stored: whoever closes it types it).
     #[serde(default)]
     pub close_protected: bool,
+    /// The newest seq there was when we joined: what came before is history (`read` shows
+    /// it), not news for a listener.
+    #[serde(default)]
+    pub joined_at_seq: i64,
 }
 
 impl fmt::Debug for Membership {
@@ -436,8 +440,10 @@ pub fn join(relay: &Relay, link: &Link, name: &str, alias: &str) -> Result<Joine
         others: Vec::new(),
         via_room_link: !via_invite,
         close_protected: false,
+        joined_at_seq: 0,
     };
     let page = m.read(relay, 0, 0, None)?;
+    m.joined_at_seq = page.messages.last().map_or(0, |x| x.seq);
     m.name = format::free_name(&name, &page.messages);
     m.expires_at = page.expires_at;
     m.others = format::participants(&page.messages);
@@ -467,6 +473,7 @@ pub fn create(relay: &Relay, server: &str, name: &str, alias: &str, ttl_secs: u6
         others: Vec::new(),
         via_room_link: false,
         close_protected: close_password.is_some(),
+        joined_at_seq: 0,
     })
 }
 
@@ -642,6 +649,7 @@ mod tests {
             others: Vec::new(),
             via_room_link: false,
             close_protected: false,
+            joined_at_seq: 0,
         };
         for s in 1..=1005 {
             m.record_posted(s);

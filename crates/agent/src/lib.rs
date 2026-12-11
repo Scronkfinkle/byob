@@ -77,6 +77,8 @@ mod review_rules;
 #[cfg(test)]
 mod review_tests;
 mod rewind;
+mod room_inbox;
+mod room_listen;
 #[cfg(test)]
 mod room_tests;
 mod room_tools;
@@ -366,6 +368,17 @@ enum Input {
         chat: String,
         needle: String,
         reply: Sender<bool>,
+    },
+    /// The listener of room `alias` of `chat` heard other participants (see `room_listen`).
+    RoomMessages {
+        chat: String,
+        alias: String,
+        messages: Vec<byob_seitan::Message>,
+    },
+    /// Something about a room for whoever shows `chat` (it went away).
+    RoomNotice {
+        chat: String,
+        text: String,
     },
     /// A client's room action finished (`error`: why it didn't work).
     RoomDone {
@@ -763,6 +776,8 @@ struct Engine {
     routines: routines::Routines,
     /// Chats' seitan.chat rooms, shared with the room tools ([`rooms`]).
     rooms: Arc<rooms::Rooms>,
+    /// Room messages waiting to be delivered, by chat ([`room_inbox`]).
+    room_inbox: BTreeMap<String, Vec<(String, byob_seitan::Message)>>,
     /// Channels: My phone, paired peers, pairing, deliveries ([`messaging`]).
     messaging: messaging::Messaging,
     /// See [`EngineConfig::review_timeout`].
@@ -924,12 +939,15 @@ impl Engine {
             envs: config.envs,
             routines,
             rooms,
+            room_inbox: BTreeMap::new(),
             messaging,
             review_timeout: config.review_timeout,
         };
         engine.rebuild_models();
         engine.check_link();
         engine.migrate_levels();
+        // Listen to the rooms chats were in when byob last ran.
+        engine.rooms.listen_all();
         engine.probe_profiles();
         if detect {
             engine.detect_endpoints();
@@ -1620,6 +1638,11 @@ impl Engine {
             Input::RoomLinkGiven { chat, needle, reply } => {
                 let _ = reply.send(self.user_gave(&chat, &needle));
             }
+            Input::RoomMessages { chat, alias, messages } => self.room_messages(&chat, &alias, messages),
+            Input::RoomNotice { chat, text } => {
+                self.send_viewers(&chat, ServerMsg::Notice { level: NoticeLevel::Info, text });
+                self.broadcast_rooms(&chat);
+            }
             Input::RoomDone { client, error } => {
                 if let Some(e) = error {
                     self.notice(client, e);
@@ -2212,9 +2235,18 @@ impl Engine {
             return;
         }
         let steer = steer && !queue::command_like(&text);
+        // The user speaks: rooms in the chat start over counting their replies (and paused ones
+        // go on); what they said meanwhile comes along.
+        let chat = self.client_chat(client);
+        if let Some(c) = &chat {
+            self.room_user_spoke(c);
+        }
         match busy {
             Some(chat) => self.enqueue(client, &chat, text, attached, steer),
             None => self.begin_turn(client, text, attached),
+        }
+        if let Some(c) = &chat {
+            self.run_rooms(c);
         }
     }
 

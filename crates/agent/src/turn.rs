@@ -189,6 +189,8 @@ pub struct Steered {
     pub entry: u64,
     /// The user's message(s), as the model reads them.
     pub message: ChatMessage,
+    /// It's what a seitan room said, not the user: it authorizes nothing.
+    pub from_room: bool,
 }
 
 /// A compaction a turn made.
@@ -795,11 +797,14 @@ impl Turn {
         // After tool results that are user messages (prompt-based tools) or a round's images,
         // joined to that message: some chat templates refuse two user messages in a row.
         let mut message = steered.message;
-        // A new request from the user: the reviewer may be asked again.
-        if let Some(text) = message.content.as_deref() {
-            self.said.push(text.to_owned());
+        // A new request from the user: the reviewer may be asked again. (A room's messages
+        // aren't the user's: they authorize nothing.)
+        if !steered.from_room {
+            if let Some(text) = message.content.as_deref() {
+                self.said.push(text.to_owned());
+            }
+            self.review_denied.lock().unwrap_or_else(PoisonError::into_inner).clear();
         }
-        self.review_denied.lock().unwrap_or_else(PoisonError::into_inner).clear();
         match self.messages.last_mut().filter(|m| m.role == "user") {
             Some(last) => {
                 let text = message.content.take().unwrap_or_default();

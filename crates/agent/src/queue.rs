@@ -43,6 +43,11 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
+    /// Nothing of the user's waits.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     fn bytes(&self) -> usize {
         self.items.iter().map(|i| i.text.len()).sum()
     }
@@ -112,16 +117,28 @@ impl Engine {
     /// the reply so far ends, the user's message (the items joined) follows and a new
     /// assistant entry takes the rest of the reply. `None` if nothing waits any more (they were
     /// removed or sent now) or the message couldn't be saved (they stay queued).
+    ///
+    /// Without steering of the user's, room messages that came meanwhile go the same way
+    /// (`room_inbox.rs`), marked as the room's (`Steered::from_room`).
     pub(crate) fn deliver_steering(&mut self, id: u64) -> Option<turn::Steered> {
         let chat = self.turns.get(&id)?.chat.clone();
-        let q = self.queues.get_mut(&chat)?;
-        let (steer, rest): (VecDeque<QueuedMessage>, VecDeque<QueuedMessage>) = std::mem::take(&mut q.items).into_iter().partition(|i| i.steer);
-        q.items = rest;
-        if steer.is_empty() {
-            return None;
-        }
-        let text = steer.iter().map(|i| i.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-        let attached: Vec<MediaRef> = steer.iter().flat_map(|i| i.attachments.iter().cloned()).collect();
+        let steer: VecDeque<QueuedMessage> = match self.queues.get_mut(&chat) {
+            Some(q) => {
+                let (steer, rest): (VecDeque<QueuedMessage>, VecDeque<QueuedMessage>) = std::mem::take(&mut q.items).into_iter().partition(|i| i.steer);
+                q.items = rest;
+                steer
+            }
+            None => VecDeque::new(),
+        };
+        let from_room = steer.is_empty();
+        let (text, attached) = if from_room {
+            let text = self.take_room_text(&chat)?;
+            (text, Vec::new())
+        } else {
+            let text = steer.iter().map(|i| i.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+            let attached: Vec<MediaRef> = steer.iter().flat_map(|i| i.attachments.iter().cloned()).collect();
+            (text, attached)
+        };
         // Out of the queue before it shows up in the transcript.
         self.queue_changed(&chat);
         // The message as the model gets it; tables' previews are kept with it, so later
@@ -164,7 +181,7 @@ impl Engine {
             }
         };
         self.chat_changed(&chat);
-        Some(turn::Steered { entry, message })
+        Some(turn::Steered { entry, message, from_room })
     }
 
     /// Reply entry `id` ends where the user steered; the turn goes on in entry `next`.
@@ -293,7 +310,16 @@ impl Engine {
 
     /// A turn or compaction of `chat` ended; `pause` says it was stopped or failed. Pause the
     /// queue then (unless "Send now" stopped it), else start the next message.
+    /// Then (when it ended normally) room messages that came meanwhile get their turn.
     pub(crate) fn queue_turn_ended(&mut self, chat: &str, pause: Option<QueuePause>) {
+        let ended_well = pause.is_none();
+        self.queue_after_turn(chat, pause);
+        if ended_well {
+            self.run_rooms(chat);
+        }
+    }
+
+    fn queue_after_turn(&mut self, chat: &str, pause: Option<QueuePause>) {
         let Some(q) = self.queues.get_mut(chat) else { return };
         let go_on = std::mem::take(&mut q.go_on);
         // Steering items the reply didn't get to are ordinary follow-ups now.

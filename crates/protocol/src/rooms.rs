@@ -46,6 +46,19 @@ pub struct LinkedRoom {
     /// Closing it needs its close password (typed by the user; never kept).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub close_protected: bool,
+    /// The engine listens for new messages there: one starts a reply in the chat by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listening: bool,
+    /// Replies the room started in a row without the user saying anything; with `paused`,
+    /// it starts no more until the user speaks or resumes it (messages are kept meanwhile).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub auto_replies: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// An invite link to hand to someone.
@@ -82,6 +95,9 @@ pub enum RoomAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         close_password: Option<String>,
     },
+    /// Let room `alias` start replies by itself again after it was paused (see
+    /// [`LinkedRoom::paused`]); what came meanwhile is delivered.
+    Resume { alias: String },
     /// An action a newer client asks that this engine doesn't know (a notice).
     #[serde(other)]
     Unknown,
@@ -93,6 +109,7 @@ impl std::fmt::Debug for RoomAction {
         match self {
             Self::Link { name, close_password } => write!(f, "Link {{ name: {name:?}, close_password: {} }}", pw(close_password)),
             Self::Invite { alias } => write!(f, "Invite {{ alias: {alias:?} }}"),
+            Self::Resume { alias } => write!(f, "Resume {{ alias: {alias:?} }}"),
             Self::Leave { alias, close, close_password } => write!(f, "Leave {{ alias: {alias:?}, close: {close}, close_password: {} }}", pw(close_password)),
             Self::Unknown => f.write_str("Unknown"),
         }
@@ -112,7 +129,9 @@ pub(crate) fn check_sizes(msg: &ClientMsg) -> Result<(), String> {
         {
             Err("the close password is too long".into())
         }
-        RoomAction::Invite { alias } | RoomAction::Leave { alias, .. } if alias.is_empty() || alias.len() > 32 => Err("bad room".into()),
+        RoomAction::Invite { alias } | RoomAction::Resume { alias } | RoomAction::Leave { alias, .. } if alias.is_empty() || alias.len() > 32 => {
+            Err("bad room".into())
+        }
         _ => Ok(()),
     }
 }
@@ -128,6 +147,7 @@ mod tests {
             RoomAction::Link { name: None, close_password: None },
             RoomAction::Link { name: Some("byob".into()), close_password: Some("correct horse battery".into()) },
             RoomAction::Invite { alias: "work".into() },
+            RoomAction::Resume { alias: "work".into() },
             RoomAction::Leave { alias: "work".into(), close: true, close_password: None },
             RoomAction::Leave { alias: "work".into(), close: true, close_password: Some("correct horse battery".into()) },
         ] {
@@ -160,6 +180,9 @@ mod tests {
                 invite: Some(RoomInvite { link: "https://seitan.chat/i#x".into(), expires_at: None }),
                 default: true,
                 close_protected: true,
+                listening: true,
+                auto_replies: 10,
+                paused: true,
             }],
         };
         let json = serde_json::to_string(&s).unwrap();

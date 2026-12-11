@@ -2059,7 +2059,13 @@ fn entry_view(
                 let waiting = entry.pending_approvals().next().is_some();
                 if shape.visible("message.role", hovered) {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(if user { "You" } else { "byob" }).strong().color(t.accent));
+                        // A seitan room's messages, delivered to the chat, are the room's words.
+                        let who = match (user, rooms::from_room(&entry.content)) {
+                            (true, true) => "seitan room",
+                            (true, false) => "You",
+                            (false, _) => "byob",
+                        };
+                        ui.label(egui::RichText::new(who).strong().color(t.accent));
                         if waiting {
                             steps::waiting_badge(ui, t);
                         } else if !entry.done {

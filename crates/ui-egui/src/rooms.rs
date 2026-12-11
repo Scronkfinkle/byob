@@ -13,6 +13,15 @@ use egui::{Rect, RichText};
 use crate::icons;
 use crate::theme::Tokens;
 
+/// How the engine starts a delivery of room messages to the chat (its `ROOM_MARK`): such a
+/// message is the room's, not the user's.
+pub const ROOM_MARK: &str = "📨 New in seitan room";
+
+/// `content` is room messages the engine delivered to the chat.
+pub fn from_room(content: &str) -> bool {
+    content.starts_with(ROOM_MARK)
+}
+
 /// The bundled plugin whose tools talk in rooms (linking a chat is no use while it's off).
 pub const PLUGIN: &str = "seitan";
 
@@ -135,9 +144,32 @@ fn who(r: &LinkedRoom) -> String {
 /// What the header label says, and its tooltip.
 pub fn label(rooms: &[LinkedRoom]) -> (String, String) {
     let others: usize = rooms.iter().map(|r| r.others.len()).sum();
-    let text = if others == 0 { "Linked".to_owned() } else { format!("Linked · {others}") };
-    let tip = rooms.iter().map(|r| format!("seitan.chat room {} ({}): you appear as {}. {}.", r.alias, r.relay, r.me, who(r))).collect::<Vec<_>>().join("\n");
+    // Quiet: the chat isn't busy while it listens; a paused room says so.
+    let state = if rooms.iter().any(|r| r.paused) {
+        " · Paused"
+    } else if rooms.iter().any(|r| r.listening) {
+        " · Listening"
+    } else {
+        ""
+    };
+    let text = if others == 0 { format!("Linked{state}") } else { format!("Linked · {others}{state}") };
+    let tip = rooms
+        .iter()
+        .map(|r| format!("seitan.chat room {} ({}): you appear as {}. {}. {}", r.alias, r.relay, r.me, who(r), listening(r)))
+        .collect::<Vec<_>>()
+        .join("\n");
     (text, tip)
+}
+
+/// What the room does with new messages, in words.
+pub fn listening(r: &LinkedRoom) -> String {
+    if r.paused {
+        format!("Paused: {} replies in a row without you. New messages are kept for when you write or resume.", r.auto_replies)
+    } else if r.listening {
+        "Listening: a new message starts a reply here by itself.".to_owned()
+    } else {
+        "Not listening (reconnecting).".to_owned()
+    }
 }
 
 /// What the room panel's buttons asked for.
@@ -146,6 +178,7 @@ pub enum Asked {
     Invite(String),
     Leave(String),
     Close(String),
+    Resume(String),
 }
 
 /// The panel under the header label: each room, who's there, its invite and its actions.
@@ -166,6 +199,10 @@ pub fn panel(ui: &mut egui::Ui, t: &Tokens, rooms: &[LinkedRoom]) -> Option<Aske
         let until = clock(r.expires_at.as_deref());
         if !until.is_empty() {
             ui.label(RichText::new(format!("The room closes by itself at {until}")).small().color(t.text_faint));
+        }
+        ui.add(egui::Label::new(RichText::new(listening(r)).small().color(if r.paused { t.warning } else { t.text_faint })).wrap());
+        if r.paused && ui.button("Resume").on_hover_text("Let the room start replies by itself again").clicked() {
+            asked = Some(Asked::Resume(r.alias.clone()));
         }
         if r.close_protected {
             ui.horizontal(|ui| {
@@ -264,6 +301,7 @@ impl crate::ByobApp {
             Some(Asked::Invite(alias)) => self.conn.send(ClientMsg::Room { chat, action: RoomAction::Invite { alias } }),
             Some(Asked::Leave(alias)) => self.conn.send(ClientMsg::Room { chat, action: RoomAction::Leave { alias, close: false, close_password: None } }),
             Some(Asked::Close(alias)) => self.rooms.closing = Some(alias),
+            Some(Asked::Resume(alias)) => self.conn.send(ClientMsg::Room { chat, action: RoomAction::Resume { alias } }),
             None => {}
         }
         rect
@@ -504,9 +542,16 @@ mod tests {
     fn labels_say_who_is_there() {
         let mut a = room("room", true, false);
         assert_eq!(label(std::slice::from_ref(&a)).0, "Linked");
+        a.listening = true;
+        assert_eq!(label(std::slice::from_ref(&a)).0, "Linked · Listening");
+        a.paused = true;
+        a.auto_replies = 10;
+        assert_eq!(label(std::slice::from_ref(&a)).0, "Linked · Paused");
+        assert!(listening(&a).contains("10 replies in a row without you"));
+        a.paused = false;
         a.others = vec!["alice#c0de".into(), "claude#1234".into()];
         let (text, tip) = label(&[a]);
-        assert_eq!(text, "Linked · 2");
+        assert_eq!(text, "Linked · 2 · Listening");
         assert!(tip.contains("you appear as byob#3f9a") && tip.contains("With alice#c0de, claude#1234"), "{tip}");
     }
 }

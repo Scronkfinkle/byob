@@ -315,13 +315,15 @@ fn calls(list: &[Called]) -> String {
 
 /// What the user wrote in `history`, oldest first: its user messages, without byob's
 /// stand-ins, compaction summaries or the earlier reports a routine's run gets after its
-/// instructions (the model wrote those), or tool results.
+/// instructions (the model wrote those), room messages delivered to the chat, or tool results.
 pub fn user_messages(history: &[ChatMessage]) -> Vec<String> {
     history
         .iter()
         .filter(|m| m.role == "user" && !byob_llm::toolprompt::is_tool_result(m))
         .filter_map(|m| m.content.as_deref())
         .filter(|c| *c != crate::compact::NO_MESSAGE && !c.starts_with(crate::compact::SUMMARY_HEADER))
+        // What a seitan room said (delivered as a message) isn't the user's.
+        .filter(|c| !c.starts_with(crate::rooms::ROOM_MARK))
         .map(|c| c.split_once(crate::routines::EARLIER_REPORTS).map_or(c, |(instructions, _)| instructions).to_owned())
         .collect()
 }
