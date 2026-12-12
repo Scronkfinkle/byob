@@ -39,15 +39,10 @@ pub struct RoomsUi {
     pub closing: Option<String>,
     /// "Link with someone…" is being set up for this chat (the close password step).
     pub setup: Option<String>,
-    /// The close password being typed (masked; cleared once sent or cancelled).
+    /// The close password being typed (masked; cleared once sent or cancelled). Any length;
+    /// empty is none.
     pub password: String,
-    /// Why the typed close password won't do.
-    pub password_error: Option<String>,
 }
-
-/// Shortest close password (characters), as the relay's clients require; the engine checks
-/// it again after Unicode normalization.
-pub const MIN_CLOSE_PASSWORD: usize = 12;
 
 impl RoomsUi {
     /// Take in a server message; `true` if it was the rooms'.
@@ -92,27 +87,12 @@ impl RoomsUi {
     }
 
     /// Link `chat`: a new room on the engine's relay, with an invite, protected by the close
-    /// password typed (if any). `None` while that password is too short (it says why).
-    pub fn link(&mut self, chat: &str) -> Option<ClientMsg> {
-        let pw = self.take_password()?;
+    /// password typed (none when the field is empty). The password is cleared from here.
+    pub fn link(&mut self, chat: &str) -> ClientMsg {
+        let pw = std::mem::take(&mut self.password);
         self.setup = None;
         self.linking = Some(chat.to_owned());
-        Some(ClientMsg::Room { chat: chat.to_owned(), action: RoomAction::Link { name: None, close_password: pw } })
-    }
-
-    /// The typed password, cleared from here: `Some(None)` for none, `None` (kept, with an
-    /// error) when it's too short.
-    fn take_password(&mut self) -> Option<Option<String>> {
-        if self.password.is_empty() {
-            return Some(None);
-        }
-        let n = self.password.chars().count();
-        if n < MIN_CLOSE_PASSWORD {
-            self.password_error = Some(format!("At least {MIN_CLOSE_PASSWORD} characters ({n} so far): a few random words will do."));
-            return None;
-        }
-        self.password_error = None;
-        Some(Some(std::mem::take(&mut self.password)))
+        ClientMsg::Room { chat: chat.to_owned(), action: RoomAction::Link { name: None, close_password: (!pw.is_empty()).then_some(pw) } }
     }
 
     /// Close room `alias` of `chat` for everyone, with the password typed (protected rooms).
@@ -125,7 +105,6 @@ impl RoomsUi {
     /// Drop a password being typed (cancel, another chat) and the dialogs asking for one.
     pub fn forget_password(&mut self) {
         self.password.clear();
-        self.password_error = None;
         self.closing = None;
         self.setup = None;
     }
@@ -386,13 +365,9 @@ impl crate::ByobApp {
     }
 }
 
-/// A masked field for a close password, with `error` under it.
-fn password_field(ui: &mut egui::Ui, t: &Tokens, password: &mut String, error: Option<&str>) -> egui::Response {
-    let field = ui.add(egui::TextEdit::singleline(password).password(true).hint_text("Close password").desired_width(f32::INFINITY));
-    if let Some(e) = error {
-        ui.label(RichText::new(e).small().color(t.danger));
-    }
-    field
+/// A masked field for a close password.
+fn password_field(ui: &mut egui::Ui, password: &mut String) -> egui::Response {
+    ui.add(egui::TextEdit::singleline(password).password(true).hint_text("Close password").desired_width(f32::INFINITY))
 }
 
 impl crate::ByobApp {
@@ -408,7 +383,7 @@ impl crate::ByobApp {
                 egui::Label::new(
                     RichText::new(
                         "byob makes an end-to-end encrypted seitan.chat room for this chat and an invite for you to send. Anyone in the room can close it, \
-                         unless you set a close password (optional, at least 12 characters): then only someone who knows it can. byob doesn't keep it, \
+                         unless you set a close password (optional): then only someone who knows it can. byob doesn't keep it, \
                          and the model never sees it.",
                     )
                     .color(t.text_dim),
@@ -416,7 +391,7 @@ impl crate::ByobApp {
                 .wrap(),
             );
             ui.add_space(10.0);
-            let field = password_field(ui, &t, &mut self.rooms.password, self.rooms.password_error.as_deref());
+            let field = password_field(ui, &mut self.rooms.password);
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = true;
             }
@@ -435,9 +410,8 @@ impl crate::ByobApp {
             });
         });
         if go {
-            if let Some(msg) = self.rooms.link(chat) {
-                self.conn.send(msg);
-            }
+            let msg = self.rooms.link(chat);
+            self.conn.send(msg);
         } else if cancel || resp.should_close() {
             self.rooms.forget_password();
         }
@@ -456,7 +430,7 @@ impl crate::ByobApp {
             );
             ui.add(egui::Label::new(RichText::new(body).color(t.text_dim)).wrap());
             ui.add_space(10.0);
-            let field = password_field(ui, &t, &mut self.rooms.password, None);
+            let field = password_field(ui, &mut self.rooms.password);
             field.request_focus();
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.rooms.password.is_empty() {
                 go = true;
@@ -503,7 +477,7 @@ mod tests {
     #[test]
     fn the_invite_dialog_opens_when_the_link_comes() {
         let mut r = RoomsUi::default();
-        assert!(matches!(r.link("c1"), Some(ClientMsg::Room { action: RoomAction::Link { close_password: None, .. }, .. })));
+        assert!(matches!(r.link("c1"), ClientMsg::Room { action: RoomAction::Link { close_password: None, .. }, .. }));
         // The room comes first, then its invite.
         r.apply(&ServerMsg::Rooms { chat: "c1".into(), rooms: vec![room("room", true, false)] });
         assert!(!r.dialog);
@@ -519,14 +493,13 @@ mod tests {
 
     #[test]
     fn close_passwords_are_sent_once_and_forgotten() {
-        let mut r = RoomsUi { setup: Some("c1".into()), password: "short".into(), ..Default::default() };
-        assert!(r.link("c1").is_none(), "too short");
-        assert!(r.password_error.as_deref().is_some_and(|e| e.contains("At least 12")));
-        assert_eq!(r.password, "short", "kept to fix");
-        r.password = "fennel lantern quartz".into();
-        let Some(ClientMsg::Room { action: RoomAction::Link { close_password, .. }, .. }) = r.link("c1") else { panic!() };
-        assert_eq!(close_password.as_deref(), Some("fennel lantern quartz"));
-        assert!(r.password.is_empty() && r.setup.is_none() && r.password_error.is_none());
+        // Any length will do; an empty field is no password.
+        let mut r = RoomsUi { setup: Some("c1".into()), password: "pw".into(), ..Default::default() };
+        let ClientMsg::Room { action: RoomAction::Link { close_password, .. }, .. } = r.link("c1") else { panic!() };
+        assert_eq!(close_password.as_deref(), Some("pw"));
+        assert!(r.password.is_empty() && r.setup.is_none());
+        let ClientMsg::Room { action: RoomAction::Link { close_password, .. }, .. } = r.link("c1") else { panic!() };
+        assert_eq!(close_password, None);
         // Closing: sent with the room, then gone; cancelling forgets what was typed.
         r.closing = Some("room".into());
         r.password = "fennel lantern quartz".into();

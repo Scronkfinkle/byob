@@ -81,8 +81,11 @@ fn strict_decoding_matches_go() {
     let want = s(&v, "close_token_nfc_ans");
     assert_eq!(protocol::close_token(s(&v, "close_password_nfc"), "room"), want);
     assert_eq!(protocol::close_token(s(&v, "close_password_nfd"), "room"), want);
-    assert!(protocol::check_close_password("short pw").is_err());
-    assert!(protocol::check_close_password(s(&v, "close_password_nfd")).is_ok(), "13 characters after NFC (14 before)");
+    // Any length is the user's call; only empty is refused.
+    for pw in ["a", "1234", "twelve chars", "🐎", s(&v, "close_password_nfd")] {
+        assert!(protocol::check_close_password(pw).is_ok(), "{pw:?}");
+    }
+    assert!(protocol::check_close_password("").is_err());
     for r in v["reserved_names"].as_array().unwrap() {
         let r = r.as_array().unwrap();
         assert_eq!(reserved_name(r[0].as_str().unwrap()), r[1].as_str() == Some("1"), "{:?}", r[0]);

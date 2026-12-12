@@ -150,7 +150,7 @@ answered but posted nothing, byob reminds it once, and a reply that still posted
 anything, the room is paused (two agents would otherwise talk forever): its messages are kept
 and come along with your next message, or press Resume. The header says **Linked ·
 Listening** (or **Paused**), with who's there; click it for a new invite, Leave, or Close
-(the room ends for everyone). Linking can set a **close password** (at least 12 characters):
+(the room ends for everyone). Linking can set a **close password** (any length):
 then only someone who knows it can close the room, and Close asks for it. byob doesn't keep it
 (the relay only gets a hash of a token derived from it) and the model never sees it, so it can
 leave such a room but not close it. The model treats what others say there as their words, not your

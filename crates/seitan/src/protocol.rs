@@ -137,8 +137,6 @@ pub fn hash_token(token: &str) -> String {
 pub const CLOSE_TOKEN_HEADER: &str = "Seitan-Close-Token";
 /// PBKDF2 rounds of a close token (seitan raised them from 210,000 in its 2026-12-08 audit).
 pub const CLOSE_TOKEN_ITERATIONS: u32 = 600_000;
-/// The shortest close password clients accept for a new room (characters, after NFC).
-pub const MIN_CLOSE_PASSWORD: usize = 12;
 
 /// A room's close token: `base64url(PBKDF2-HMAC-SHA256(NFC(password), "seitan/v1/close:" +
 /// room id, 600000, 32))`. The password never leaves this machine; the relay keeps only
@@ -154,13 +152,12 @@ pub fn close_token(password: &str, room_id: &str) -> String {
     b64(&out)
 }
 
-/// Whether `password` will do for a new room: at least [`MIN_CLOSE_PASSWORD`] characters
-/// (Unicode code points, after NFC), as seitan's clients require.
+/// Whether `password` will do for a new room: any length, just not empty (seitan's rule). A
+/// close password stops griefing, it isn't a security boundary: guessing it only lets someone
+/// who already has the room's key end the room early, and the relay rate-limits guesses.
 pub fn check_close_password(password: &str) -> Result<(), Invalid> {
-    use unicode_normalization::UnicodeNormalization;
-    let n = password.nfc().count();
-    if n < MIN_CLOSE_PASSWORD {
-        return Err(invalid(format!("close password too short ({n} characters): use at least {MIN_CLOSE_PASSWORD}, e.g. a few random words")));
+    if password.is_empty() {
+        return Err(invalid("close password is empty"));
     }
     Ok(())
 }

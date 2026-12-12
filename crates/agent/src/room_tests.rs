@@ -483,8 +483,6 @@ fn close_passwords_stay_with_the_user() {
     let chat = chat_of(&seen);
     let link =
         |close_password: &str| ClientMsg::Room { chat: chat.clone(), action: RoomAction::Link { name: None, close_password: Some(close_password.into()) } };
-    c.send(link("too short"));
-    notice(&mut c, "close password too short");
     c.send(link(pw));
     let rooms = loop {
         if let ServerMsg::Rooms { rooms, .. } = recv(&mut c)

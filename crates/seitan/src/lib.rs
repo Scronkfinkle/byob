@@ -113,7 +113,7 @@ mod tests {
     fn close_passwords() {
         let srv = fake::FakeRelay::start();
         let relay = Relay::new();
-        assert!(client::create(&relay, &srv.base, "alice", "a", 0, Some("too short")).is_err(), "checked before anything is sent");
+        assert!(client::create(&relay, &srv.base, "alice", "a", 0, Some("")).is_err(), "an empty one is refused before anything is sent");
         assert_eq!(srv.count("POST", "/api/rooms/"), 0);
         let pw = "correct horse battery staple";
         let alice = client::create(&relay, &srv.base, "alice", "a", 0, Some(pw)).unwrap();
