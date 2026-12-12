@@ -364,7 +364,7 @@ pub fn clean_title(raw: &str, max: usize) -> String {
 /// [`Input::Titled`]. `utility` (the `utility` model role) is asked first when set, and if
 /// its request fails, `llm` (the chat's model) once. Never streams to clients and gives up
 /// quietly.
-pub fn spawn_titler(utility: Option<byob_llm::Client>, llm: byob_llm::Client, chat: String, user: String, reply: String, inbox: Sender<Input>) {
+pub fn spawn_titler(utility: Option<byob_llm::Client>, llm: byob_llm::Client, chat: String, user: String, reply: String, inbox: Sender<Input>, sam: bool) {
     let spawned = thread::Builder::new().name("byob-title".into()).spawn(move || {
         let convo = format!("User: {}\n\nAssistant: {}", prefix(&user, 1500), prefix(&reply, 1500));
         let messages = vec![
@@ -373,13 +373,14 @@ pub fn spawn_titler(utility: Option<byob_llm::Client>, llm: byob_llm::Client, ch
             ),
             ChatMessage::user(convo),
         ];
-        let title = match utility.map(|u| ask_title(&u, &messages)) {
+        let session = sam.then_some(chat.as_str());
+        let title = match utility.map(|u| ask_title(&u, &messages, None)) {
             Some(Ok(title)) => title,
             Some(Err(e)) => {
                 log::info!("chat title request to the utility model failed ({e}); asking the chat's model");
-                ask_title(&llm, &messages).unwrap_or_else(|e| fail(&e))
+                ask_title(&llm, &messages, session).unwrap_or_else(|e| fail(&e))
             }
-            None => ask_title(&llm, &messages).unwrap_or_else(|e| fail(&e)),
+            None => ask_title(&llm, &messages, session).unwrap_or_else(|e| fail(&e)),
         };
         if let Some(title) = title {
             let _ = inbox.send(Input::Titled { chat, title });
@@ -396,13 +397,14 @@ fn fail(e: &str) -> Option<String> {
 }
 
 /// One title request: the title (`None`: the model gave none), or why the request failed.
-fn ask_title(llm: &byob_llm::Client, messages: &[ChatMessage]) -> Result<Option<String>, String> {
+fn ask_title(llm: &byob_llm::Client, messages: &[ChatMessage], session: Option<&str>) -> Result<Option<String>, String> {
     let cancel = AtomicBool::new(false);
     let started = Instant::now();
     let (mut content, mut reasoning) = (0usize, 0usize);
+    let hint = byob_llm::StreamHint { slot: None, session };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let until = byob_llm::StopWhen { cancel: &cancel, also: None, deadline: started.checked_add(TITLE_TIMEOUT) };
-        llm.stream_chat_until(messages, &[], until, |ev| {
+        llm.stream_chat_with_hint_until(messages, &[], hint, until, |ev| {
             match ev {
                 StreamEvent::Content(t) => content = content.saturating_add(t.len()),
                 StreamEvent::Reasoning(t) => reasoning = reasoning.saturating_add(t.len()),

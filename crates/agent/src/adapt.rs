@@ -62,9 +62,11 @@ pub struct Plan {
     /// JPEG quality for images going to the model (0: as they are), from the chat's
     /// settings; see [`byob_tools::images::compress_data_url`].
     pub image_quality: u8,
-    /// Parallel slots the endpoint reported (llama.cpp `total_slots`); only then do
-    /// requests name one (see [`crate::slot_leases`]).
+    /// Parallel slots the endpoint reported (llama.cpp `total_slots`, wv-serve `b_max`);
+    /// only then do requests name one (see [`crate::slot_leases`]).
     pub slots: Option<u64>,
+    /// Session-scoped SAM hooks are supported (`wv-serve >= 1.5.19`).
+    pub sam: bool,
 }
 
 impl Plan {
@@ -274,7 +276,7 @@ impl Endpoints {
             },
         };
         let vision = if self.blind.contains(&key) { Some(false) } else { caps.and_then(|c| c.vision) };
-        Plan { key, prompt_tools, fallback, context, reserve, vision, image_quality: 0, slots: caps.and_then(|c| c.slots) }
+        Plan { key, prompt_tools, fallback, context, reserve, vision, image_quality: 0, slots: caps.and_then(|c| c.slots), sam: caps.is_some_and(|c| c.sam) }
     }
 
     /// How many requests the endpoint runs in parallel, if its probe found out.
@@ -324,6 +326,7 @@ pub(crate) fn server_name(k: ServerKind) -> &'static str {
         ServerKind::LmStudio => "LM Studio",
         ServerKind::OpenAi => "OpenAI",
         ServerKind::Anthropic => "Anthropic",
+        ServerKind::WvServe => "wv-serve",
         ServerKind::AgentCli => "Agent CLI",
         ServerKind::Unknown => "",
     }
@@ -347,7 +350,13 @@ mod tests {
     #[test]
     fn plan_follows_probe_and_overrides() {
         let p = with(ToolSupport::Native, ToolMode::Auto).plan(&config());
-        assert!(!p.prompt_tools && p.fallback);
+        assert!(!p.prompt_tools && p.fallback && !p.sam);
+        assert_eq!(server_name(ServerKind::WvServe), "wv-serve");
+        let mut e = Endpoints::new(AdaptOptions { tool_mode: ToolMode::Auto, probe: false });
+        let caps = Capabilities { server: ServerKind::WvServe, tools: ToolSupport::Native, sam: true, ..Default::default() };
+        e.handle(Event::Probed { key: key(&config()), caps: Box::new(caps) });
+        assert!(e.plan(&config()).sam);
+        assert_eq!(e.info(&config()).server, "wv-serve");
         assert_eq!((p.context, p.reserve), (8192, 1024));
         assert!(with(ToolSupport::InContent, ToolMode::Auto).plan(&config()).prompt_tools);
         assert!(with(ToolSupport::Unsupported, ToolMode::Auto).plan(&config()).prompt_tools);

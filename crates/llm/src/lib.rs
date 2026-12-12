@@ -68,6 +68,15 @@ pub enum StreamEvent {
     Reasoning(String),
 }
 
+/// Per-request routing hints for [`Client::stream_chat_with_hint_until`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StreamHint<'a> {
+    /// Server slot (`"id_slot"`, e.g. llama.cpp).
+    pub slot: Option<u64>,
+    /// Session identifier (`X-Session-Id` header, e.g. wv-serve persistent SAM).
+    pub session: Option<&'a str>,
+}
+
 /// The fully assembled result of a streamed call.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChatOutcome {
@@ -229,7 +238,7 @@ impl Client {
         cancel: &AtomicBool,
         on_event: impl FnMut(StreamEvent),
     ) -> Result<ChatOutcome, LlmError> {
-        self.stream(messages, tools, slot, StopWhen { cancel, also: None, deadline: None }, on_event)
+        self.stream(messages, tools, StreamHint { slot, session: None }, StopWhen { cancel, also: None, deadline: None }, on_event)
     }
 
     /// [`Client::stream_chat_in_slot`] that also stops when `stop_when` says so.
@@ -241,7 +250,19 @@ impl Client {
         stop_when: StopWhen<'_>,
         on_event: impl FnMut(StreamEvent),
     ) -> Result<ChatOutcome, LlmError> {
-        self.stream(messages, tools, slot, stop_when, on_event)
+        self.stream(messages, tools, StreamHint { slot, session: None }, stop_when, on_event)
+    }
+
+    /// [`Client::stream_chat_until`] with optional routing hints (server slot and/or session id).
+    pub fn stream_chat_with_hint_until(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        hint: StreamHint<'_>,
+        stop_when: StopWhen<'_>,
+        on_event: impl FnMut(StreamEvent),
+    ) -> Result<ChatOutcome, LlmError> {
+        self.stream(messages, tools, hint, stop_when, on_event)
     }
 
     /// [`Client::stream_chat`] that also stops on a second flag (e.g. a caller's own size
@@ -254,14 +275,14 @@ impl Client {
         stop_when: StopWhen<'_>,
         on_event: impl FnMut(StreamEvent),
     ) -> Result<ChatOutcome, LlmError> {
-        self.stream(messages, tools, None, stop_when, on_event)
+        self.stream(messages, tools, StreamHint::default(), stop_when, on_event)
     }
 
     fn stream(
         &self,
         messages: &[ChatMessage],
         tools: &[ToolSpec],
-        slot: Option<u64>,
+        hint: StreamHint<'_>,
         stop_when: StopWhen<'_>,
         mut on_event: impl FnMut(StreamEvent),
     ) -> Result<ChatOutcome, LlmError> {
@@ -272,11 +293,14 @@ impl Client {
         let api = self.api();
         let mut headers = vec![("Accept", "text/event-stream".to_owned()), ("Content-Type", "application/json".to_owned())];
         headers.extend(self.auth_headers());
+        if let Some(sid) = hint.session.filter(|s| !s.is_empty()) {
+            headers.push(("X-Session-Id", sid.to_owned()));
+        }
         // Anthropic: the request with its beta extras, and the plain one to fall back to if
         // the endpoint rejects them.
         let (first, plain) = match api {
             ApiKind::OpenAi => {
-                let request = ChatRequest::new(&self.config.model, messages, tools).in_slot(slot);
+                let request = ChatRequest::new(&self.config.model, messages, tools).in_slot(hint.slot);
                 let encoding = |e: serde_json::Error| LlmError::Stream(format!("encoding request: {e}"));
                 let mut body = serde_json::to_value(&request).map_err(encoding)?;
                 params::apply_openai(&mut body, &self.config.params);

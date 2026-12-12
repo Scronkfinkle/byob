@@ -103,11 +103,11 @@ pub fn test(client: &Client) -> InferenceTest {
     verdict(base, models, &caps)
 }
 
-/// Judge a reachable endpoint by the models it lists. llama-server answers whatever the
-/// model is called, so only other servers must list it.
+/// Judge a reachable endpoint by the models it lists. Single-model local servers
+/// (llama-server, wv-serve) answer whatever the model is called, so only other servers must list it.
 fn verdict(base: InferenceTest, models: Vec<String>, caps: &Capabilities) -> InferenceTest {
     let model = base.model.trim().to_owned();
-    let lenient = caps.server == ServerKind::LlamaCpp;
+    let lenient = matches!(caps.server, ServerKind::LlamaCpp | ServerKind::WvServe);
     let missing = !lenient && !models.is_empty() && !models.contains(&model);
     if missing {
         let detail = if model.is_empty() {

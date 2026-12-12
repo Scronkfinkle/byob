@@ -429,7 +429,89 @@ fn probes_vllm() {
     let caps = client(url).probe_with(quick());
     assert_eq!((caps.server, caps.context_length, caps.tools), (ServerKind::Vllm, Some(32768), ToolSupport::Unsupported));
     assert_eq!(caps.vision, None);
-    assert!(!reqs.try_iter().any(|r| r.contains("/api/")));
+    assert!(!caps.sam);
+    assert!(!reqs.try_iter().any(|r| r.contains("/api/") || r.contains("/health")));
+}
+
+#[test]
+fn probes_wv_serve() {
+    let (url, reqs) = routed_server(
+        "",
+        &[
+            (
+                "GET /v1/models",
+                200,
+                r#"{"object":"list","data":[{"id":"qwen4","object":"model","owned_by":"wv_runtime","context_length":32768,"max_model_len":32768}]}"#,
+            ),
+            (
+                "GET /health",
+                200,
+                r#"{"status":"ok","version":"1.5.19","model":"qwen4","backend":"native_qwen4","vision":true,"b_max":4,"max_seq_len":32768,"core_abi_version":5}"#,
+            ),
+            ("POST /tokenize", 200, r#"{"tokens":[10,20,30],"count":3}"#),
+            ("POST /v1/chat/completions", 200, NATIVE_TOOL_REPLY),
+        ],
+    );
+    let caps = client(url.clone()).probe_with(quick());
+    assert_eq!(caps.server, ServerKind::WvServe, "{caps:?}");
+    assert_eq!(caps.models, ["qwen4"]);
+    assert_eq!(caps.context_length, Some(32768));
+    assert_eq!(caps.vision, Some(true));
+    assert_eq!(caps.slots, Some(4));
+    assert_eq!(caps.tools, ToolSupport::Native);
+    assert!(caps.tokenize);
+    assert!(caps.sam);
+    let seen: Vec<String> = reqs.try_iter().collect();
+    assert!(!seen.iter().any(|r| r.contains("/props") || r.contains("/api/")), "skip unrelated server probes: {seen:?}");
+    assert_eq!(client(url).count_tokens("hello").unwrap(), 3);
+}
+
+#[test]
+fn probes_wv_serve_older_disables_sam() {
+    let (url, _reqs) = routed_server(
+        "",
+        &[
+            ("GET /v1/models", 200, r#"{"data":[{"id":"qwen4","owned_by":"wv_runtime","max_model_len":32768}]}"#),
+            (
+                "GET /health",
+                200,
+                r#"{"status":"ok","version":"1.5.18","backend":"native_qwen4","vision":false,"b_max":1,"max_seq_len":32768,"core_abi_version":4}"#,
+            ),
+            ("POST /tokenize", 200, r#"{"tokens":[1,2]}"#),
+        ],
+    );
+    let caps = client(url).probe_with(ProbeOptions { test_tools: false, ..quick() });
+    assert_eq!(caps.server, ServerKind::WvServe);
+    assert_eq!(caps.vision, Some(false));
+    assert_eq!(caps.slots, Some(1));
+    assert!(caps.tokenize);
+    assert!(!caps.sam);
+}
+
+#[test]
+fn streams_with_session_header_and_sam_endpoints() {
+    let (url, reqs) = routed_server(
+        "",
+        &[("POST /v1/sam/seed", 200, r#"{"ok":true,"seeded_tokens":42,"session_id":"chat-1"}"#), ("POST /v1/sam/reset", 200, r#"{"ok":true}"#)],
+    );
+    let c = client(url);
+    assert_eq!(c.sam_seed("chat-1", "fn alpha() {}", false).unwrap(), 42);
+    assert_eq!(c.sam_seed("chat-1", "", false).unwrap(), 0);
+    c.sam_reset().unwrap();
+    let seen: Vec<String> = reqs.try_iter().collect();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].starts_with("POST /v1/sam/seed") && seen[0].contains(r#""session_id":"chat-1""#) && seen[0].contains(r#""persist":true"#));
+    assert!(seen[1].starts_with("POST /v1/sam/reset") && seen[1].contains(r#""persist":false"#));
+
+    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+    let (url, req) = fake_server(200, "text/event-stream", sse.into());
+    let cancel = AtomicBool::new(false);
+    let until = StopWhen { cancel: &cancel, also: None, deadline: None };
+    let hint = StreamHint { slot: Some(0), session: Some("chat-99") };
+    let out = client(url).stream_chat_with_hint_until(&[ChatMessage::user("hi")], &[], hint, until, |_| {}).unwrap();
+    assert_eq!(out.content, "ok");
+    let raw = req.recv().unwrap();
+    assert!(raw.to_ascii_lowercase().contains("x-session-id: chat-99"), "{raw}");
 }
 
 #[test]

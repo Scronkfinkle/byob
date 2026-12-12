@@ -35,6 +35,10 @@ type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
 struct Server {
     /// `GET /v1/models` body (404 if `None`).
     models: Option<Value>,
+    /// `GET /health` body (404 if `None`).
+    health: Option<Value>,
+    /// Answer `POST /v1/sam/seed` with 200 OK.
+    sam_seed: bool,
     /// Delay before answering any metadata request.
     meta_delay: Duration,
     /// Non-streamed `POST /v1/chat/completions` (the probe's tool test) reply.
@@ -63,15 +67,20 @@ impl Server {
     }
 
     fn serve(&self, mut s: std::net::TcpStream, log: &Seen, n: &AtomicUsize) {
-        let (method, path, body) = read_request(&mut s);
+        let (method, path, session, mut body) = read_request(&mut s);
+        if let (Some(sid), Some(obj)) = (session, body.as_object_mut()) {
+            obj.insert("_x_session_id".into(), Value::String(sid));
+        }
         log.lock().unwrap().push((method.clone(), path.clone(), body.clone()));
         let respond = |s: &mut std::net::TcpStream, status: u16, ctype: &str, body: String| {
             let _ = write!(s, "HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         };
         if path != "/v1/chat/completions" {
             std::thread::sleep(self.meta_delay);
-            match (&path[..], &self.models) {
-                ("/v1/models", Some(m)) => respond(&mut s, 200, "application/json", m.to_string()),
+            match (&path[..], &self.models, &self.health) {
+                ("/v1/models", Some(m), _) => respond(&mut s, 200, "application/json", m.to_string()),
+                ("/health", _, Some(h)) => respond(&mut s, 200, "application/json", h.to_string()),
+                ("/v1/sam/seed", _, _) if self.sam_seed => respond(&mut s, 200, "application/json", r#"{"ok":true,"seeded_tokens":16}"#.into()),
                 _ => respond(&mut s, 404, "application/json", r#"{"error":{"message":"not found"}}"#.into()),
             }
             return;
@@ -112,7 +121,7 @@ fn sse(reply: &Reply) -> String {
     out + "data: [DONE]\n\n"
 }
 
-fn read_request(s: &mut std::net::TcpStream) -> (String, String, Value) {
+fn read_request(s: &mut std::net::TcpStream) -> (String, String, Option<String>, Value) {
     let mut r = BufReader::new(s);
     let mut first = String::new();
     let _ = r.read_line(&mut first);
@@ -120,20 +129,23 @@ fn read_request(s: &mut std::net::TcpStream) -> (String, String, Value) {
     let method = parts.next().unwrap_or_default().to_owned();
     let path = parts.next().unwrap_or_default().to_owned();
     let mut len = 0usize;
+    let mut session = None;
     loop {
         let mut line = String::new();
         if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
             break;
         }
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("content-length")
-        {
-            len = v.trim().parse().unwrap_or(0);
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("x-session-id") {
+                session = Some(v.trim().to_owned());
+            }
         }
     }
     let mut body = vec![0; len];
     let _ = r.read_exact(&mut body);
-    (method, path, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    (method, path, session, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
 /// Echoes `text`, or returns `big` characters.
@@ -448,6 +460,38 @@ fn probe_runs_in_the_background() {
     assert!(!state.endpoint_info.unwrap().probing);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(probes(), 1);
+}
+
+#[test]
+fn wv_serve_sends_session_header_and_seeds_sam_after_tool() {
+    let models = json!({"data": [{"id": "qwen4", "owned_by": "wv_runtime", "max_model_len": 32768}]});
+    let health =
+        json!({"status": "ok", "version": "1.5.19", "backend": "native_qwen4", "vision": true, "b_max": 2, "max_seq_len": 32768, "core_abi_version": 5});
+    let tool_test = json!({"choices": [{"message": {"tool_calls": [{"id": "1", "type": "function", "function": {"name": "get_magic_number", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]});
+    let server = Server {
+        models: Some(models),
+        health: Some(health),
+        sam_seed: true,
+        tool_test: Some(tool_test),
+        script: vec![Reply::Native("echo", r#"{"text":"ignored"}"#.into()), Reply::Text("done".into())],
+        ..Default::default()
+    };
+    let h = harness(server, AdaptOptions { tool_mode: ToolMode::Auto, probe: true }, 128);
+    let (mut c, state) = connect_probed(&h);
+    let info = state.endpoint_info.unwrap();
+    assert_eq!((info.server.as_str(), info.context_tokens, info.slots, info.vision), ("wv-serve", Some(32768), Some(2), Some(true)));
+
+    let (reply, _) = turn(&mut c, "inspect");
+    assert_eq!(reply.content, "done");
+    let reqs = chats(&h.seen);
+    assert_eq!(reqs.len(), 2);
+    let sid0 = reqs[0].get("_x_session_id").and_then(Value::as_str).unwrap_or_default();
+    let sid1 = reqs[1].get("_x_session_id").and_then(Value::as_str).unwrap_or_default();
+    assert!(!sid0.is_empty() && sid0 == sid1, "expected consistent X-Session-Id across rounds: {sid0:?} vs {sid1:?}");
+    let seeds: Vec<Value> = h.seen.lock().unwrap().iter().filter(|(_, p, _)| p == "/v1/sam/seed").map(|(_, _, b)| b.clone()).collect();
+    assert_eq!(seeds.len(), 1, "expected one SAM seed after echo tool: {seeds:?}");
+    assert_eq!(seeds[0]["session_id"], sid0);
+    assert!(seeds[0]["text"].as_str().unwrap_or_default().contains("START0"));
 }
 
 #[test]
