@@ -54,6 +54,11 @@ fn ask_vision(vision: &byob_llm::Client, question: &str, images: Vec<String>, ca
 }
 
 /// Sent when a turn ends with nothing for the user to read.
+/// Said to the model (not shown in the chat) when a reply to a seitan room's messages ends
+/// without posting there: small models narrate "I asked him…" without calling the tool.
+const ROOM_NUDGE: &str = "(byob: you didn't call room_post, so the room saw nothing; only your user sees what you write here. If you meant to answer the room, call room_post now. If not, end now without writing anything more.)";
+/// Shown after such a reply that still posted nothing.
+const NOT_POSTED: &str = "_(Nothing was posted to the room.)_";
 const NO_ANSWER_NUDGE: &str = "(byob: your last reply had no text, so the user saw nothing. Finish what you were doing if anything is left, then tell them in a sentence or two what you did.)";
 
 /// Shown at the end of a reply the server cut off at the model's output limit.
@@ -429,6 +434,11 @@ struct Turn {
     repeats: usize,
     /// The model was asked once to answer after it ended with nothing to show.
     nudged: bool,
+    /// A seitan room's messages are waiting for this reply (it started with them, or they
+    /// were steered in): how many times the room tools that answer a room had run then.
+    room_answer: Option<usize>,
+    /// The model was told once that it hadn't posted, and what it wrote before that.
+    room_nudged: Option<String>,
     /// The request was fitted into a smaller context after the server said it was too long.
     shrunk: bool,
     /// Undo journal for the file changes of this turn.
@@ -511,6 +521,7 @@ pub(crate) struct TurnHost {
 impl Turn {
     fn new(s: Setup) -> Self {
         let messages = s.history.clone();
+        let room_answer = last_user_is_room(&messages).then_some(0);
         let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let tag = s.child.map(|c| format!("-a{c}")).unwrap_or_default();
         let turn_id = format!("{}-{started}{tag}", s.entry);
@@ -534,6 +545,8 @@ impl Turn {
             seen: BTreeMap::new(),
             repeats: 0,
             nudged: false,
+            room_answer,
+            room_nudged: None,
             shrunk: false,
             journal,
             turn_id: turn_id.into(),
@@ -620,7 +633,26 @@ impl Turn {
                     self.note_for_model(NO_ANSWER_NUDGE.to_owned());
                     continue;
                 }
+                // A reply to a room that never posted there: one reminder, then a note.
+                let unposted = self.room_answer.is_some_and(|at| self.room_acts() <= at) && tools_on && self.tools.get(crate::room_tools::POST).is_some();
+                if unposted && self.room_nudged.is_none() && !cut_off && !filtered && round + 1 < max_rounds {
+                    if !text.trim().is_empty() {
+                        self.messages.push(ChatMessage::assistant(text.clone()));
+                    }
+                    self.note_for_model(ROOM_NUDGE.to_owned());
+                    self.room_nudged = Some(text);
+                    continue;
+                }
+                // Told it hadn't posted and wrote nothing more: what it said before is the answer.
+                let text = match self.room_nudged.take() {
+                    Some(before) if text.trim().is_empty() => before,
+                    Some(before) => format!("{before}\n\n{text}").trim().to_owned(),
+                    None => text,
+                };
                 self.answer = text;
+                if unposted && !cut_off && !filtered {
+                    self.say_cut_off(NOT_POSTED);
+                }
                 if cut_off {
                     self.say_cut_off(CUT_OFF);
                 } else if filtered {
@@ -770,6 +802,11 @@ impl Turn {
 
     /// Add `text` for the model: onto the last user message, or as a new one (some chat
     /// templates refuse two user messages in a row).
+    /// Times this reply ran the tools that answer a room (post, or leave it).
+    fn room_acts(&self) -> usize {
+        [crate::room_tools::POST, crate::room_tools::LEAVE].iter().map(|t| self.ran.get(*t).copied().unwrap_or(0)).sum()
+    }
+
     fn note_for_model(&mut self, text: String) {
         match self.messages.last_mut().filter(|m| m.role == "user") {
             Some(last) => last.content = Some(format!("{}\n\n{text}", last.content.take().unwrap_or_default())),
@@ -797,6 +834,10 @@ impl Turn {
         // After tool results that are user messages (prompt-based tools) or a round's images,
         // joined to that message: some chat templates refuse two user messages in a row.
         let mut message = steered.message;
+        // A room's messages came in: this reply should answer the room (or say why not).
+        if steered.from_room {
+            self.room_answer = Some(self.room_acts());
+        }
         // A new request from the user: the reviewer may be asked again. (A room's messages
         // aren't the user's: they authorize nothing.)
         if !steered.from_room {
@@ -1541,6 +1582,11 @@ impl Turn {
 }
 
 /// Bound one call's result by the per-call cap.
+/// The newest user message is a seitan room's messages (see `room_inbox.rs`).
+fn last_user_is_room(messages: &[ChatMessage]) -> bool {
+    messages.iter().rev().find(|m| m.role == "user").and_then(|m| m.content.as_deref()).is_some_and(|c| c.starts_with(crate::rooms::ROOM_MARK))
+}
+
 fn cap_call(text: String) -> String {
     cap(text, MAX_OUTPUT, "the tool's output is longer than one call may return")
 }

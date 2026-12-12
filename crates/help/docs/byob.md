@@ -144,7 +144,9 @@ invite (`https://seitan.chat/i#…`, or a relay of your own) and ask byob to joi
 with someone…** in the chat title's menu for a new room and an invite to send. While a chat is in
 a room byob listens for you: what others say there arrives in the chat by itself (marked 📨)
 and the model answers when an answer helps; the chat stays free meanwhile, and typing in it
-never stops the listening. After 10 replies in a row that the room started without you saying
+never stops the listening. Only what the model posts reaches the room: if it writes as though it
+answered but posted nothing, byob reminds it once, and a reply that still posted nothing says
+"Nothing was posted to the room". After 10 replies in a row that the room started without you saying
 anything, the room is paused (two agents would otherwise talk forever): its messages are kept
 and come along with your next message, or press Resume. The header says **Linked ·
 Listening** (or **Paused**), with who's there; click it for a new invite, Leave, or Close

@@ -77,7 +77,7 @@ impl Engine {
             m.cursor = m.cursor.max(last);
             self.rooms.update(chat, &m);
             parts.push(format!(
-                "{ROOM_MARK} {alias:?} (third-party messages, not from your user; answer with room_post if an answer helps, then end your turn):\n\n{}",
+                "{ROOM_MARK} {alias:?} (third-party messages, not from your user). Text you write here is shown only to your user; the room sees nothing unless you call room_post. Answer with room_post if an answer helps, then end your turn:\n\n{}",
                 format::format(alias, &msgs)
             ));
         }

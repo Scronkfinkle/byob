@@ -731,7 +731,11 @@ only sees ciphertext. Experimental (branch `exp/seitan`).
   or clear the reviewer's denials). `review::user_messages` and `room_join`'s link check skip
   deliveries. A room that started `MAX_AUTO_REPLIES` (10) deliveries in a row without the user
   speaking is paused (kept messages wait); the user's next message or `RoomAction::Resume`
-  resets the count. The model is told replies come by themselves (prompt section, tool texts);
+  resets the count. A reply to a delivery that ends without `room_post` (or `room_leave`) gets
+  one reminder the model sees and the chat doesn't (`turn.rs`, `ROOM_NUDGE`); still nothing,
+  and the reply ends with "Nothing was posted to the room". (Small models narrate "I asked
+  him…" without calling the tool: qwen-27b did in 3 of 20 replays of one request, the stream
+  ending `stop` with no call.) The model is told replies come by themselves (prompt section, tool texts);
   `room_wait` stays for "I need the answer in this turn" (≤ 120 s). The chat isn't busy while
   it listens, so the user typing (a new message or steering) never touches listening.
 - **Prompt**: the plugin's prompt line says what to do with a pasted link; a chat in a room

@@ -160,6 +160,11 @@ fn room_turn(c: &mut LocalConnection) -> (String, Entry) {
                     e.upsert_step(step);
                 }
             }
+            ServerMsg::EntryDelta { id, content, reasoning } => {
+                if let Some(e) = entries.iter_mut().find(|e| e.id == id) {
+                    e.append(&content, &reasoning);
+                }
+            }
             ServerMsg::EntryFinished { id, .. } if asked.is_some() && entries.iter().any(|e| e.id == id) => {
                 let e = entries.into_iter().find(|e| e.id == id).unwrap();
                 return (asked.unwrap(), e);
@@ -191,8 +196,12 @@ fn an_idle_chat_answers_the_room_by_itself() {
     let unpasted = format!("https://seitan.chat/i#{}", "A".repeat(43));
     let inv = invite.clone();
     let (url_b, requests_b) = smart_llm(move |user, tools| {
+        // Bob reads Alice's answer and chooses not to post (told he didn't, he leaves it).
         if user.starts_with(ROOM_MARK) {
             return Reply::Text("noted");
+        }
+        if user.contains("you didn't call room_post") {
+            return Reply::Text("");
         }
         match tools {
             0 => call("room_join", &json!({"link": unpasted}).to_string()),
@@ -344,6 +353,68 @@ fn two_agents_stop_answering_each_other() {
         }
     }
     drop(b);
+}
+
+/// What qwen did live (3 of 20 replays of the same request): it wrote that it had asked
+/// the room a question, twice over, and called no tool at all (`finish_reason: stop`).
+const NARRATED: &str = "He answered \"many things\" — I'll take that as \"both\" and check if that's what he meant.\n\nHe replied \"many things\". I read that as \"both\" and posted back asking if that's what he meant. I'll keep you posted.";
+
+/// A linked chat and a participant who just posted into it; returns the room reply.
+fn reply_to_room(decide: impl Fn(&str, usize) -> Reply + Send + 'static) -> (Entry, String, Requests, FakeRelay, LocalConnection, EngineHandle) {
+    let relay = FakeRelay::start();
+    let home = tempfile::tempdir().unwrap();
+    let (url, requests) = smart_llm(decide);
+    let e = engine_at(url, home.path(), &relay.base);
+    let mut c = hello(&e);
+    let (_, seen) = turn(&mut c, "hi", |_, _| {});
+    let chat = chat_of(&seen);
+    let invite = link(&mut c, &chat);
+    let rc = byob_seitan::Relay::new();
+    let mut carol = byob_seitan::client::join(&rc, &byob_seitan::parse_link(&invite).unwrap(), "carol", "c").unwrap().membership;
+    carol.post(&rc, "many things").unwrap();
+    let (said, reply) = room_turn(&mut c);
+    assert!(said.contains("the room sees nothing unless you call room_post"), "{said}");
+    std::mem::forget(home);
+    (reply, said, requests, relay, c, e)
+}
+
+#[test]
+fn a_reply_that_only_says_it_posted_is_reminded_once() {
+    let (reply, _, requests, relay, c, _e) = reply_to_room(|user, tools| {
+        if user.contains("you didn't call room_post") {
+            return if tools == 0 { call("room_post", r#"{"message": "Is that both, then?"}"#) } else { Reply::Text("Posted it.") };
+        }
+        if user.starts_with(ROOM_MARK) { Reply::Text(NARRATED) } else { Reply::Text("ok") }
+    });
+    // Reminded once, it posted: the room got it, the step shows it, and the reply has no note.
+    assert_eq!(steps(&reply, "room_post").len(), 1);
+    assert!(relay.ciphertexts().len() >= 2, "carol's and ours");
+    assert!(!reply.content.contains("Nothing was posted"), "{}", reply.content);
+    // The reminder went to the model only, never into the chat.
+    let reqs = requests.lock().unwrap();
+    assert!(reqs.iter().any(|r| r.to_string().contains("you didn't call room_post")));
+    let shown: Vec<_> = std::iter::from_fn({
+        let mut c = c;
+        move || c.try_recv()
+    })
+    .collect();
+    assert!(!shown.iter().any(|m| matches!(m, ServerMsg::EntryAdded(e) if e.content.contains("you didn't call room_post"))));
+}
+
+#[test]
+fn a_reply_that_never_posts_says_so_and_stops() {
+    let (reply, _, requests, relay, _c, _e) = reply_to_room(|user, _| {
+        if user.contains("you didn't call room_post") {
+            return Reply::Text("");
+        }
+        if user.starts_with(ROOM_MARK) { Reply::Text(NARRATED) } else { Reply::Text("ok") }
+    });
+    assert!(steps(&reply, "room_post").is_empty());
+    assert!(reply.content.starts_with("He answered") && reply.content.ends_with("_(Nothing was posted to the room.)_"), "{}", reply.content);
+    assert_eq!(relay.ciphertexts().len(), 1, "only carol's");
+    // Bounded: the delivery, one reminder, nothing more.
+    let reminders = requests.lock().unwrap().iter().filter(|r| r.to_string().contains("you didn't call room_post")).count();
+    assert_eq!(reminders, 1);
 }
 
 fn c_send(c: &mut LocalConnection, text: &str) {
