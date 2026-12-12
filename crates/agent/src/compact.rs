@@ -372,29 +372,39 @@ pub fn summarize_via(
     messages: &[ChatMessage],
     focus: Option<&str>,
     plan: &Plan,
+    session: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<Summary, Failure> {
     if let Some(h) = utility {
-        match summarize(&h.llm, messages, focus, &h.plan, cancel) {
+        let u_session = (h.plan.key == plan.key).then_some(session).flatten();
+        match summarize(&h.llm, messages, focus, &h.plan, u_session, cancel) {
             Err(Failure::Error(e)) => log::warn!("the utility model couldn't summarize ({e}); the chat's model tries"),
             done => return done,
         }
     }
-    summarize(llm, messages, focus, plan, cancel)
+    summarize(llm, messages, focus, plan, session, cancel)
 }
 
 /// Ask the model for a summary of `messages` (the system prompt is left out). Not streamed
 /// to anyone; bounded in size and time. `focus` is what the user wants kept in detail.
-pub fn summarize(llm: &byob_llm::Client, messages: &[ChatMessage], focus: Option<&str>, plan: &Plan, cancel: &AtomicBool) -> Result<Summary, Failure> {
+pub fn summarize(
+    llm: &byob_llm::Client,
+    messages: &[ChatMessage],
+    focus: Option<&str>,
+    plan: &Plan,
+    session: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Summary, Failure> {
     let room = plan.context.saturating_sub(plan.reserve).saturating_sub(PROMPT_OVERHEAD).max(256);
     let request = request(messages, focus, room);
     let stop = AtomicBool::new(false);
     let started = Instant::now();
     let (mut content, mut reasoning) = (0usize, 0usize);
     let mut overthought = false;
+    let hint = byob_llm::StreamHint { slot: None, session };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let until = byob_llm::StopWhen { cancel, also: Some(&stop), deadline: started.checked_add(SUMMARY_TIMEOUT) };
-        llm.stream_chat_until(&request, &[], until, |ev| {
+        llm.stream_chat_with_hint_until(&request, &[], hint, until, |ev| {
             match ev {
                 StreamEvent::Content(t) => content = content.saturating_add(t.len()),
                 StreamEvent::Reasoning(t) => reasoning = reasoning.saturating_add(t.len()),
@@ -656,7 +666,8 @@ impl crate::hooks::NativeHook for CompactionHook {
         log::info!("compacting the context of entry {} (~{before} tokens, threshold {})", ctx.entry, auto.at);
         let id = ctx.entry;
         (ctx.emit)(TurnEvent::Compacting { id, on: true });
-        let result = summarize_via(auto.utility.as_ref(), ctx.llm, &covered, None, ctx.plan, ctx.cancel);
+        let session = (ctx.plan.sam && !ctx.child).then_some(ctx.chat);
+        let result = summarize_via(auto.utility.as_ref(), ctx.llm, &covered, None, ctx.plan, session, ctx.cancel);
         (ctx.emit)(TurnEvent::Compacting { id, on: false });
         let summary = match result {
             Ok(s) => s,
@@ -718,6 +729,7 @@ mod tests {
             vision: None,
             image_quality: 0,
             slots: None,
+            sam: false,
         }
     }
 

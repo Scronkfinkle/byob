@@ -2533,7 +2533,8 @@ impl Engine {
         let spawned = thread::Builder::new().name("byob-compact".into()).spawn(move || {
             let started = Instant::now();
             let covered = messages.get(start..).unwrap_or_default();
-            let result = catch_unwind(AssertUnwindSafe(|| compact::summarize_via(utility.as_ref(), &llm, covered, f.as_deref(), &plan, &flag)))
+            let session = plan.sam.then_some(c.as_str());
+            let result = catch_unwind(AssertUnwindSafe(|| compact::summarize_via(utility.as_ref(), &llm, covered, f.as_deref(), &plan, session, &flag)))
                 .unwrap_or_else(|_| Err(compact::Failure::Error("internal error while summarizing".into())))
                 .map(|summary| {
                     let mut after: Vec<byob_llm::ChatMessage> = messages.get(..start).unwrap_or_default().to_vec();
@@ -2727,7 +2728,8 @@ impl Engine {
         self.viewer_states(&run.chat);
         if let (Some(user), Some(reply), None) = (run.title_from, content, &error) {
             let utility = self.utility_role(run.llm.config()).map(|h| h.llm);
-            chats::spawn_titler(utility, run.llm.clone(), run.chat.clone(), user, reply, self.inbox.clone());
+            let sam = self.endpoints.plan(run.llm.config()).sam;
+            chats::spawn_titler(utility, run.llm.clone(), run.chat.clone(), user, reply, self.inbox.clone(), sam);
         }
         // On to the next queued message, unless the turn was stopped or failed.
         let pause = if run.cancel.load(Ordering::Relaxed) {

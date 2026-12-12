@@ -14,6 +14,10 @@ use crate::{Client, LlmError, ToolSpec, toolprompt, wire};
 
 /// Most bytes read from any metadata response.
 const MAX_META_BODY: u64 = 4 * 1024 * 1024;
+/// Most UTF-8 bytes sent in one `POST /v1/sam/seed` call.
+const MAX_SAM_SEED_BYTES: usize = 128 * 1024;
+/// Timeout for best-effort SAM seed/reset calls.
+const SAM_TIMEOUT: Duration = Duration::from_secs(2);
 /// Steps are skipped when less than this is left of the budget.
 const MIN_STEP: Duration = Duration::from_millis(250);
 
@@ -27,6 +31,8 @@ pub enum ServerKind {
     OpenAi,
     /// Anthropic's Messages API.
     Anthropic,
+    /// Weave `wv-serve` runtime.
+    WvServe,
     /// A signed-in agent CLI (`cli://…`, see [`crate::agents`]).
     AgentCli,
     #[default]
@@ -63,8 +69,10 @@ pub struct Capabilities {
     pub tools: ToolSupport,
     /// llama.cpp `/tokenize` works, so [`Client::count_tokens`] gives exact counts.
     pub tokenize: bool,
-    /// Requests the server runs in parallel (llama.cpp `/props` `total_slots`).
+    /// Requests the server runs in parallel (llama.cpp `/props` `total_slots`, wv-serve `/health` `b_max`).
     pub slots: Option<u64>,
+    /// Session-scoped SAM hooks (`X-Session-Id`, `/v1/sam/seed`, `/v1/sam/reset`) are supported.
+    pub sam: bool,
     /// Human-readable log of what each step saw, for diagnostics.
     pub notes: Vec<String>,
 }
@@ -135,7 +143,7 @@ impl Client {
         self.base.clone()
     }
 
-    /// Exact token count via llama.cpp's `POST /tokenize`.
+    /// Exact token count via llama.cpp or wv-serve `POST /tokenize`.
     pub fn count_tokens(&self, text: &str) -> Result<usize, LlmError> {
         let url = self.root().join("tokenize")?;
         let body = serde_json::json!({"content": text});
@@ -144,6 +152,41 @@ impl Client {
             return Err(LlmError::Http { status: reply.status, message: wire::error_message(&reply.body.to_string()) });
         }
         reply.body.get("tokens").and_then(Value::as_array).map(Vec::len).ok_or_else(|| LlmError::Stream("tokenize reply has no tokens".into()))
+    }
+
+    /// Seed text into a wv-serve persistent Suffix Automaton (`POST /v1/sam/seed`).
+    pub fn sam_seed(&self, session: &str, text: &str, clear: bool) -> Result<usize, LlmError> {
+        if text.is_empty() {
+            return Ok(0);
+        }
+        let end = text.floor_char_boundary(MAX_SAM_SEED_BYTES.min(text.len()));
+        let slice = text.get(..end).unwrap_or_default();
+        if slice.is_empty() {
+            return Ok(0);
+        }
+        let url = self.root().join("v1/sam/seed")?;
+        let body = serde_json::json!({
+            "text": slice,
+            "clear": clear,
+            "persist": true,
+            "session_id": session,
+        });
+        let reply = self.request(&url, Some(&body), SAM_TIMEOUT)?;
+        if reply.status >= 400 {
+            return Err(LlmError::Http { status: reply.status, message: wire::error_message(&reply.body.to_string()) });
+        }
+        Ok(reply.body.get("seeded_tokens").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0))
+    }
+
+    /// Reset a wv-serve persistent Suffix Automaton (`POST /v1/sam/reset`).
+    pub fn sam_reset(&self) -> Result<(), LlmError> {
+        let url = self.root().join("v1/sam/reset")?;
+        let body = serde_json::json!({"persist": false});
+        let reply = self.request(&url, Some(&body), SAM_TIMEOUT)?;
+        if reply.status >= 400 {
+            return Err(LlmError::Http { status: reply.status, message: wire::error_message(&reply.body.to_string()) });
+        }
+        Ok(())
     }
 
     /// GET (or POST `body`) returning parsed JSON (`Null` if the body is not JSON).
@@ -204,13 +247,16 @@ impl Prober<'_> {
         if maybe(self, ServerKind::LlamaCpp) {
             self.props();
         }
+        if maybe(self, ServerKind::WvServe) {
+            self.wv_serve();
+        }
         if maybe(self, ServerKind::Ollama) {
             self.ollama();
         }
         if maybe(self, ServerKind::LmStudio) {
             self.lm_studio();
         }
-        if maybe(self, ServerKind::LlamaCpp) {
+        if maybe(self, ServerKind::LlamaCpp) || self.caps.server == ServerKind::WvServe {
             self.tokenize();
         }
         if self.opts.test_tools {
@@ -299,6 +345,7 @@ impl Prober<'_> {
         let owned_by = entry.get("owned_by").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
         let kind = match owned_by.as_str() {
             "llamacpp" | "llama.cpp" => ServerKind::LlamaCpp,
+            "wv_runtime" | "wv-serve" | "wv_serve" => ServerKind::WvServe,
             "vllm" => ServerKind::Vllm,
             "library" | "ollama" => ServerKind::Ollama,
             "organization_owner" => ServerKind::LmStudio,
@@ -356,6 +403,28 @@ impl Prober<'_> {
         self.set_kind(ServerKind::LlamaCpp, "/props");
         self.set_context(settings.get("n_ctx").and_then(Value::as_u64), "/props n_ctx");
         self.set_vision(reply.body.pointer("/modalities/vision").and_then(Value::as_bool));
+    }
+
+    /// wv-serve `GET /health`: `max_seq_len`, `vision`, `b_max` and SAM hook version (`>= 1.5.19`).
+    fn wv_serve(&mut self) {
+        let Some(reply) = self.fetch_path(true, "health", None) else { return };
+        if reply.body.get("status").and_then(Value::as_str) != Some("ok") || reply.body.get("core_abi_version").is_none() || reply.body.get("backend").is_none()
+        {
+            return;
+        }
+        self.set_kind(ServerKind::WvServe, "/health");
+        self.set_context(reply.body.get("max_seq_len").and_then(Value::as_u64), "/health max_seq_len");
+        self.set_vision(reply.body.get("vision").and_then(Value::as_bool));
+        if let Some(n) = reply.body.get("b_max").and_then(Value::as_u64).filter(|n| (1..=1024).contains(n)) {
+            self.caps.slots = Some(n);
+            self.note(format!("{n} parallel slots from /health b_max"));
+        }
+        if let Some(v) = reply.body.get("version").and_then(Value::as_str)
+            && semver_at_least(v, (1, 5, 19))
+        {
+            self.caps.sam = true;
+            self.note(format!("SAM hooks available (wv-serve {v})"));
+        }
     }
 
     /// Ollama `GET /api/version` then `POST /api/show` for context and capabilities.
@@ -439,6 +508,15 @@ impl Prober<'_> {
     }
 }
 
+/// True if a `MAJOR.MINOR.PATCH[-suffix]` version string is at least `min`.
+fn semver_at_least(raw: &str, min: (u64, u64, u64)) -> bool {
+    let core = raw.trim().trim_start_matches('v').split(['-', '+']).next().unwrap_or_default();
+    let mut parts = core.split('.');
+    let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else { return false };
+    let (Ok(major), Ok(minor), Ok(patch)) = (a.parse::<u64>(), b.parse::<u64>(), c.parse::<u64>()) else { return false };
+    (major, minor, patch) >= min
+}
+
 fn probe_tool() -> ToolSpec {
     ToolSpec {
         name: "get_magic_number".into(),
@@ -501,5 +579,16 @@ mod tests {
         for junk in ["null", "[]", "{}", r#"{"choices":"x"}"#, r#"{"choices":[{"message":{"tool_calls":[{"function":5}]}}]}"#] {
             assert_ne!(classify(200, junk), ToolSupport::Native);
         }
+    }
+
+    #[test]
+    fn parses_semver_minimum() {
+        assert!(semver_at_least("1.5.19", (1, 5, 19)));
+        assert!(semver_at_least("1.5.20-rc1", (1, 5, 19)));
+        assert!(semver_at_least("1.6.0", (1, 5, 19)));
+        assert!(semver_at_least("2.0.0", (1, 5, 19)));
+        assert!(!semver_at_least("1.5.18", (1, 5, 19)));
+        assert!(!semver_at_least("1.4.99", (1, 5, 19)));
+        assert!(!semver_at_least("bad", (1, 5, 19)));
     }
 }
