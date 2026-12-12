@@ -893,12 +893,14 @@ impl Turn {
         // Call markup is hidden even with tools off (the model may write a call anyway).
         let mut filter = (prompt && !(specs.is_empty() && self.tools.is_empty())).then(ToolCallFilter::default);
         let child = self.s.child;
-        let streamed = &mut self.content;
         let slot = self.s.slot.as_ref().map(SlotLease::id);
+        let session = (self.s.plan.sam && self.s.child.is_none()).then_some(self.s.chat.as_str());
+        let hint = byob_llm::StreamHint { slot, session };
+        let streamed = &mut self.content;
         // Set when the model runs on into results it made up: the reply ends there.
         let made_up = AtomicBool::new(false);
         let stop_when = byob_llm::StopWhen { cancel: &self.s.cancel, also: Some(&made_up), deadline: None };
-        let result = self.s.llm.stream_chat_in_slot_until(&request, wire_specs, slot, stop_when, |ev| {
+        let result = self.s.llm.stream_chat_with_hint_until(&request, wire_specs, hint, stop_when, |ev| {
             let (content, reasoning) = match ev {
                 StreamEvent::Content(t) => (t, String::new()),
                 StreamEvent::Reasoning(t) => (String::new(), t),
@@ -1254,12 +1256,41 @@ impl Turn {
         }
         if output.failed && !text.starts_with("Error") {
             text.insert_str(0, "Error: ");
+        } else if !output.failed {
+            self.seed_sam(&output.changes, &text);
         }
         if !showed_images {
             // Looking at an image again is allowed (it may have left the context).
             self.seen.insert(key, text.clone());
         }
         text
+    }
+
+    /// Session id for wv-serve persistent SAM: top-level chat turns only (subagents never
+    /// share or reset the parent chat's session SAM).
+    fn sam_session(&self) -> Option<&str> {
+        (self.s.plan.sam && self.s.child.is_none()).then_some(self.s.chat.as_str())
+    }
+
+    /// Best-effort warm-seeding of wv-serve's session SAM from created/modified files or
+    /// substantive tool output. Failures are ignored so SAM never disrupts a turn.
+    fn seed_sam(&self, changes: &[byob_tools::FileChange], text: &str) {
+        let Some(session) = self.sam_session() else { return };
+        let mut seeded_file = false;
+        for change in changes.iter().take(4) {
+            let path = match change {
+                byob_tools::FileChange::Created(p) | byob_tools::FileChange::Modified(p) => p,
+                byob_tools::FileChange::Deleted(_) | byob_tools::FileChange::Moved { .. } => continue,
+            };
+            if let Some(content) = read_sam_seed_file(path) {
+                let _ = self.s.llm.sam_seed(session, &content, false);
+                seeded_file = true;
+            }
+        }
+        if !seeded_file && text.len() >= 64 {
+            let body = if text.starts_with("File: ") { text.split_once("\n---\n").map_or(text, |(_, b)| b) } else { text };
+            let _ = self.s.llm.sam_seed(session, body, false);
+        }
     }
 
     /// Images a call showed: to this turn's model if it can see (after the round's
@@ -1865,6 +1896,28 @@ fn display_change(c: &byob_tools::FileChange, workspace: &Path) -> FileChange {
         byob_tools::FileChange::Modified(p) => FileChange::Modified { path: d(p) },
         byob_tools::FileChange::Deleted(p) => FileChange::Deleted { path: d(p) },
         byob_tools::FileChange::Moved { from, to } => FileChange::Moved { from: d(from), to: d(to) },
+    }
+}
+
+/// Read up to 128 KiB of UTF-8 text from a workspace file for best-effort SAM seeding.
+fn read_sam_seed_file(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    const MAX_BYTES: u64 = 128 * 1024;
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_BYTES).read_to_end(&mut buf).ok()?;
+    if buf.is_empty() || buf.contains(&0) {
+        return None;
+    }
+    match String::from_utf8(buf) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            let valid = e.utf8_error().valid_up_to();
+            let bytes = e.into_bytes();
+            (valid > 0 && valid.saturating_add(4) >= bytes.len())
+                .then(|| bytes.get(..valid).and_then(|s| std::str::from_utf8(s).ok()).map(str::to_owned))
+                .flatten()
+        }
     }
 }
 

@@ -883,6 +883,7 @@ mod tests {
             vision: None,
             image_quality: 85,
             slots: None,
+            sam: false,
         }
     }
 
