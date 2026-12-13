@@ -136,6 +136,7 @@ struct Args {
     tool_mode: byob_agent::ToolMode,
     wv_psam: byob_agent::WvPsamMode,
     reasoning_effort: Option<byob_types::profile::Effort>,
+    max_tokens: Option<u32>,
     compact_at: Option<usize>,
     storage: Option<StorageKind>,
     chats_folder: Option<PathBuf>,
@@ -201,6 +202,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         tool_mode: byob_agent::ToolMode::Auto,
         wv_psam: byob_agent::WvPsamMode::from_env(),
         reasoning_effort: None,
+        max_tokens: None,
         compact_at: None,
         storage: None,
         chats_folder: None,
@@ -294,6 +296,15 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                     _ => return Err(format!("unknown --reasoning-effort {v:?} (low, medium, high, xhigh, max)")),
                 };
                 args.reasoning_effort = Some(eff);
+            }
+            // Hidden: set default max completion tokens per model call.
+            "--max-tokens" => {
+                let v = it.next().ok_or("--max-tokens needs a token count")?;
+                let n: u32 = v.parse().map_err(|e| format!("bad token count {v:?}: {e}"))?;
+                if n == 0 {
+                    return Err("--max-tokens must be > 0".into());
+                }
+                args.max_tokens = Some(n);
             }
             // Hidden, for testing: a low compaction threshold in tokens.
             "--compact-at" => {
@@ -497,6 +508,9 @@ fn inference_config(args: &Args, settings: &Settings, secrets: &Secrets) -> Infe
     let mut params = byob_types::profile::Params::default();
     if let Some(eff) = args.reasoning_effort {
         params.effort = Some(eff);
+    }
+    if let Some(n) = args.max_tokens {
+        params.max_tokens = Some(n);
     }
     InferenceConfig {
         base_url,
