@@ -280,6 +280,8 @@ pub struct Setup {
     /// A child turn shares its parent's ledger of calls the reviewer denied. `None`: a new
     /// one.
     pub review_denied: Option<crate::review::Denied>,
+    /// Asynchronous `wv-serve` `p-SAM` seed/reset worker (`None` for child subagents).
+    pub(crate) sam: Option<crate::sam_worker::SamHandle>,
 }
 
 /// A turn's tools, swappable between rounds (never during a call: a round works on the
@@ -469,6 +471,9 @@ struct Turn {
     /// Calls the reviewer denied since the user's latest message, and why, by `name:args`:
     /// not put to it again. A child turn shares its parent's.
     review_denied: crate::review::Denied,
+    /// True after async `sam.seed(...)` calls were enqueued this round and need a brief
+    /// barrier before the next model request so `p-SAM` sees the newly read/edited files.
+    sam_pending: bool,
 }
 
 /// A call that passed the checks and the gate, about to run.
@@ -561,6 +566,7 @@ impl Turn {
             called: Vec::new(),
             review_denied: review_denied.unwrap_or_default(),
             tool_images: Default::default(),
+            sam_pending: false,
         }
     }
 
@@ -941,7 +947,14 @@ impl Turn {
         let child = self.s.child;
         let slot = self.s.slot.as_ref().map(SlotLease::id);
         let session = (self.s.plan.sam && self.s.child.is_none()).then_some(self.s.chat.as_str());
-        let hint = byob_llm::StreamHint { slot, session };
+        if self.sam_pending {
+            self.sam_pending = false;
+            if let Some(sam) = &self.s.sam {
+                sam.flush(Duration::from_millis(250));
+            }
+        }
+        let greedy_tool_calls = if self.s.child.is_none() { self.s.plan.greedy_tool_calls } else { None };
+        let hint = byob_llm::StreamHint { slot, session, greedy_tool_calls };
         let streamed = &mut self.content;
         // Set when the model runs on into results it made up: the reply ends there.
         let made_up = AtomicBool::new(false);
@@ -995,6 +1008,17 @@ impl Turn {
         };
         self.add_usage(prompt_tokens, completion);
         self.context_tokens = context;
+        if let Some(tim) = out.timings {
+            log::debug!(
+                "wv-serve timings (chat={} call={}): tok/s={:?} decode_tok/s={:?} ttft_ms={:?} mean_tau={:?}",
+                self.s.chat,
+                self.model_calls,
+                tim.tok_per_s,
+                tim.decode_tok_per_s,
+                tim.ttft_ms,
+                tim.mean_tau,
+            );
+        }
         self.emit(TurnEvent::Usage { id, prompt: prompt_tokens, completion, context, estimated });
         Ok(out)
     }
@@ -1303,7 +1327,7 @@ impl Turn {
         if output.failed && !text.starts_with("Error") {
             text.insert_str(0, "Error: ");
         } else if !output.failed {
-            self.seed_sam(&output.changes, &text);
+            self.seed_sam(&name, &args, &output.changes, &text);
         }
         if !showed_images {
             // Looking at an image again is allowed (it may have left the context).
@@ -1318,24 +1342,46 @@ impl Turn {
         (self.s.plan.sam && self.s.child.is_none()).then_some(self.s.chat.as_str())
     }
 
-    /// Best-effort warm-seeding of wv-serve's session SAM from created/modified files or
-    /// substantive tool output. Failures are ignored so SAM never disrupts a turn.
-    fn seed_sam(&self, changes: &[byob_tools::FileChange], text: &str) {
-        let Some(session) = self.sam_session() else { return };
+    /// Best-effort asynchronous warm-seeding of `wv-serve`'s session `p-SAM` from read,
+    /// created, modified, or moved workspace files (capped at `<= 32 KiB` per file so
+    /// dual-codec seeding stays within SAM's rolling capacity). Failures never disrupt a turn.
+    fn seed_sam(&mut self, tool_name: &str, args: &Value, changes: &[byob_tools::FileChange], text: &str) {
+        let Some(session) = self.sam_session().map(str::to_owned) else { return };
         let mut seeded_file = false;
+        let mut dispatch = |content: String| {
+            if let Some(sam) = &self.s.sam {
+                if sam.seed(self.s.llm.clone(), session.clone(), content, false) {
+                    self.sam_pending = true;
+                }
+            } else {
+                let _ = self.s.llm.sam_seed(&session, &content, false);
+            }
+        };
         for change in changes.iter().take(4) {
             let path = match change {
-                byob_tools::FileChange::Created(p) | byob_tools::FileChange::Modified(p) => p,
-                byob_tools::FileChange::Deleted(_) | byob_tools::FileChange::Moved { .. } => continue,
+                byob_tools::FileChange::Created(p) | byob_tools::FileChange::Modified(p) | byob_tools::FileChange::Moved { to: p, .. } => p,
+                byob_tools::FileChange::Deleted(_) => continue,
             };
             if let Some(content) = read_sam_seed_file(path) {
-                let _ = self.s.llm.sam_seed(session, &content, false);
+                dispatch(content);
                 seeded_file = true;
             }
         }
+        // `read_file` returns no `FileChange`, and its tool output is capped/annotated at 16 KiB;
+        // seed the clean <= 32 KiB file directly from disk so dual-codec JSON-escaped & Baker
+        // identifier matches stay 100% intact.
+        if !seeded_file
+            && tool_name == "read_file"
+            && let Some(rel) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty())
+            && let Ok(resolved) = byob_tools::sandbox::resolve_follow(&self.s.workspace, rel)
+            && let Some(content) = read_sam_seed_file(&resolved.abs)
+        {
+            dispatch(content);
+            seeded_file = true;
+        }
         if !seeded_file && text.len() >= 64 {
             let body = if text.starts_with("File: ") { text.split_once("\n---\n").map_or(text, |(_, b)| b) } else { text };
-            let _ = self.s.llm.sam_seed(session, body, false);
+            dispatch(body.to_owned());
         }
     }
 
@@ -1950,10 +1996,10 @@ fn display_change(c: &byob_tools::FileChange, workspace: &Path) -> FileChange {
     }
 }
 
-/// Read up to 128 KiB of UTF-8 text from a workspace file for best-effort SAM seeding.
+/// Read up to 32 KiB of UTF-8 text from a workspace file for best-effort `p-SAM` seeding.
 fn read_sam_seed_file(path: &Path) -> Option<String> {
     use std::io::Read as _;
-    const MAX_BYTES: u64 = 128 * 1024;
+    const MAX_BYTES: u64 = 32 * 1024;
     let file = std::fs::File::open(path).ok()?;
     let mut buf = Vec::new();
     file.take(MAX_BYTES).read_to_end(&mut buf).ok()?;

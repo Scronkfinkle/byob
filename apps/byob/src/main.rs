@@ -134,6 +134,7 @@ struct Args {
     settings_search: Option<String>,
     window_size: Option<[f32; 2]>,
     tool_mode: byob_agent::ToolMode,
+    wv_psam: byob_agent::WvPsamMode,
     compact_at: Option<usize>,
     storage: Option<StorageKind>,
     chats_folder: Option<PathBuf>,
@@ -197,6 +198,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         settings_search: None,
         window_size: None,
         tool_mode: byob_agent::ToolMode::Auto,
+        wv_psam: byob_agent::WvPsamMode::from_env(),
         compact_at: None,
         storage: None,
         chats_folder: None,
@@ -272,6 +274,11 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--tool-mode" => {
                 let v = it.next().ok_or("--tool-mode needs auto, native or prompt")?;
                 args.tool_mode = byob_agent::ToolMode::parse(&v).ok_or_else(|| format!("unknown tool mode {v:?} (auto, native, prompt)"))?;
+            }
+            // Hidden: configure wv-serve p-SAM hooks and mid-stream greedy tool-call switching.
+            "--wv-psam" => {
+                let v = it.next().ok_or("--wv-psam needs auto, on or off")?;
+                args.wv_psam = byob_agent::WvPsamMode::parse(&v).ok_or_else(|| format!("unknown --wv-psam mode {v:?} (auto, on, off)"))?;
             }
             // Hidden, for testing: a low compaction threshold in tokens.
             "--compact-at" => {
@@ -603,6 +610,7 @@ fn run() -> Result<(), String> {
     config.chats_folder = storage.chats_folder;
     // Beats every settings level for this run (testing).
     config.adapt.tool_mode = args.tool_mode;
+    config.adapt.wv_psam = args.wv_psam;
     // The global level of the layered settings (tool mode, approvals, compaction,
     // subagents, instructions); workspaces and chats may override them.
     config.defaults = byob_agent::Layer { base_url: None, model: None, ..saved.settings.global_layer() };

@@ -14,8 +14,9 @@ use crate::{Client, LlmError, ToolSpec, toolprompt, wire};
 
 /// Most bytes read from any metadata response.
 const MAX_META_BODY: u64 = 4 * 1024 * 1024;
-/// Most UTF-8 bytes sent in one `POST /v1/sam/seed` call.
-const MAX_SAM_SEED_BYTES: usize = 128 * 1024;
+/// Most UTF-8 bytes sent in one `POST /v1/sam/seed` call (matches `wv-serve v1.5.22`'s
+/// 32 KiB dual-codec sweet spot so rolling SAM buffers aren't prematurely evicted).
+const MAX_SAM_SEED_BYTES: usize = 32 * 1024;
 /// Timeout for best-effort SAM seed/reset calls.
 const SAM_TIMEOUT: Duration = Duration::from_secs(2);
 /// Steps are skipped when less than this is left of the budget.
@@ -73,6 +74,8 @@ pub struct Capabilities {
     pub slots: Option<u64>,
     /// Session-scoped SAM hooks (`X-Session-Id`, `/v1/sam/seed`, `/v1/sam/reset`) are supported.
     pub sam: bool,
+    /// Mid-stream `<tool_call>` greedy / `p-SAM` burst switching (`wv-serve >= 1.5.22`) is supported.
+    pub tool_call_greedy: bool,
     /// Human-readable log of what each step saw, for diagnostics.
     pub notes: Vec<String>,
 }
@@ -424,6 +427,11 @@ impl Prober<'_> {
         {
             self.caps.sam = true;
             self.note(format!("SAM hooks available (wv-serve {v})"));
+            if semver_at_least(v, (1, 5, 22)) || reply.body.get("tool_call_greedy").is_some() {
+                self.caps.tool_call_greedy = true;
+                let mode = reply.body.get("tool_call_greedy").and_then(Value::as_str).unwrap_or("auto");
+                self.note(format!("p-SAM tool-call greedy available (mode={mode})"));
+            }
         }
     }
 

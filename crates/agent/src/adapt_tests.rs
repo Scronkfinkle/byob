@@ -318,7 +318,7 @@ fn messages(req: &Value) -> Vec<Value> {
 }
 
 fn no_probe(tool_mode: ToolMode) -> AdaptOptions {
-    AdaptOptions { tool_mode, probe: false }
+    AdaptOptions { tool_mode, probe: false, ..Default::default() }
 }
 
 #[test]
@@ -409,7 +409,7 @@ fn long_tool_loop_stays_within_probed_context() {
     script.push(Reply::Text("done".into()));
     let server = Server { models: Some(models), tool_test: Some(tool_test), script, ..Default::default() };
     // Each result is ~9k characters (~2.6k estimated tokens): two don't fit together.
-    let h = harness(server, AdaptOptions { tool_mode: ToolMode::Auto, probe: true }, 9_000);
+    let h = harness(server, AdaptOptions { tool_mode: ToolMode::Auto, probe: true, ..Default::default() }, 9_000);
     let (mut c, state) = connect_probed(&h);
     let info = state.endpoint_info.unwrap();
     assert_eq!((info.context_tokens, info.tools, info.server.as_str()), (Some(4096), ToolsMode::Native, "llama.cpp"));
@@ -443,7 +443,7 @@ fn probe_runs_in_the_background() {
     // Metadata requests hang for a while; the engine must answer and run turns meanwhile.
     let models = json!({"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 8192}}]});
     let server = Server { models: Some(models), meta_delay: Duration::from_millis(1500), script: vec![Reply::Text("hello".into())], ..Default::default() };
-    let h = harness(server, AdaptOptions { tool_mode: ToolMode::Auto, probe: true }, 0);
+    let h = harness(server, AdaptOptions { tool_mode: ToolMode::Auto, probe: true, ..Default::default() }, 0);
     let started = Instant::now();
     let (mut c, state) = connect(&h);
     assert!(state.endpoint_info.unwrap().probing);
@@ -477,7 +477,7 @@ fn wv_serve_sends_session_header_and_seeds_sam_after_tool() {
         script: vec![Reply::Native("echo", r#"{"text":"ignored"}"#.into()), Reply::Text("done".into())],
         ..Default::default()
     };
-    let h = harness(server, AdaptOptions { tool_mode: ToolMode::Auto, probe: true }, 128);
+    let h = harness(server, AdaptOptions { tool_mode: ToolMode::Auto, probe: true, ..Default::default() }, 128);
     let (mut c, state) = connect_probed(&h);
     let info = state.endpoint_info.unwrap();
     assert_eq!((info.server.as_str(), info.context_tokens, info.slots, info.vision), ("wv-serve", Some(32768), Some(2), Some(true)));
@@ -496,9 +496,60 @@ fn wv_serve_sends_session_header_and_seeds_sam_after_tool() {
 }
 
 #[test]
+fn wv_serve_v1522_sends_greedy_tool_calls_and_respects_psam_off() {
+    let models = json!({"data": [{"id": "qwen4", "owned_by": "wv_runtime", "max_model_len": 262144}]});
+    let health = json!({"status": "ok", "version": "1.5.22", "backend": "native_qwen4", "vision": true, "b_max": 4, "max_seq_len": 262144, "core_abi_version": 5, "tool_call_greedy": "auto"});
+    let tool_test = json!({"choices": [{"message": {"tool_calls": [{"id": "1", "type": "function", "function": {"name": "get_magic_number", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]});
+
+    // Auto mode on v1.5.22: sends greedy_tool_calls=true + X-Session-Id + seeds SAM.
+    let h_on = harness(
+        Server {
+            models: Some(models.clone()),
+            health: Some(health.clone()),
+            sam_seed: true,
+            tool_test: Some(tool_test.clone()),
+            script: vec![Reply::Native("echo", r#"{"text":"ignored"}"#.into()), Reply::Text("done".into())],
+            ..Default::default()
+        },
+        AdaptOptions { tool_mode: ToolMode::Auto, probe: true, wv_psam: crate::WvPsamMode::Auto },
+        128,
+    );
+    let (mut c_on, _) = connect_probed(&h_on);
+    let (reply_on, _) = turn(&mut c_on, "inspect");
+    assert_eq!(reply_on.content, "done");
+    let reqs_on = chats(&h_on.seen);
+    assert_eq!(reqs_on.len(), 2);
+    assert_eq!(reqs_on[0].get("greedy_tool_calls"), Some(&Value::Bool(true)));
+    assert_eq!(reqs_on[1].get("greedy_tool_calls"), Some(&Value::Bool(true)));
+
+    // Off mode on v1.5.22: sends greedy_tool_calls=false, no X-Session-Id, 0 SAM seeds.
+    let h_off = harness(
+        Server {
+            models: Some(models),
+            health: Some(health),
+            sam_seed: true,
+            tool_test: Some(tool_test),
+            script: vec![Reply::Native("echo", r#"{"text":"ignored"}"#.into()), Reply::Text("done".into())],
+            ..Default::default()
+        },
+        AdaptOptions { tool_mode: ToolMode::Auto, probe: true, wv_psam: crate::WvPsamMode::Off },
+        128,
+    );
+    let (mut c_off, _) = connect_probed(&h_off);
+    let (reply_off, _) = turn(&mut c_off, "inspect");
+    assert_eq!(reply_off.content, "done");
+    let reqs_off = chats(&h_off.seen);
+    assert_eq!(reqs_off.len(), 2);
+    assert_eq!(reqs_off[0].get("greedy_tool_calls"), Some(&Value::Bool(false)));
+    assert!(reqs_off[0].get("_x_session_id").is_none());
+    let seeds_off = h_off.seen.lock().unwrap().iter().filter(|(_, p, _)| p == "/v1/sam/seed").count();
+    assert_eq!(seeds_off, 0, "expected 0 SAM seeds under WvPsamMode::Off");
+}
+
+#[test]
 fn probe_results_only_reach_clients_that_said_hello() {
     let models = json!({"data": [{"id": "m", "owned_by": "llamacpp", "meta": {"n_ctx": 8192}}]});
-    let h = harness(Server { models: Some(models), ..Default::default() }, AdaptOptions { tool_mode: ToolMode::Auto, probe: true }, 0);
+    let h = harness(Server { models: Some(models), ..Default::default() }, AdaptOptions { tool_mode: ToolMode::Auto, probe: true, ..Default::default() }, 0);
     let mut quiet = h.engine.connect(Arc::new(|| {}));
     let (_c, _) = connect_probed(&h);
     assert!(quiet.try_recv().is_none(), "a client must say Hello before it gets broadcasts");

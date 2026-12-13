@@ -401,7 +401,7 @@ pub fn summarize(
     let started = Instant::now();
     let (mut content, mut reasoning) = (0usize, 0usize);
     let mut overthought = false;
-    let hint = byob_llm::StreamHint { slot: None, session };
+    let hint = byob_llm::StreamHint { slot: None, session, ..Default::default() };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let until = byob_llm::StopWhen { cancel, also: Some(&stop), deadline: started.checked_add(SUMMARY_TIMEOUT) };
         llm.stream_chat_with_hint_until(&request, &[], hint, until, |ev| {
@@ -730,6 +730,7 @@ mod tests {
             image_quality: 0,
             slots: None,
             sam: false,
+            greedy_tool_calls: None,
         }
     }
 

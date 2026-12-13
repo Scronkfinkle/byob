@@ -67,6 +67,7 @@ mod tests {
             image_quality: 0,
             slots: None,
             sam: false,
+            greedy_tool_calls: None,
         };
         let (mut specs, mut usage, mut calls, mut state) = (Vec::new(), Usage::default(), 0, BTreeMap::new());
         let mut ctx = RequestCtx {

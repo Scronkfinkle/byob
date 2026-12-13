@@ -507,11 +507,47 @@ fn streams_with_session_header_and_sam_endpoints() {
     let (url, req) = fake_server(200, "text/event-stream", sse.into());
     let cancel = AtomicBool::new(false);
     let until = StopWhen { cancel: &cancel, also: None, deadline: None };
-    let hint = StreamHint { slot: Some(0), session: Some("chat-99") };
+    let hint = StreamHint { slot: Some(0), session: Some("chat-99"), greedy_tool_calls: Some(true) };
     let out = client(url).stream_chat_with_hint_until(&[ChatMessage::user("hi")], &[], hint, until, |_| {}).unwrap();
     assert_eq!(out.content, "ok");
     let raw = req.recv().unwrap();
     assert!(raw.to_ascii_lowercase().contains("x-session-id: chat-99"), "{raw}");
+    assert!(raw.contains(r#""greedy_tool_calls":true"#), "{raw}");
+}
+
+#[test]
+fn probes_wv_serve_v1522_tool_call_greedy_and_parses_timings() {
+    let (url, _reqs) = routed_server(
+        "",
+        &[
+            ("GET /v1/models", 200, r#"{"data":[{"id":"qwen4","owned_by":"wv_runtime","max_model_len":262144}]}"#),
+            (
+                "GET /health",
+                200,
+                r#"{"status":"ok","version":"1.5.22","backend":"native_qwen4","vision":true,"b_max":4,"max_seq_len":262144,"core_abi_version":5,"tool_call_greedy":"auto"}"#,
+            ),
+            ("POST /tokenize", 200, r#"{"tokens":[1,2,3]}"#),
+        ],
+    );
+    let caps = client(url).probe_with(ProbeOptions { test_tools: false, ..quick() });
+    assert_eq!(caps.server, ServerKind::WvServe);
+    assert!(caps.sam);
+    assert!(caps.tool_call_greedy);
+
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2},\"timings\":{\"tok_per_s\":412.5,\"decode_tok_per_s\":985.2,\"ttft_ms\":18.4,\"mean_tau\":12.75}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let (url, _req) = fake_server(200, "text/event-stream", sse.into());
+    let cancel = AtomicBool::new(false);
+    let until = StopWhen { cancel: &cancel, also: None, deadline: None };
+    let out = client(url).stream_chat_with_hint_until(&[ChatMessage::user("hi")], &[], StreamHint::default(), until, |_| {}).unwrap();
+    let tim = out.timings.expect("expected timings parsed from final chunk");
+    assert_eq!(tim.tok_per_s, Some(412.5));
+    assert_eq!(tim.decode_tok_per_s, Some(985.2));
+    assert_eq!(tim.ttft_ms, Some(18.4));
+    assert_eq!(tim.mean_tau, Some(12.75));
 }
 
 #[test]

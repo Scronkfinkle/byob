@@ -26,7 +26,7 @@ use byob_types::{ApiKind, InferenceConfig};
 pub use probe::{Capabilities, ProbeOptions, ServerKind, ToolSupport};
 pub use think::ThinkSplitter;
 pub use toolprompt::{ParsedToolCalls, ToolCallFilter, parse_tool_calls, tool_prompt};
-pub use wire::{ChatMessage, ChatRequest, ToolCall, ToolSpec, Usage};
+pub use wire::{ChatMessage, ChatRequest, Timings, ToolCall, ToolSpec, Usage};
 
 /// Longest single SSE line we accept.
 const MAX_LINE: usize = 4 * 1024 * 1024;
@@ -75,6 +75,9 @@ pub struct StreamHint<'a> {
     pub slot: Option<u64>,
     /// Session identifier (`X-Session-Id` header, e.g. wv-serve persistent SAM).
     pub session: Option<&'a str>,
+    /// Optional `wv-serve v1.5.22+` mid-stream `<tool_call>` greedy switching override
+    /// (`"greedy_tool_calls"` in the OpenAI request body). Only sent when `Some`.
+    pub greedy_tool_calls: Option<bool>,
 }
 
 /// The fully assembled result of a streamed call.
@@ -99,6 +102,8 @@ pub struct ChatOutcome {
     /// `None` when it came in `<think>` tags or there was none. See
     /// [`ChatMessage::with_reasoning`].
     pub reasoning_field: Option<&'static str>,
+    /// Optional server-side decode/speculative timings (`wv-serve` `"timings"`).
+    pub timings: Option<Timings>,
 }
 
 /// Handle to a remote inference endpoint. Cheap to clone.
@@ -238,7 +243,7 @@ impl Client {
         cancel: &AtomicBool,
         on_event: impl FnMut(StreamEvent),
     ) -> Result<ChatOutcome, LlmError> {
-        self.stream(messages, tools, StreamHint { slot, session: None }, StopWhen { cancel, also: None, deadline: None }, on_event)
+        self.stream(messages, tools, StreamHint { slot, ..StreamHint::default() }, StopWhen { cancel, also: None, deadline: None }, on_event)
     }
 
     /// [`Client::stream_chat_in_slot`] that also stops when `stop_when` says so.
@@ -250,7 +255,7 @@ impl Client {
         stop_when: StopWhen<'_>,
         on_event: impl FnMut(StreamEvent),
     ) -> Result<ChatOutcome, LlmError> {
-        self.stream(messages, tools, StreamHint { slot, session: None }, stop_when, on_event)
+        self.stream(messages, tools, StreamHint { slot, ..StreamHint::default() }, stop_when, on_event)
     }
 
     /// [`Client::stream_chat_until`] with optional routing hints (server slot and/or session id).
@@ -303,6 +308,11 @@ impl Client {
                 let request = ChatRequest::new(&self.config.model, messages, tools).in_slot(hint.slot);
                 let encoding = |e: serde_json::Error| LlmError::Stream(format!("encoding request: {e}"));
                 let mut body = serde_json::to_value(&request).map_err(encoding)?;
+                if let Some(greedy) = hint.greedy_tool_calls
+                    && let Some(obj) = body.as_object_mut()
+                {
+                    obj.insert("greedy_tool_calls".to_owned(), serde_json::Value::Bool(greedy));
+                }
                 params::apply_openai(&mut body, &self.config.params);
                 let body = serde_json::to_vec(&body).map_err(encoding)?;
                 (Attempt { body, headers }, None)
@@ -348,7 +358,7 @@ impl Client {
                 }
             }))
             .unwrap_or_else(|_| Err(LlmError::Stream("internal error while reading the reply".into())));
-            let _ = tx.send(Progress::Done(result));
+            let _ = tx.send(Progress::Done(Box::new(result)));
         });
         if let Err(e) = spawned {
             return Err(LlmError::Stream(format!("couldn't start the request: {e}")));
@@ -369,7 +379,7 @@ impl Client {
                     }
                     on_event(ev);
                 }
-                Ok(Progress::Done(result)) => return result,
+                Ok(Progress::Done(result)) => return *result,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(LlmError::Stream("the request ended unexpectedly".into())),
             }
@@ -398,7 +408,7 @@ const POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 enum Progress {
     Event(StreamEvent),
-    Done(Result<ChatOutcome, LlmError>),
+    Done(Box<Result<ChatOutcome, LlmError>>),
 }
 
 /// One request body and its headers.
@@ -492,6 +502,9 @@ fn read_stream(mut reader: impl BufRead, cancel: &AtomicBool, on_event: &mut imp
                 }
                 if chunk.usage.is_some() {
                     out.usage = chunk.usage;
+                }
+                if chunk.timings.is_some() {
+                    out.timings = chunk.timings;
                 }
             }
         }
