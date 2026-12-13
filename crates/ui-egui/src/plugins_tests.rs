@@ -413,6 +413,8 @@ fn bundled_plugins_are_built_in_locked_or_switchable_and_forkable() {
 fn plugins_sort_into_connections_makes_yours_and_abilities() {
     let bundled = |id: &str| info(id, PluginScope::Bundled, PluginOrigin::Bundled);
     assert_eq!(group_of(&bundled("mail")), Group::Connections);
+    // seitan rooms reach other people: a connection on the board, not folded away with byob's own.
+    assert_eq!(group_of(&bundled("seitan")), Group::Connections);
     assert_eq!(group_of(&bundled("sheets")), Group::Makes);
     assert_eq!(group_of(&bundled("ask-user")), Group::Abilities);
     assert_eq!(group_of(&bundled("help")), Group::Abilities);

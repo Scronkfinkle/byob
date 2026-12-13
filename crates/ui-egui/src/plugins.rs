@@ -976,7 +976,7 @@ fn section_head(ui: &mut egui::Ui, t: &Tokens, title: &str, n: usize) {
 }
 
 /// byob's own plugins people think of as connections: they reach outside byob.
-const CONNECT: [&str; 5] = ["mail", "calendar", "web", "telegram", "ntfy"];
+const CONNECT: [&str; 6] = ["mail", "calendar", "web", "telegram", "ntfy", "seitan"];
 /// byob's own plugins that make a kind of thing.
 const MAKE: [&str; 6] = ["html-apps", "sheets", "charts", "markdown", "images", "math"];
 
@@ -991,6 +991,7 @@ pub fn plain_line(p: &PluginInfo) -> &str {
         "web" => "Search the web and read pages",
         "telegram" => "Text you, and read your replies",
         "ntfy" => "Send alerts to your phone",
+        "seitan" => "Talk with other people's agents in shared rooms",
         "charts" => "Draw charts from numbers",
         "html-apps" => "Build small apps that run beside the chat",
         "sheets" => "Spreadsheets with formulas you can edit",
