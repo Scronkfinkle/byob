@@ -22,6 +22,9 @@ pub fn apply_openai(body: &mut Value, params: &Params) {
     if let Some(e) = params.effort {
         map.insert("reasoning_effort".into(), json!(e.as_str()));
     }
+    if let Some(n) = params.thinking_budget.filter(|n| *n > 0) {
+        map.insert("max_thinking_tokens".into(), json!(n));
+    }
     merge_extra(map, &params.extra);
 }
 
@@ -105,5 +108,20 @@ mod tests {
         apply_anthropic(&mut body, &Params::default());
         apply_openai(&mut body, &Params::default());
         assert_eq!(body, before);
+    }
+
+    #[test]
+    fn openai_forwards_max_thinking_tokens_only_when_nonzero() {
+        let mut body = json!({"model": "m"});
+        apply_openai(&mut body, &Params { thinking_budget: Some(2048), ..Params::default() });
+        assert_eq!(body, json!({"model": "m", "max_thinking_tokens": 2048}));
+
+        let mut body_zero = json!({"model": "m"});
+        apply_openai(&mut body_zero, &Params { thinking_budget: Some(0), ..Params::default() });
+        assert_eq!(body_zero, json!({"model": "m"}));
+
+        let mut body_none = json!({"model": "m"});
+        apply_openai(&mut body_none, &Params { thinking_budget: None, ..Params::default() });
+        assert_eq!(body_none, json!({"model": "m"}));
     }
 }

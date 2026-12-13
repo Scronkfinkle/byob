@@ -137,6 +137,7 @@ struct Args {
     wv_psam: byob_agent::WvPsamMode,
     reasoning_effort: Option<byob_types::profile::Effort>,
     max_tokens: Option<u32>,
+    thinking_budget: Option<usize>,
     compact_at: Option<usize>,
     storage: Option<StorageKind>,
     chats_folder: Option<PathBuf>,
@@ -203,6 +204,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         wv_psam: byob_agent::WvPsamMode::from_env(),
         reasoning_effort: None,
         max_tokens: None,
+        thinking_budget: None,
         compact_at: None,
         storage: None,
         chats_folder: None,
@@ -305,6 +307,12 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                     return Err("--max-tokens must be > 0".into());
                 }
                 args.max_tokens = Some(n);
+            }
+            // Hidden: set soft `<think>` token budget forwarded as `max_thinking_tokens` (`0` = unlimited).
+            "--thinking-budget" => {
+                let v = it.next().ok_or("--thinking-budget needs a token count")?;
+                let n: usize = v.parse().map_err(|e| format!("bad token count {v:?}: {e}"))?;
+                args.thinking_budget = (n > 0).then_some(n);
             }
             // Hidden, for testing: a low compaction threshold in tokens.
             "--compact-at" => {
@@ -511,6 +519,9 @@ fn inference_config(args: &Args, settings: &Settings, secrets: &Secrets) -> Infe
     }
     if let Some(n) = args.max_tokens {
         params.max_tokens = Some(n);
+    }
+    if let Some(n) = args.thinking_budget.filter(|n| *n > 0) {
+        params.thinking_budget = Some(n);
     }
     InferenceConfig {
         base_url,
@@ -1154,5 +1165,20 @@ mod tests {
         assert_eq!(workspace(&Args::default(), &gone).unwrap(), None);
         let bad_flag = Args { workspace: Some(dir.path().join("missing")), ..Default::default() };
         assert!(workspace(&bad_flag, &settings).is_err());
+    }
+
+    #[test]
+    fn thinking_budget_cli_flag_parses_and_wires_into_inference_config() {
+        let argv = |a: &[&str]| parse_args_from(a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().into_iter()).unwrap();
+        let a_set = argv(&["--thinking-budget", "2048"]);
+        assert_eq!(a_set.thinking_budget, Some(2048));
+        let (settings, secrets) = saved(None, None, None);
+        let cfg = inference_config(&a_set, &settings, &secrets);
+        assert_eq!(cfg.params.thinking_budget, Some(2048));
+
+        let a_zero = argv(&["--thinking-budget", "0"]);
+        assert_eq!(a_zero.thinking_budget, None);
+        let cfg_zero = inference_config(&a_zero, &settings, &secrets);
+        assert_eq!(cfg_zero.params.thinking_budget, None);
     }
 }

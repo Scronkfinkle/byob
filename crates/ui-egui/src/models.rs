@@ -121,6 +121,7 @@ impl Editor {
             temperature: parse(&self.temperature, "temperature")?,
             top_p: parse(&self.top_p, "top_p")?,
             max_tokens: parse(&self.max_tokens, "max tokens")?,
+            thinking_budget: p.params.thinking_budget,
             effort: p.params.effort,
             extra: extra_json(&self.extra)?,
             rest: p.params.rest.clone(),

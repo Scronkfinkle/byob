@@ -388,7 +388,7 @@ impl Engine {
         };
         // The profile's request options and context window go along with its endpoint. When no
         // profile decided the endpoint (e.g. CLI `--inference-url`), keep the global engine
-        // config's params/context (`--reasoning-effort`, `--max-tokens`) for that same endpoint.
+        // config's params/context (`--reasoning-effort`, `--max-tokens`, `--thinking-budget`) for that same endpoint.
         let same_ep = effective.base_url.value.trim().trim_end_matches('/') == self.config.base_url.trim().trim_end_matches('/')
             && effective.model.value == self.config.model;
         let (mut params, context) = match r.profile {
@@ -405,6 +405,9 @@ impl Engine {
             }
             if params.max_tokens.is_none() {
                 params.max_tokens = self.config.params.max_tokens;
+            }
+            if params.thinking_budget.is_none() {
+                params.thinking_budget = self.config.params.thinking_budget;
             }
         }
         let inference = InferenceConfig { base_url: effective.base_url.value.clone(), model: effective.model.value.clone(), api_key, api, params, context };
@@ -1040,7 +1043,12 @@ mod tests {
         let mut cfg = crate::EngineConfig::new(InferenceConfig {
             base_url: "http://127.0.0.1:8000/v1".into(),
             model: "qwen4_395".into(),
-            params: byob_types::profile::Params { effort: Some(byob_types::profile::Effort::Xhigh), max_tokens: Some(256_000), ..Default::default() },
+            params: byob_types::profile::Params {
+                effort: Some(byob_types::profile::Effort::Xhigh),
+                max_tokens: Some(256_000),
+                thinking_budget: Some(4096),
+                ..Default::default()
+            },
             ..Default::default()
         });
         cfg.adapt.probe = false;
@@ -1050,5 +1058,6 @@ mod tests {
         let settled = engine.chat_settings(None, None);
         assert_eq!(settled.inference.params.effort, Some(byob_types::profile::Effort::Xhigh));
         assert_eq!(settled.inference.params.max_tokens, Some(256_000));
+        assert_eq!(settled.inference.params.thinking_budget, Some(4096));
     }
 }
