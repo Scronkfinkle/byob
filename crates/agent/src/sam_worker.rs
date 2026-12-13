@@ -9,6 +9,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -23,15 +24,27 @@ enum SamJob {
     Flush { done: SyncSender<()> },
 }
 
+#[derive(Default)]
+struct SamCounters {
+    seeds: AtomicU64,
+    seeded_tokens: AtomicU64,
+}
+
 /// Cheaply cloneable handle to the engine's lazy `byob-sam` background worker.
 #[derive(Clone, Default)]
 pub(crate) struct SamHandle {
     tx: Arc<Mutex<Option<SyncSender<SamJob>>>>,
+    counters: Arc<SamCounters>,
 }
 
 impl SamHandle {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// `(completed_seed_calls, total_seeded_tokens)` since the last `reset()`.
+    pub(crate) fn stats(&self) -> (u64, u64) {
+        (self.counters.seeds.load(Ordering::Relaxed), self.counters.seeded_tokens.load(Ordering::Relaxed))
     }
 
     /// Queue a non-blocking `POST /v1/sam/seed` (dual-codec seeded by `wv-serve v1.5.22+`).
@@ -48,6 +61,8 @@ impl SamHandle {
 
     /// Queue a non-blocking `POST /v1/sam/reset` when starting a fresh chat session.
     pub(crate) fn reset(&self, llm: byob_llm::Client) {
+        self.counters.seeds.store(0, Ordering::Relaxed);
+        self.counters.seeded_tokens.store(0, Ordering::Relaxed);
         let Some(tx) = self.ensure_worker() else {
             return;
         };
@@ -76,7 +91,8 @@ impl SamHandle {
             return Some(tx.clone());
         }
         let (tx, rx) = mpsc::sync_channel::<SamJob>(QUEUE_CAP);
-        let spawned = thread::Builder::new().name("byob-sam".into()).spawn(move || run_worker(rx));
+        let counters = Arc::clone(&self.counters);
+        let spawned = thread::Builder::new().name("byob-sam".into()).spawn(move || run_worker(rx, counters));
         match spawned {
             Ok(_) => {
                 *guard = Some(tx.clone());
@@ -96,7 +112,7 @@ fn content_hash(text: &str) -> u64 {
     h.finish()
 }
 
-fn run_worker(rx: mpsc::Receiver<SamJob>) {
+fn run_worker(rx: mpsc::Receiver<SamJob>, counters: Arc<SamCounters>) {
     let mut seen: HashMap<String, HashSet<u64>> = HashMap::new();
     while let Ok(job) = rx.recv() {
         let res = catch_unwind(AssertUnwindSafe(|| match job {
@@ -115,12 +131,18 @@ fn run_worker(rx: mpsc::Receiver<SamJob>) {
                 if clear {
                     entry.insert(hash);
                 }
-                if let Err(e) = llm.sam_seed(&session, &text, clear) {
-                    log::debug!("wv-serve sam_seed failed: {e}");
+                match llm.sam_seed(&session, &text, clear) {
+                    Ok(n) => {
+                        counters.seeds.fetch_add(1, Ordering::Relaxed);
+                        counters.seeded_tokens.fetch_add(u64::try_from(n).unwrap_or(0), Ordering::Relaxed);
+                    }
+                    Err(e) => log::debug!("wv-serve sam_seed failed: {e}"),
                 }
             }
             SamJob::Reset { llm } => {
                 seen.clear();
+                counters.seeds.store(0, Ordering::Relaxed);
+                counters.seeded_tokens.store(0, Ordering::Relaxed);
                 if let Err(e) = llm.sam_reset() {
                     log::debug!("wv-serve sam_reset failed: {e}");
                 }

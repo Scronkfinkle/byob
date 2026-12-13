@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use byob_protocol::usage::short_tokens;
-use byob_protocol::{ChatUsage, ClientMsg, Compaction, ServerMsg};
+use byob_protocol::{ChatUsage, ClientMsg, Compaction, EngineMetrics, ServerMsg};
 use egui::{Color32, RichText, Sense, Stroke};
 
 use crate::markdown;
@@ -99,16 +99,45 @@ impl Usage {
             p.galley(egui::pos2(c.x + d / 2.0 + 5.0, rect.center().y - galley.size().y / 2.0), galley, color);
         }
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        self.popup(ui, t, &response)
+        let tip = in_use(u);
+        self.popup(ui, t, &response, &tip, "Click for details or to compact")
+    }
+
+    /// Compact live `wv-serve` metrics strip drawn right beside the context ring under the
+    /// composer (decode tok/s, speculative AL, `p-SAM` flips, prefill/TTFT). Only appears
+    /// when the server reports live engine telemetry; clicking opens the full details popup.
+    pub fn engine_metrics_pill(&mut self, ui: &mut egui::Ui, t: &Tokens, narrow: bool) -> Option<ClientMsg> {
+        let m = self.usage.as_ref()?.engine.as_ref()?;
+        if m.last_decode_tps_x10 == 0 && m.psam_flips == 0 && m.sam_seeds == 0 {
+            return None;
+        }
+        let h = ui.spacing().interact_size.y;
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let label = format_engine_pill(m, narrow);
+        let tip_title = format_engine_tooltip(m);
+        let galley = ui.painter().layout_no_wrap(label, font, t.text_dim);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(galley.size().x + 14.0, h), Sense::click());
+        if ui.is_rect_visible(rect) {
+            let over = response.hovered();
+            if over {
+                crate::glass::row(ui.painter(), t, rect, crate::glass::RowState::Hovered);
+            } else {
+                ui.painter().rect_stroke(rect.shrink(1.0), 6.0, Stroke::new(1.0, mix(t.border, t.app_bg, 0.35)), egui::StrokeKind::Inside);
+            }
+            let color = if over { t.text_strong } else { t.text_dim };
+            ui.painter().galley(egui::pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0), galley, color);
+        }
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        self.popup(ui, t, &response, &tip_title, "Click for full metrics & compaction")
     }
 
     /// The ring's menu: how full the context is (a bar with the compaction mark), what the
-    /// chat has used so far, and "Compact now". Hovering only says the numbers.
-    fn popup(&mut self, ui: &egui::Ui, t: &Tokens, response: &egui::Response) -> Option<ClientMsg> {
+    /// chat has used so far, live `wv-serve` metrics (when present), and "Compact now".
+    fn popup(&mut self, ui: &egui::Ui, t: &Tokens, response: &egui::Response, tip_title: &str, tip_sub: &str) -> Option<ClientMsg> {
         let u = self.usage.clone()?;
         let u = &u;
         let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(response));
-        let response = if open { response.clone() } else { crate::tip::note(response.clone(), t, &in_use(u), "Click for details or to compact") };
+        let response = if open { response.clone() } else { crate::tip::note(response.clone(), t, tip_title, tip_sub) };
         let mut out = None;
         crate::menu::below(&response, t, 300.0).show(|ui| {
             crate::menu::tighten(ui);
@@ -158,6 +187,30 @@ impl Usage {
             if u.agent_calls > 0 {
                 row(ui, "Subagents", &format!("{} read · {} written", short_tokens(u.agent_prompt_tokens), short_tokens(u.agent_completion_tokens)), false);
             }
+            if let Some(m) = &u.engine {
+                crate::menu::separator(ui, t);
+                crate::menu::heading(ui, t, "Engine · wv-serve");
+                let dec = f64::from(m.last_decode_tps_x10) / 10.0;
+                let peak = f64::from(m.peak_decode_tps_x10) / 10.0;
+                if m.last_decode_tps_x10 > 0 {
+                    row(ui, "Decode", &format!("{dec:.1} tok/s (peak {peak:.1})"), true);
+                }
+                if m.last_prefix_hit {
+                    row(ui, "Prefill / TTFT", &format!("{} ms · prefix hit", m.last_ttft_ms), false);
+                } else if m.last_prefill_tps > 0 {
+                    row(ui, "Prefill / TTFT", &format!("{} tok/s · {} ms", short_tokens(u64::from(m.last_prefill_tps)), m.last_ttft_ms), false);
+                } else if m.last_ttft_ms > 0 {
+                    row(ui, "TTFT", &format!("{} ms", m.last_ttft_ms), false);
+                }
+                if m.last_al_x100 > 0 {
+                    let al = f64::from(m.last_al_x100) / 100.0;
+                    row(ui, "Speculative AL", &format!("{al:.2} tok/round"), false);
+                }
+                row(ui, "p-SAM", &format!("{} flips · {} seeds ({})", m.psam_flips, m.sam_seeds, short_tokens(m.sam_seeded_tokens)), false);
+                if m.prefix_cache_hits > 0 {
+                    row(ui, "Prefix cache", &format!("{} hits", m.prefix_cache_hits), false);
+                }
+            }
             crate::menu::separator(ui, t);
             if u.compacting {
                 row(ui, "Compacting", "", false);
@@ -171,6 +224,56 @@ impl Usage {
         });
         out
     }
+}
+
+/// Compact live strip label for `wv-serve` telemetry: e.g.
+/// `"512 t/s · AL 5.4 · p-SAM 14 · 18k pp/s"` (or `"512 t/s · p-SAM 14"` when narrow).
+fn format_engine_pill(m: &EngineMetrics, narrow: bool) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(4);
+    if m.last_decode_tps_x10 > 0 {
+        let dec = (m.last_decode_tps_x10 + 5) / 10;
+        parts.push(format!("{dec} t/s"));
+    }
+    if !narrow && m.last_al_x100 > 0 {
+        let al = f64::from(m.last_al_x100) / 100.0;
+        parts.push(format!("AL {al:.1}"));
+    }
+    if m.psam_flips > 0 {
+        parts.push(format!("p-SAM {}", m.psam_flips));
+    } else if m.sam_seeds > 0 {
+        parts.push(format!("SAM {}", m.sam_seeds));
+    }
+    if !narrow {
+        if m.last_prefix_hit && m.last_ttft_ms > 0 {
+            parts.push(format!("{}ms hit", m.last_ttft_ms));
+        } else if m.last_prefill_tps > 0 {
+            parts.push(format!("{} pp/s", short_tokens(u64::from(m.last_prefill_tps))));
+        } else if m.last_ttft_ms > 0 {
+            parts.push(format!("{}ms", m.last_ttft_ms));
+        }
+    }
+    if parts.is_empty() { "wv-serve".to_owned() } else { parts.join(" · ") }
+}
+
+/// Hover tooltip title for the live `wv-serve` pill.
+fn format_engine_tooltip(m: &EngineMetrics) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(4);
+    if m.last_decode_tps_x10 > 0 {
+        let dec = f64::from(m.last_decode_tps_x10) / 10.0;
+        let peak = f64::from(m.peak_decode_tps_x10) / 10.0;
+        parts.push(format!("Decode {dec:.1} t/s (peak {peak:.1})"));
+    }
+    if m.last_al_x100 > 0 {
+        let al = f64::from(m.last_al_x100) / 100.0;
+        parts.push(format!("AL {al:.2}"));
+    }
+    if m.last_prefix_hit {
+        parts.push(format!("TTFT {}ms (prefix hit)", m.last_ttft_ms));
+    } else if m.last_prefill_tps > 0 {
+        parts.push(format!("Prefill {} t/s ({}ms)", short_tokens(u64::from(m.last_prefill_tps)), m.last_ttft_ms));
+    }
+    parts.push(format!("p-SAM {} flips / {} seeds", m.psam_flips, m.sam_seeds));
+    parts.join(" · ")
 }
 
 /// "5.8k of 200k tokens in use (3%)".
@@ -294,5 +397,26 @@ mod tests {
         assert_eq!(bar_color(&t, 0.1), t.accent);
         assert_eq!(bar_color(&t, 0.9), t.warning);
         assert_eq!(bar_color(&t, 1.0), t.danger);
+    }
+
+    #[test]
+    fn engine_pill_formats_live_wv_serve_metrics() {
+        let m = EngineMetrics {
+            last_decode_tps_x10: 5124,
+            peak_decode_tps_x10: 11572,
+            last_prefill_tps: 18_400,
+            last_ttft_ms: 48,
+            last_al_x100: 538,
+            last_prefix_hit: false,
+            psam_flips: 14,
+            sam_seeds: 9,
+            sam_seeded_tokens: 12_400,
+            prefix_cache_hits: 3,
+        };
+        assert_eq!(format_engine_pill(&m, false), "512 t/s · AL 5.4 · p-SAM 14 · 18k pp/s");
+        assert_eq!(format_engine_pill(&m, true), "512 t/s · p-SAM 14");
+        assert!(format_engine_tooltip(&m).contains("peak 1157.2"));
+        let hit = EngineMetrics { last_prefix_hit: true, ..m };
+        assert_eq!(format_engine_pill(&hit, false), "512 t/s · AL 5.4 · p-SAM 14 · 48ms hit");
     }
 }

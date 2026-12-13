@@ -54,6 +54,15 @@ pub enum ToolSupport {
     Unknown,
 }
 
+/// Snapshot of monotonic counters from `wv-serve` `GET /health` for live metrics diffing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WvHealthCounters {
+    pub spec_rounds: u64,
+    pub spec_accepted: u64,
+    pub tool_call_greedy_flips: u64,
+    pub prefix_cache_hits: u64,
+}
+
 /// What [`Client::probe`] found. Fields are `None`/`Unknown` when not discoverable.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Capabilities {
@@ -190,6 +199,22 @@ impl Client {
             return Err(LlmError::Http { status: reply.status, message: wire::error_message(&reply.body.to_string()) });
         }
         Ok(())
+    }
+
+    /// Best-effort snapshot of `wv-serve` `GET /health` counters (`spec_rounds`, `spec_accepted`,
+    /// `tool_call_greedy_flips`, `prefix_cache_hits`) for live UI metrics.
+    pub fn wv_health_counters(&self) -> Option<WvHealthCounters> {
+        let url = self.root().join("health").ok()?;
+        let reply = self.request(&url, None, Duration::from_secs(1)).ok()?;
+        if reply.status >= 400 {
+            return None;
+        }
+        Some(WvHealthCounters {
+            spec_rounds: reply.body.get("spec_rounds").and_then(Value::as_u64).unwrap_or(0),
+            spec_accepted: reply.body.get("spec_accepted").and_then(Value::as_u64).unwrap_or(0),
+            tool_call_greedy_flips: reply.body.get("tool_call_greedy_flips").and_then(Value::as_u64).unwrap_or(0),
+            prefix_cache_hits: reply.body.get("prefix_cache_hits").and_then(Value::as_u64).unwrap_or(0),
+        })
     }
 
     /// GET (or POST `body`) returning parsed JSON (`Null` if the body is not JSON).

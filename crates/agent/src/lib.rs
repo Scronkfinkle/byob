@@ -2524,11 +2524,14 @@ impl Engine {
             }
             turn::TurnEvent::Undo { id, ops, complete } => self.add_undo(id, ops, complete),
             turn::TurnEvent::Finished { id, error, stats } => self.finish_turn(id, error, stats),
-            turn::TurnEvent::Usage { id, prompt, completion, context, estimated } => {
+            turn::TurnEvent::Usage { id, prompt, completion, context, estimated, engine } => {
                 let Some(chat) = self.turns.get(&id).map(|t| t.chat.clone()) else { return };
                 if let Some(live) = self.live.get_mut(&chat) {
                     live.tally.call(prompt, completion);
                     live.tally.context = Some((context, estimated));
+                    if let Some(m) = engine {
+                        live.tally.merge_engine(m);
+                    }
                 }
                 self.send_usage(&chat);
             }
@@ -2773,6 +2776,7 @@ impl Engine {
             agent_prompt_tokens: t.agent_prompt,
             agent_completion_tokens: t.agent_completion,
             agent_calls: t.agent_calls,
+            engine: t.engine.clone(),
         })
     }
 

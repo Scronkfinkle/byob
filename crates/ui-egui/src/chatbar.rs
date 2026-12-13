@@ -439,6 +439,9 @@ impl ByobApp {
                 if let Some(msg) = self.usage.ring(ui, t) {
                     self.conn.send(msg);
                 }
+                if let Some(msg) = self.usage.engine_metrics_pill(ui, t, narrow) {
+                    self.conn.send(msg);
+                }
                 self.mode_chip(ui, t, narrow);
                 self.model_chip(ui, t, narrow);
                 ui.min_rect().left()

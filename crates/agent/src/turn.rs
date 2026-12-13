@@ -154,6 +154,7 @@ pub enum TurnEvent {
         completion: u64,
         context: u64,
         estimated: bool,
+        engine: Option<byob_protocol::EngineMetrics>,
     },
     /// A compaction started (`true`) or ended in entry `id`'s turn.
     Compacting {
@@ -474,6 +475,8 @@ struct Turn {
     /// True after async `sam.seed(...)` calls were enqueued this round and need a brief
     /// barrier before the next model request so `p-SAM` sees the newly read/edited files.
     sam_pending: bool,
+    /// Last `wv-serve /health` counter snapshot in this turn, for live per-round deltas.
+    last_wv_health: Option<byob_llm::WvHealthCounters>,
 }
 
 /// A call that passed the checks and the gate, about to run.
@@ -567,6 +570,7 @@ impl Turn {
             review_denied: review_denied.unwrap_or_default(),
             tool_images: Default::default(),
             sam_pending: false,
+            last_wv_health: None,
         }
     }
 
@@ -955,6 +959,10 @@ impl Turn {
         }
         let greedy_tool_calls = if self.s.child.is_none() { self.s.plan.greedy_tool_calls } else { None };
         let hint = byob_llm::StreamHint { slot, session, greedy_tool_calls };
+        let track_wv_health = self.s.child.is_none() && (self.s.plan.sam || self.s.plan.greedy_tool_calls.is_some());
+        if track_wv_health && self.last_wv_health.is_none() {
+            self.last_wv_health = self.s.llm.wv_health_counters();
+        }
         let streamed = &mut self.content;
         // Set when the model runs on into results it made up: the reply ends there.
         let made_up = AtomicBool::new(false);
@@ -1008,6 +1016,7 @@ impl Turn {
         };
         self.add_usage(prompt_tokens, completion);
         self.context_tokens = context;
+        let engine_sample = self.collect_engine_metrics(out.timings, prompt_tokens, track_wv_health);
         if let Some(tim) = out.timings {
             log::debug!(
                 "wv-serve timings (chat={} call={}): tok/s={:?} decode_tok/s={:?} ttft_ms={:?} mean_tau={:?}",
@@ -1019,8 +1028,58 @@ impl Turn {
                 tim.mean_tau,
             );
         }
-        self.emit(TurnEvent::Usage { id, prompt: prompt_tokens, completion, context, estimated });
+        self.emit(TurnEvent::Usage { id, prompt: prompt_tokens, completion, context, estimated, engine: engine_sample });
         Ok(out)
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+    fn collect_engine_metrics(
+        &mut self,
+        timings: Option<byob_llm::Timings>,
+        prompt_tokens: u64,
+        track_wv_health: bool,
+    ) -> Option<byob_protocol::EngineMetrics> {
+        let after_health = if track_wv_health { self.s.llm.wv_health_counters() } else { None };
+        if timings.is_none() && after_health.is_none() {
+            return None;
+        }
+        let (d_rounds, d_acc, d_flips, d_hits) = match (self.last_wv_health, after_health) {
+            (Some(h0), Some(h1)) => (
+                h1.spec_rounds.saturating_sub(h0.spec_rounds),
+                h1.spec_accepted.saturating_sub(h0.spec_accepted),
+                h1.tool_call_greedy_flips.saturating_sub(h0.tool_call_greedy_flips),
+                h1.prefix_cache_hits.saturating_sub(h0.prefix_cache_hits),
+            ),
+            _ => (0, 0, 0, 0),
+        };
+        if let Some(h1) = after_health {
+            self.last_wv_health = Some(h1);
+        }
+        let dec = timings.and_then(|t| t.decode_tok_per_s.or(t.tok_per_s)).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+        let ttft_ms = timings.and_then(|t| t.ttft_ms).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+        let al = timings
+            .and_then(|t| t.mean_tau)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or_else(|| if d_rounds > 0 { d_acc as f64 / d_rounds as f64 } else { 0.0 });
+        let last_prefix_hit = d_hits > 0;
+        let last_prefill_tps = if !last_prefix_hit && ttft_ms >= 1.0 && prompt_tokens > 0 {
+            ((prompt_tokens as f64) / (ttft_ms / 1000.0)).clamp(0.0, f64::from(u32::MAX)).round() as u32
+        } else {
+            0
+        };
+        let (sam_seeds, sam_seeded_tokens) = self.s.sam.as_ref().map_or((0, 0), crate::sam_worker::SamHandle::stats);
+        Some(byob_protocol::EngineMetrics {
+            last_decode_tps_x10: (dec * 10.0).clamp(0.0, f64::from(u32::MAX)).round() as u32,
+            peak_decode_tps_x10: (dec * 10.0).clamp(0.0, f64::from(u32::MAX)).round() as u32,
+            last_prefill_tps,
+            last_ttft_ms: ttft_ms.clamp(0.0, f64::from(u32::MAX)).round() as u32,
+            last_al_x100: (al * 100.0).clamp(0.0, f64::from(u32::MAX)).round() as u32,
+            last_prefix_hit,
+            psam_flips: d_flips,
+            sam_seeds,
+            sam_seeded_tokens,
+            prefix_cache_hits: d_hits,
+        })
     }
 
     /// The reply ended early (the model's output limit, a content filter): say `why` after

@@ -35,6 +35,42 @@ impl Compaction {
     }
 }
 
+/// Live inference-engine telemetry for a chat (populated when connected to `wv-serve`,
+/// omitted for other servers so non-`wv-serve` UIs stay unchanged).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineMetrics {
+    /// Most recent model call's decode speed in tenths of tok/s (e.g. `5124` = `512.4 tok/s`).
+    #[serde(default)]
+    pub last_decode_tps_x10: u32,
+    /// Peak decode burst speed observed in this chat, in tenths of tok/s.
+    #[serde(default)]
+    pub peak_decode_tps_x10: u32,
+    /// Most recent cold prefill throughput in tok/s (`prompt_tokens / ttft_s`).
+    #[serde(default)]
+    pub last_prefill_tps: u32,
+    /// Most recent time-to-first-token (prefill latency) in milliseconds.
+    #[serde(default)]
+    pub last_ttft_ms: u32,
+    /// Most recent speculative acceptance length (`AL` / `mean_tau`) in hundredths (`535` = `5.35`).
+    #[serde(default)]
+    pub last_al_x100: u32,
+    /// Whether the most recent request hit the server's KV prefix cache.
+    #[serde(default)]
+    pub last_prefix_hit: bool,
+    /// Cumulative mid-stream `<tool_call>` greedy / `p-SAM` flips in this chat.
+    #[serde(default)]
+    pub psam_flips: u64,
+    /// Cumulative `POST /v1/sam/seed` calls completed for this session.
+    #[serde(default)]
+    pub sam_seeds: u64,
+    /// Cumulative tokens seeded into `p-SAM` for this session.
+    #[serde(default)]
+    pub sam_seeded_tokens: u64,
+    /// Cumulative KV prefix-cache hits observed in this chat.
+    #[serde(default)]
+    pub prefix_cache_hits: u64,
+}
+
 /// Token use of one chat, for the header meter.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatUsage {
@@ -78,6 +114,9 @@ pub struct ChatUsage {
     /// Model requests subagents made.
     #[serde(default)]
     pub agent_calls: u64,
+    /// Live `wv-serve` engine metrics (decode/prefill speed, speculative `AL`, `p-SAM` hits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<EngineMetrics>,
 }
 
 impl ChatUsage {

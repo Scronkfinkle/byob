@@ -23,7 +23,7 @@ use std::time::Duration;
 
 pub use budget::{estimate_history_tokens, estimate_message_tokens, estimate_tokens, fit_history};
 use byob_types::{ApiKind, InferenceConfig};
-pub use probe::{Capabilities, ProbeOptions, ServerKind, ToolSupport};
+pub use probe::{Capabilities, ProbeOptions, ServerKind, ToolSupport, WvHealthCounters};
 pub use think::ThinkSplitter;
 pub use toolprompt::{ParsedToolCalls, ToolCallFilter, parse_tool_calls, tool_prompt};
 pub use wire::{ChatMessage, ChatRequest, Timings, ToolCall, ToolSpec, Usage};

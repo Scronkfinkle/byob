@@ -19,6 +19,9 @@ use serde_json::{Map, Value, json};
 pub fn apply_openai(body: &mut Value, params: &Params) {
     let Value::Object(map) = body else { return };
     set_common(map, params);
+    if let Some(e) = params.effort {
+        map.insert("reasoning_effort".into(), json!(e.as_str()));
+    }
     merge_extra(map, &params.extra);
 }
 
