@@ -42,6 +42,7 @@ byob-telegram = { path = "crates/telegram", version = "0.3.14" }
 byob-ntfy = { path = "crates/ntfy", version = "0.3.14" }
 byob-help = { path = "crates/help", version = "0.3.14" }
 byob-when = { path = "crates/when", version = "0.3.14" }
+byob-seitan = { path = "crates/seitan", version = "0.3.14" }
 
 # Spreadsheets (byob-sheets): pinned so a bump (and its formula results) is deliberate.
 # MIT OR Apache-2.0.
@@ -72,6 +73,12 @@ directories = "6"
 # Inference client: blocking HTTP so the engine stays runtime-free (no tokio
 # in UI/engine, matching filmcraft). rustls avoids an OpenSSL system dep.
 ureq = { version = "3", features = ["json"] }
+# seitan.chat rooms (byob-seitan): HKDF, AES-256-GCM and SHA-256. Already linked by rustls.
+# Apache-2.0 AND ISC.
+ring = "0.17"
+# Close passwords are NFC-normalized before PBKDF2, as seitan does (MIT OR Apache-2.0; already
+# linked through ratex).
+unicode-normalization = "0.1"
 
 # Remote UI transport. Deliberately runtime-free (no tokio): a personal harness
 # serves a handful of clients, so thread-per-connection is plenty.

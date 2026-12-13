@@ -215,6 +215,7 @@ fn harness(server: Server, adapt: AdaptOptions, big: usize) -> Harness {
         artifact_types: Default::default(),
         clock: crate::system_clock(),
         review_timeout: crate::review::DEFAULT_TIMEOUT,
+        seitan_relay: None,
     };
     Harness { engine: EngineHandle::spawn_with(config).unwrap(), seen, runs }
 }

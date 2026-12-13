@@ -18,6 +18,8 @@ byob-plugins.workspace = true
 byob-sandbox.workspace = true
 byob-bundled.workspace = true
 byob-when.workspace = true
+# seitan.chat rooms: the room tools and linked chats (rooms.rs, room_tools.rs)
+byob-seitan.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -43,6 +45,8 @@ byob-telegram = { workspace = true, features = ["fake-server"] }
 byob-mail.workspace = true
 # the bundled help plugin (byob_help) in a real engine (dev only)
 byob-help.workspace = true
+# rooms on an in-process relay (dev only)
+byob-seitan = { workspace = true, features = ["fake-relay"] }
 
 [lints]
 workspace = true

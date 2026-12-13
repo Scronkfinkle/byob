@@ -951,7 +951,7 @@ fn with_linked_folders(instructions: String, workspace: &Path) -> String {
 
 /// What the `before_prompt` hooks build `chat`'s system prompt from: the engine's prompt (`base`),
 /// the plugins' parts of its last turn (`cp`), its workspace's AGENTS.md, the user's
-/// instructions of every level, and its artifacts.
+/// instructions of every level, its artifacts and its seitan rooms (`rooms`, a section).
 pub(crate) fn prompt_inputs(
     base: &str,
     chat: &str,
@@ -959,6 +959,7 @@ pub(crate) fn prompt_inputs(
     live: &crate::Live,
     cp: &crate::ChatPrompt,
     types: &byob_tools::ArtifactTypes,
+    rooms: String,
 ) -> crate::hooks::PromptInputs {
     crate::hooks::PromptInputs {
         chat: chat.to_owned(),
@@ -971,6 +972,7 @@ pub(crate) fn prompt_inputs(
         delegation: cp.delegation.clone(),
         artifacts: crate::artifact::prompt_list(types, &live.artifacts),
         app_context: crate::web::context_section(&live.app_context),
+        rooms,
     }
 }
 

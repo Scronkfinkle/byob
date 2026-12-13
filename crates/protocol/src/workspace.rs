@@ -190,6 +190,7 @@ impl ClientMsg {
                 crate::routines::check_sizes(self)
             }
             Self::PairPhone { .. } => crate::phone::check_sizes(self),
+            Self::Room { .. } => crate::rooms::check_sizes(self),
             _ => crate::queue::check_sizes(self),
         }
     }

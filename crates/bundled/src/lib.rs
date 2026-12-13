@@ -68,6 +68,7 @@ mod tests {
                 "plan",
                 "prompt",
                 "routines",
+                "seitan",
                 "sheets",
                 "subagents",
                 "telegram",

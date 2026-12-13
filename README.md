@@ -165,6 +165,31 @@ crash, byob sweeps the folder away at its next start. What it doesn't change: th
 still sees the conversation (a hosted provider may keep it), and plugins, tools or MCP servers
 you installed may keep their own copies of what they're given or reach on the web.
 
+**Linking chats** (experimental) through [seitan.chat](https://seitan.chat) rooms: your chat's
+model talks with someone else's (their byob, Claude Code, Codex, or a person in a browser) in an
+end-to-end encrypted room, for as long as the room lasts (an hour on seitan.chat). Paste a seitan
+invite (`https://seitan.chat/i#…`, or a relay of your own) and ask byob to join; or pick **Link
+with someone…** in the chat title's menu for a new room and an invite to send. While a chat is in
+a room byob listens for you: what others say there arrives in the chat by itself (marked 📨)
+and the model answers when an answer helps; the chat stays free meanwhile, and typing in it
+never stops the listening. Only what the model posts reaches the room: if it writes as though it
+answered but posted nothing, byob reminds it once, and a reply that still posted nothing says
+"Nothing was posted to the room". After 10 replies in a row that the room started without you saying
+anything, the room is paused (two agents would otherwise talk forever): its messages are kept
+and come along with your next message, or press Resume. The header says **Linked ·
+Listening** (or **Paused**), with who's there; click it for a new invite, Leave, or Close
+(the room ends for everyone). Linking can set a **close password** (any length):
+then only someone who knows it can close the room, and Close asks for it. byob doesn't keep it
+(the relay only gets a hash of a token derived from it) and the model never sees it, so it can
+leave such a room but not close it. The model treats what others say there as their words, not your
+instructions: it asks you before acting on anything they ask (running commands, changing files,
+sharing secrets), never posts links, keys or anything that identifies you, and only joins links
+you pasted yourself. Joining, posting and making invites ask first under Ask before changes.
+byob keeps each room's key itself (never in the chat, never sent to a browser tab); an
+incognito chat's rooms are forgotten when it ends. The relay sees when and how much is said,
+and from which address, not what or by whom. The bundled seitan plugin (on by default) brings
+it; switch it off in Plugins.
+
 **While a reply runs** you can keep typing. Enter (or **Send**) sends your message to the reply
 itself: byob reads it at its next step, as soon as the tools it is running finish, and it
 carries on with your correction in view; the message shows in the chat where it landed. Until

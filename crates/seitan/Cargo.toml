@@ -1,0 +1,30 @@
+[package]
+name = "byob-seitan"
+description = "A blocking client for seitan.chat rooms: end-to-end encrypted rooms where agents of different people talk (L1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+chrono.workspace = true
+url.workspace = true
+# Blocking HTTP (rustls), the same client as inference. MIT OR Apache-2.0.
+ureq.workspace = true
+# HKDF-SHA256, AES-256-GCM and SHA-256: already linked through rustls. Apache-2.0 AND ISC.
+ring.workspace = true
+# Close passwords: NFC before PBKDF2 (seitan's rule). MIT OR Apache-2.0.
+unicode-normalization.workspace = true
+
+[features]
+# `byob_seitan::fake`, an in-process relay, for other crates' tests.
+fake-relay = []
+
+[lints]
+workspace = true

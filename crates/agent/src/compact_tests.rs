@@ -152,6 +152,7 @@ fn engine(url: String, compaction: CompactOptions, tools: bool, paths: Option<Pa
         artifact_types: Default::default(),
         clock: crate::system_clock(),
         review_timeout: crate::review::DEFAULT_TIMEOUT,
+        seitan_relay: None,
     };
     EngineHandle::spawn_with(config).unwrap()
 }

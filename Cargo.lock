@@ -785,6 +785,7 @@ dependencies = [
  "byob-plugins",
  "byob-protocol",
  "byob-sandbox",
+ "byob-seitan",
  "byob-sheets",
  "byob-store",
  "byob-telegram",
@@ -965,6 +966,21 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "byob-seitan"
+version = "0.3.14"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "getrandom 0.3.4",
+ "ring",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "ureq",
+ "url",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@ pub mod plugins;
 pub mod profiles;
 pub mod queue;
 pub mod review;
+pub mod rooms;
 pub mod routines;
 pub mod sites;
 pub mod tree;
@@ -41,6 +42,7 @@ pub use plugins::{
 pub use profiles::{CAP_PROFILES, Profile, ProfileList, ProfileTest, ProfileView};
 pub use queue::{ChatQueue, QueuePause, QueuedMessage};
 pub use review::{CAP_REVIEWED, Review, ReviewDecision};
+pub use rooms::{CAP_ROOMS, LinkedRoom, RoomAction, RoomInvite};
 pub use routines::{CAP_ROUTINES, RoutineEventKind, RoutineView};
 pub use sites::{LiveView, Site, ViewDecl, ViewRef};
 pub use usage::{ChatUsage, Compaction};
@@ -533,6 +535,13 @@ pub enum ClientMsg {
     UnpairPhone,
     /// Send My phone a test message (an error notice if it can't).
     TestPhone,
+    /// Link chat `chat` with someone through a seitan.chat room, make an invite, or leave a
+    /// room (13.28+, cap [`rooms::CAP_ROOMS`]); answered with [`ServerMsg::Rooms`] (or an
+    /// error notice).
+    Room {
+        chat: String,
+        action: rooms::RoomAction,
+    },
     /// A message from a newer client this engine doesn't know (answered with a notice).
     #[serde(other)]
     Unknown,
@@ -698,6 +707,13 @@ pub enum ServerMsg {
     /// My phone: the channels there are, whether it's set up, a pairing in progress (13.23+,
     /// only to clients that list [`phone::CAP_PHONE`]); after the Welcome and on change.
     Phone(phone::PhoneState),
+    /// The seitan.chat rooms chat `chat` is linked through (13.28+, only to clients that list
+    /// [`rooms::CAP_ROOMS`]): after `ChatOpened` and whenever they change. Never a room's key.
+    Rooms {
+        chat: String,
+        #[serde(default)]
+        rooms: Vec<rooms::LinkedRoom>,
+    },
     /// A message from a newer engine this client doesn't know: skip it.
     #[serde(other)]
     Unknown,

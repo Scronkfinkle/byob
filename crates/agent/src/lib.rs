@@ -77,6 +77,12 @@ mod review_rules;
 #[cfg(test)]
 mod review_tests;
 mod rewind;
+mod room_inbox;
+mod room_listen;
+#[cfg(test)]
+mod room_tests;
+mod room_tools;
+mod rooms;
 mod routine_tools;
 pub mod routines;
 #[cfg(test)]
@@ -206,6 +212,9 @@ pub struct EngineConfig {
     /// sets one (`review_timeout_s` in [`EngineConfig::defaults`], 5 to 600 seconds). Tests
     /// set shorter ones here.
     pub review_timeout: Duration,
+    /// The seitan.chat relay rooms made from a client go to (`None`: `$BYOB_SEITAN_RELAY`,
+    /// else seitan.chat; see [`rooms`]). Tests point it at a relay of their own.
+    pub seitan_relay: Option<String>,
 }
 
 impl EngineConfig {
@@ -242,6 +251,7 @@ impl EngineConfig {
             artifact_types: byob_tools::ArtifactTypes::builtin(),
             clock: system_clock(),
             review_timeout: review::DEFAULT_TIMEOUT,
+            seitan_relay: None,
         }
     }
 }
@@ -347,6 +357,33 @@ enum Input {
     /// byob quits: end every incognito chat, then say so.
     EndIncognito {
         reply: Sender<()>,
+    },
+    /// Chat `chat`'s seitan rooms changed (see [`rooms`]): clients showing it hear.
+    RoomsChanged {
+        chat: String,
+    },
+    /// `room_join` asks whether `needle` (a link's secret) is in one of the user's own
+    /// messages in `chat`.
+    RoomLinkGiven {
+        chat: String,
+        needle: String,
+        reply: Sender<bool>,
+    },
+    /// The listener of room `alias` of `chat` heard other participants (see `room_listen`).
+    RoomMessages {
+        chat: String,
+        alias: String,
+        messages: Vec<byob_seitan::Message>,
+    },
+    /// Something about a room for whoever shows `chat` (it went away).
+    RoomNotice {
+        chat: String,
+        text: String,
+    },
+    /// A client's room action finished (`error`: why it didn't work).
+    RoomDone {
+        client: ClientId,
+        error: Option<String>,
     },
     /// The backend of the plugin in `dir` said something, started or exited.
     Backend {
@@ -737,6 +774,10 @@ struct Engine {
     default_hooks: hooks::Hooks,
     /// Routines, their runs and the scheduler ([`routines`]).
     routines: routines::Routines,
+    /// Chats' seitan.chat rooms, shared with the room tools ([`rooms`]).
+    rooms: Arc<rooms::Rooms>,
+    /// Room messages waiting to be delivered, by chat ([`room_inbox`]).
+    room_inbox: BTreeMap<String, Vec<(String, byob_seitan::Message)>>,
     /// Channels: My phone, paired peers, pairing, deliveries ([`messaging`]).
     messaging: messaging::Messaging,
     /// See [`EngineConfig::review_timeout`].
@@ -788,6 +829,7 @@ impl Engine {
         }
         let forced = byob_types::config::Forced { approvals: None, tool_mode: Some(config.adapt.tool_mode).filter(|m| *m != ToolMode::Auto) };
         let mut tools = config.tools;
+        let rooms = rooms::Rooms::open(config.paths.as_ref().map(|p| p.data_dir.as_path()), Some(inbox.clone()), config.seitan_relay.as_deref());
         if let Some(p) = &config.plugins {
             let env = Arc::new(authoring::AuthorEnv {
                 inbox: inbox.clone(),
@@ -807,6 +849,10 @@ impl Engine {
             tools.register(Arc::new(routine_tools::DeleteRoutine { inbox: inbox.clone() }));
             tools.register(Arc::new(routine_tools::ListRoutines { inbox: inbox.clone() }));
             tools.register(Arc::new(routine_tools::RunRoutine { inbox: inbox.clone() }));
+            // Offered while the bundled `seitan` plugin (which names them) is on.
+            for t in room_tools::all(&rooms) {
+                tools.register(t);
+            }
         }
         let plugin_values = Self::load_plugin_values(config.paths.as_ref());
         let layout = Self::load_layout(config.paths.as_ref());
@@ -892,12 +938,16 @@ impl Engine {
             profile_slots: std::sync::Mutex::default(),
             envs: config.envs,
             routines,
+            rooms,
+            room_inbox: BTreeMap::new(),
             messaging,
             review_timeout: config.review_timeout,
         };
         engine.rebuild_models();
         engine.check_link();
         engine.migrate_levels();
+        // Listen to the rooms chats were in when byob last ran.
+        engine.rooms.listen_all();
         engine.probe_profiles();
         if detect {
             engine.detect_endpoints();
@@ -1043,6 +1093,9 @@ impl Engine {
             self.send_to(id, ServerMsg::Usage(usage));
         }
         self.send_to(id, ServerMsg::Queue(self.queue_view(chat.as_deref())));
+        if let Some(c) = &chat {
+            self.send_rooms(id, c);
+        }
         self.send_extensions(id, true);
         if let Some(c) = &chat {
             self.emit(c, "chat_opened", serde_json::json!({"client": id}));
@@ -1227,6 +1280,7 @@ impl Engine {
             }
         }
         self.messaging.forget_chat(chat);
+        self.rooms.forget_chat(chat);
         self.live.remove(chat);
         self.queues.remove(chat);
         self.provisional.remove(chat);
@@ -1251,6 +1305,7 @@ impl Engine {
     fn end_incognito_chat(&mut self, chat: &str, folder: Option<&std::path::Path>) -> Result<(), String> {
         self.store.delete_chat(chat).map_err(|e| format!("couldn't end the incognito chat: {e}"))?;
         self.erase_incognito_files(folder);
+        self.rooms.forget_chat(chat);
         self.live.remove(chat);
         self.queues.remove(chat);
         self.provisional.remove(chat);
@@ -1579,6 +1634,20 @@ impl Engine {
                 self.end_incognito();
                 let _ = reply.send(());
             }
+            Input::RoomsChanged { chat } => self.broadcast_rooms(&chat),
+            Input::RoomLinkGiven { chat, needle, reply } => {
+                let _ = reply.send(self.user_gave(&chat, &needle));
+            }
+            Input::RoomMessages { chat, alias, messages } => self.room_messages(&chat, &alias, messages),
+            Input::RoomNotice { chat, text } => {
+                self.send_viewers(&chat, ServerMsg::Notice { level: NoticeLevel::Info, text });
+                self.broadcast_rooms(&chat);
+            }
+            Input::RoomDone { client, error } => {
+                if let Some(e) = error {
+                    self.notice(client, e);
+                }
+            }
         }
     }
 
@@ -1715,6 +1784,7 @@ impl Engine {
             ClientMsg::CloseView { view } => self.close_view(id, &view),
             ClientMsg::ViewEvent { view, event } => self.view_event(id, view, event),
             ClientMsg::WebCall { call, owner, method, params, approved } => self.web_call(id, call, owner, &method, params, approved),
+            ClientMsg::Room { chat, action } => self.room_action(id, &chat, action),
             ClientMsg::Unknown => self.notice(id, "this engine doesn't know that request (is the client newer than the engine?)".into()),
         }
     }
@@ -2165,9 +2235,18 @@ impl Engine {
             return;
         }
         let steer = steer && !queue::command_like(&text);
+        // The user speaks: rooms in the chat start over counting their replies (and paused ones
+        // go on); what they said meanwhile comes along.
+        let chat = self.client_chat(client);
+        if let Some(c) = &chat {
+            self.room_user_spoke(c);
+        }
         match busy {
             Some(chat) => self.enqueue(client, &chat, text, attached, steer),
             None => self.begin_turn(client, text, attached),
+        }
+        if let Some(c) = &chat {
+            self.run_rooms(c);
         }
     }
 
@@ -2238,6 +2317,10 @@ impl Engine {
         let model_text = composed.as_ref().and_then(|c| extensions::expand_slash(&text, c)).unwrap_or_else(|| text.clone());
         // Phones never start or hear of an incognito chat's turns.
         let from_phone = if self.is_incognito(&chat) { None } else { self.messaging.next_turn.take() };
+        // An incognito chat's rooms are never written down.
+        if self.is_incognito(&chat) {
+            self.rooms.set_ephemeral(&chat);
+        }
         let model_text = match (&run, &from_phone) {
             (Some(r), _) => format!("{}\n\n{model_text}", r.note),
             (None, Some(f)) => format!("{}\n\n{model_text}", self.phone_note(f)),
@@ -2295,11 +2378,12 @@ impl Engine {
             turn_tools.register(Arc::clone(t));
         }
         let tool_set = turn::ToolSet::new(turn_tools);
+        let rooms_prompt = self.rooms.prompt(&chat);
         let (mut history, ids, prior, workspace, first, inputs) = {
             let types = self.artifact_types.clone();
             let base = self.system_prompt.clone();
             let live = self.live(&chat)?;
-            let inputs = workspaces::prompt_inputs(&base, &chat, eff, live, &chat_prompt, &types);
+            let inputs = workspaces::prompt_inputs(&base, &chat, eff, live, &chat_prompt, &types, rooms_prompt);
             let system_prompt = chat_prompt.hooks.native_prompt(&inputs);
             let (history, ids) = compact::history(&live.entries, latest(live), &live.sent, Some(&model_text), &system_prompt);
             let prior = live.entries.last().map_or(0, |e| e.id);
@@ -2514,9 +2598,10 @@ impl Engine {
         let types = self.artifact_types.clone();
         let chat_prompt = self.chat_prompt(&chat);
         let base = self.system_prompt.clone();
+        let rooms_prompt = self.rooms.prompt(&chat);
         let (prompt, through) = match self.live(&chat) {
             Ok(live) => (
-                chat_prompt.hooks.native_prompt(&workspaces::prompt_inputs(&base, &chat, &settings.effective, live, &chat_prompt, &types)),
+                chat_prompt.hooks.native_prompt(&workspaces::prompt_inputs(&base, &chat, &settings.effective, live, &chat_prompt, &types, rooms_prompt)),
                 live.entries.last().map_or(0, |e| e.id),
             ),
             Err(e) => return error(e),
@@ -2643,6 +2728,7 @@ impl Engine {
                     live,
                     &chat_prompt,
                     &self.artifact_types,
+                    self.rooms.prompt(chat),
                 ));
                 let messages = self.sent_history(chat, &prompt, settings.effective.image_quality.value)?;
                 (u64::try_from(plan.raw_tokens(&messages, &turn::specs(&self.tools))).unwrap_or(u64::MAX), true)

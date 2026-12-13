@@ -132,6 +132,9 @@ pub struct PromptInputs {
     pub artifacts: String,
     /// What the chat's web surfaces said with `ui/update-model-context` (a section, or empty).
     pub app_context: String,
+    /// The chat's seitan.chat rooms and how to behave in them (a section, or empty; see
+    /// `rooms.rs`).
+    pub rooms: String,
 }
 
 /// What a `before_request` hook sees (natives get the turn's internals).
@@ -768,6 +771,8 @@ pub(crate) fn prompt_parts() -> Vec<(&'static str, i64, fn(&PromptInputs) -> Vec
         ("subagents", 500, |i| i.delegation.clone().into_iter().collect()),
         ("artifact_list", 600, |i| vec![i.artifacts.clone()]),
         ("app_context", 650, |i| if i.app_context.is_empty() { vec![] } else { vec![i.app_context.clone()] }),
+        // the bundled `seitan` plugin names it: the chat's linked rooms, while it's in one
+        ("seitan_rooms", 660, |i| if i.rooms.is_empty() { vec![] } else { vec![i.rooms.clone()] }),
         // models don't know the date, and "the latest X" needs it; last, so the rest of the
         // prompt stays the same from day to day
         ("date", 690, |_| vec![today()]),
