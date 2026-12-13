@@ -386,16 +386,28 @@ impl Engine {
                 self.config.api.filter(|_| same_url)
             }
         };
-        // The profile's request options and context window go along with its endpoint.
-        let options = r.profile.map(|(_, p)| p.config(None)).unwrap_or_default();
-        let inference = InferenceConfig {
-            base_url: effective.base_url.value.clone(),
-            model: effective.model.value.clone(),
-            api_key,
-            api,
-            params: options.params,
-            context: options.context,
+        // The profile's request options and context window go along with its endpoint. When no
+        // profile decided the endpoint (e.g. CLI `--inference-url`), keep the global engine
+        // config's params/context (`--reasoning-effort`, `--max-tokens`) for that same endpoint.
+        let same_ep = effective.base_url.value.trim().trim_end_matches('/') == self.config.base_url.trim().trim_end_matches('/')
+            && effective.model.value == self.config.model;
+        let (mut params, context) = match r.profile {
+            Some((_, p)) => {
+                let c = p.config(None);
+                (c.params, c.context)
+            }
+            None if same_ep => (self.config.params.clone(), self.config.context),
+            None => (byob_types::profile::Params::default(), None),
         };
+        if same_ep {
+            if params.effort.is_none() {
+                params.effort = self.config.params.effort;
+            }
+            if params.max_tokens.is_none() {
+                params.max_tokens = self.config.params.max_tokens;
+            }
+        }
+        let inference = InferenceConfig { base_url: effective.base_url.value.clone(), model: effective.model.value.clone(), api_key, api, params, context };
         ChatSettings { env: env_plan(&effective), inference, effective, profile: profile.map(|(_, id)| id) }
     }
 
@@ -1021,5 +1033,22 @@ mod tests {
         assert!(folder_list(Some("not/absolute")).error.is_some());
         assert!(folder_list(Some(d.path().join("file.txt").to_str().unwrap())).error.is_some());
         assert!(folder_list(Some(d.path().join("nope").to_str().unwrap())).error.is_some());
+    }
+
+    #[test]
+    fn cli_params_survive_settle_without_profile() {
+        let mut cfg = crate::EngineConfig::new(InferenceConfig {
+            base_url: "http://127.0.0.1:8000/v1".into(),
+            model: "qwen4_395".into(),
+            params: byob_types::profile::Params { effort: Some(byob_types::profile::Effort::Xhigh), max_tokens: Some(256_000), ..Default::default() },
+            ..Default::default()
+        });
+        cfg.adapt.probe = false;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let store = byob_store::Incognito::new(Box::new(byob_store::Store::open_in_memory().unwrap())).unwrap();
+        let engine = crate::Engine::new(cfg, store, tx);
+        let settled = engine.chat_settings(None, None);
+        assert_eq!(settled.inference.params.effort, Some(byob_types::profile::Effort::Xhigh));
+        assert_eq!(settled.inference.params.max_tokens, Some(256_000));
     }
 }
