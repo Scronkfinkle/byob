@@ -258,7 +258,9 @@ mail, the calendar, seitan.chat rooms, appearance, help, bench and plugin author
 demand. Until a chat needs one, the model sees one line about it; it loads one (or your
 words or an attached file do) and keeps it for the rest of the chat. A plugin of your own
 does the same with `"load": "on_demand"` in its `byob-plugin.json` (with an optional
-one-line `"summary"` and `"load_when"` words).
+one-line `"summary"` and `"load_when"` words). A model that caches the prompt on its side
+(or that doesn't find what isn't loaded) can take every plugin up front: Settings → Models →
+the model → **Load every plugin up front**.
 
 - [docs/views.md](docs/views.md): view trees, the UI plugins draw (panes, chips, cards, grids).
 - [docs/plugins-backend.md](docs/plugins-backend.md): long-lived backends (Python or Rust) and hooks.

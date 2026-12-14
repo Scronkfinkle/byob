@@ -518,3 +518,29 @@ fn the_state_note_survives_a_restart() {
     assert_eq!(system(&reqs[2]), system(&reqs[3]));
     assert!(extends(&reqs[2], &reqs[3]), "{}", prefix_report(&reqs[2], &reqs[3]));
 }
+
+/// A model set to load every plugin up front gets all their tools and instructions from the
+/// first request, and no list to load from.
+#[test]
+fn a_model_can_load_every_plugin_up_front() {
+    let mut app = App::new(vec![Reply::Text("hi")], |c| {
+        let p = byob_types::profile::Profile {
+            id: "big".into(),
+            name: "Big".into(),
+            base_url: c.inference.base_url.clone(),
+            model: c.inference.model.clone(),
+            load_all_plugins: true,
+            ..Default::default()
+        };
+        c.profiles.insert("big".into(), p);
+    });
+    app.c.send(ClientMsg::SetLevelProfile { scope: byob_protocol::ConfigScope::Global, profile: Some("big".into()) });
+    app.turn("hello");
+    let req = &app.requests()[0];
+    let (tools, prompt) = (names(req), system(req));
+    for t in ["create_sheet", "make_chart", "ui_look", "create_routine", "room_join", "byob_help", "make_tool"] {
+        assert!(tools.iter().any(|n| n == t), "{t} isn't offered: {tools:?}");
+    }
+    assert!(!tools.iter().any(|n| n == crate::lazy::TOOL) && !prompt.contains("More tools, loaded on demand"), "{prompt}");
+    assert!(prompt.contains("Spreadsheets: for a .csv") && prompt.contains("For questions about byob itself"), "{prompt}");
+}

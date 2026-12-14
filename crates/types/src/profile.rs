@@ -165,6 +165,11 @@ pub struct Profile {
     /// instead of the global setting. A workspace's or chat's own threshold still wins.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub compact_percent: Option<u8>,
+    /// Send every switched-on plugin's tools and instructions with each request, instead of
+    /// loading the on-demand ones as a chat needs them (13.30): for hosted models that cache
+    /// the prompt on their side, or a model that doesn't find what isn't loaded yet.
+    #[serde(default, deserialize_with = "lenient_or_default", skip_serializing_if = "is_false")]
+    pub load_all_plugins: bool,
     /// Request parameters, sent with every chat request made with it.
     #[serde(default, deserialize_with = "lenient_or_default", skip_serializing_if = "Params::is_empty")]
     pub params: Params,
@@ -530,6 +535,7 @@ mod tests {
         });
         let p: Profile = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(p.tool_mode, Some(ToolMode::Native));
+        assert!(!p.load_all_plugins, "on demand unless asked");
         assert_eq!((p.subagents, p.max_parallel, p.context), (true, Some(2), Some(32768)));
         assert_eq!(p.params.temperature, Some(0.7));
         assert_eq!(p.params.rest.get("min_p"), Some(&serde_json::json!(0.05)));

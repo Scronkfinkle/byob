@@ -378,6 +378,9 @@ impl ModelsUi {
             if let Some(m) = p.tool_mode {
                 line.push_str(&format!(" · tool calling: {}", m.label().to_lowercase()));
             }
+            if p.load_all_plugins {
+                line.push_str(" · every plugin up front");
+            }
             ui.label(RichText::new(line).small().color(t.text_faint)).on_hover_text(&what);
             if let Some(Tested::Done(r)) = test
                 && !r.ok
@@ -508,6 +511,11 @@ impl ModelsUi {
                     })
                     .response
                     .on_hover_text("A property of the model: when set, it beats the chat's and project's tool calling setting");
+                ui.end_row();
+                ui.label("Plugins");
+                ui.checkbox(&mut e.profile.load_all_plugins, "Load every plugin up front").on_hover_text(
+                    "Send every plugin's tools and instructions with each request. Off, plugins used now and then (spreadsheets, charts, mail…) load when a chat needs them, which keeps requests small for local servers. On suits hosted models that cache the prompt, or a model that doesn't find plugins it hasn't loaded",
+                );
                 ui.end_row();
             });
             let open = std::mem::take(&mut e.open_advanced).then_some(true);

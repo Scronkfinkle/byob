@@ -97,6 +97,16 @@ impl Catalog {
         self.0.iter().find(|p| p.tools.iter().any(|t| t == tool)).map(|p| p.id.as_str())
     }
 
+    /// `prompt` (a composition's plugin lines, with [`Self::index`] in it) as if these were
+    /// always loaded: without the list, with their instructions (a model that loads every
+    /// plugin up front, `Profile::load_all_plugins`).
+    pub fn up_front(&self, prompt: &str) -> String {
+        let index = self.index();
+        let mut parts: Vec<&str> = prompt.split("\n\n").filter(|p| index.is_empty() || *p != index).collect();
+        parts.extend(self.0.iter().map(|p| p.instructions.trim()).filter(|t| !t.is_empty()));
+        parts.into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
+    }
+
     /// The system prompt's list of them (empty without any). The same whatever is loaded.
     pub fn index(&self) -> String {
         if self.0.is_empty() {
@@ -376,6 +386,14 @@ mod tests {
         assert!(Catalog::default().index().is_empty());
         assert_eq!(c.instructions(&["sheets".into(), "nope".into()]), "Loaded tools:\nHow to use sheets.");
         assert_eq!(c.instructions(&[]), "");
+    }
+
+    #[test]
+    fn up_front_drops_the_list_and_adds_every_instruction() {
+        let c = Catalog::new(vec![plugin("sheets", &["create_sheet"]), plugin("help", &[])]);
+        let prompt = format!("Math: LaTeX.\n\nSkills: none\n\n{}", c.index());
+        assert_eq!(c.up_front(&prompt), "Math: LaTeX.\n\nSkills: none\n\nHow to use help.\n\nHow to use sheets.");
+        assert_eq!(Catalog::default().up_front("a\n\nb"), "a\n\nb");
     }
 
     #[test]

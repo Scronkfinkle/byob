@@ -2342,13 +2342,17 @@ impl Engine {
             .filter(|_| eff.subagents.value && delegate_on)
             .and_then(|ws| self.delegation_env(&settings, &llm, &plan, ws, &plugin_agents, plugin_guidance))
             .map(Arc::new);
+        // A model that loads every plugin up front: no on-demand list, all of it now.
+        let up_front = settings.profile.as_ref().and_then(|id| self.profiles.get(id)).is_some_and(|p| p.load_all_plugins);
+        let on_demand = composed.as_ref().map(|c| c.on_demand.clone()).unwrap_or_default();
+        let plugin_lines = composed.as_ref().map(|c| c.prompt.clone()).unwrap_or_default();
         let chat_prompt = ChatPrompt {
             plugin_sections: composed.as_ref().map(|c| c.sections.clone()).unwrap_or_default(),
-            plugin_lines: composed.as_ref().map(|c| c.prompt.clone()).unwrap_or_default(),
+            plugin_lines: if up_front { on_demand.up_front(&plugin_lines) } else { plugin_lines },
             delegation: delegation.as_ref().map(|env| delegate::prompt_section(&env.agents, &env.offered())),
             hooks: composed.as_ref().map_or_else(|| self.default_hooks.clone(), |c| hooks::Hooks::new(c.hooks.clone())),
             compaction: composed.as_ref().is_none_or(|c| c.hooks.iter().any(|b| b.id == compact::HOOK)),
-            on_demand: composed.as_ref().map(|c| c.on_demand.clone()).unwrap_or_default(),
+            on_demand: if up_front { lazy::Catalog::default() } else { on_demand },
         };
         self.chat_prompts.insert(chat.clone(), chat_prompt.clone());
         let compaction = self.compact_options(eff);
