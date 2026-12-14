@@ -8,7 +8,7 @@ use super::*;
 
 /// byob talking to a model without native tools (prompt-based tool calling).
 fn prompt_mode() -> World {
-    World::with(|c| c.adapt = crate::AdaptOptions { tool_mode: ToolMode::Prompt, probe: false })
+    World::with(|c| c.adapt = crate::AdaptOptions { tool_mode: ToolMode::Prompt, probe: false, ..Default::default() })
 }
 
 /// Regression: a stream that broke off after some text (llama-server's "Failed to parse tool
@@ -152,7 +152,7 @@ fn a_model_that_makes_up_its_tool_results_is_stopped_there() {
 #[test]
 fn a_call_past_the_limit_is_ignored_and_not_shown() {
     let mut w = World::with(|c| {
-        c.adapt = crate::AdaptOptions { tool_mode: ToolMode::Prompt, probe: false };
+        c.adapt = crate::AdaptOptions { tool_mode: ToolMode::Prompt, probe: false, ..Default::default() };
         c.defaults.max_tool_calls = Some(2);
     });
     w.file("a.md", "one");

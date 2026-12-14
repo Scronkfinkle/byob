@@ -45,7 +45,7 @@ pub use review::{CAP_REVIEWED, Review, ReviewDecision};
 pub use rooms::{CAP_ROOMS, LinkedRoom, RoomAction, RoomInvite};
 pub use routines::{CAP_ROUTINES, RoutineEventKind, RoutineView};
 pub use sites::{LiveView, Site, ViewDecl, ViewRef};
-pub use usage::{ChatUsage, Compaction};
+pub use usage::{ChatUsage, Compaction, EngineMetrics};
 pub use version::{PROTOCOL_MAJOR, PROTOCOL_MINOR, Welcome};
 pub use view::{View, ViewData};
 pub use workspace::{ChatEndpoint, ConfigScope, ConfigView, FolderList, NewFolder, WorkspaceSummary};

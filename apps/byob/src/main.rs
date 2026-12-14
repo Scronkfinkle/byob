@@ -134,6 +134,10 @@ struct Args {
     settings_search: Option<String>,
     window_size: Option<[f32; 2]>,
     tool_mode: byob_agent::ToolMode,
+    wv_psam: byob_agent::WvPsamMode,
+    reasoning_effort: Option<byob_types::profile::Effort>,
+    max_tokens: Option<u32>,
+    thinking_budget: Option<usize>,
     compact_at: Option<usize>,
     storage: Option<StorageKind>,
     chats_folder: Option<PathBuf>,
@@ -197,6 +201,10 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         settings_search: None,
         window_size: None,
         tool_mode: byob_agent::ToolMode::Auto,
+        wv_psam: byob_agent::WvPsamMode::from_env(),
+        reasoning_effort: None,
+        max_tokens: None,
+        thinking_budget: None,
         compact_at: None,
         storage: None,
         chats_folder: None,
@@ -272,6 +280,39 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--tool-mode" => {
                 let v = it.next().ok_or("--tool-mode needs auto, native or prompt")?;
                 args.tool_mode = byob_agent::ToolMode::parse(&v).ok_or_else(|| format!("unknown tool mode {v:?} (auto, native, prompt)"))?;
+            }
+            // Hidden: configure wv-serve p-SAM hooks and mid-stream greedy tool-call switching.
+            "--wv-psam" => {
+                let v = it.next().ok_or("--wv-psam needs auto, on or off")?;
+                args.wv_psam = byob_agent::WvPsamMode::parse(&v).ok_or_else(|| format!("unknown --wv-psam mode {v:?} (auto, on, off)"))?;
+            }
+            // Hidden: set default reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`).
+            "--reasoning-effort" => {
+                let v = it.next().ok_or("--reasoning-effort needs low, medium, high, xhigh or max")?;
+                let eff = match v.trim().to_ascii_lowercase().as_str() {
+                    "low" => byob_types::profile::Effort::Low,
+                    "medium" => byob_types::profile::Effort::Medium,
+                    "high" => byob_types::profile::Effort::High,
+                    "xhigh" => byob_types::profile::Effort::Xhigh,
+                    "max" => byob_types::profile::Effort::Max,
+                    _ => return Err(format!("unknown --reasoning-effort {v:?} (low, medium, high, xhigh, max)")),
+                };
+                args.reasoning_effort = Some(eff);
+            }
+            // Hidden: set default max completion tokens per model call.
+            "--max-tokens" => {
+                let v = it.next().ok_or("--max-tokens needs a token count")?;
+                let n: u32 = v.parse().map_err(|e| format!("bad token count {v:?}: {e}"))?;
+                if n == 0 {
+                    return Err("--max-tokens must be > 0".into());
+                }
+                args.max_tokens = Some(n);
+            }
+            // Hidden: set soft `<think>` token budget forwarded as `max_thinking_tokens` (`0` = unlimited).
+            "--thinking-budget" => {
+                let v = it.next().ok_or("--thinking-budget needs a token count")?;
+                let n: usize = v.parse().map_err(|e| format!("bad token count {v:?}: {e}"))?;
+                args.thinking_budget = (n > 0).then_some(n);
             }
             // Hidden, for testing: a low compaction threshold in tokens.
             "--compact-at" => {
@@ -472,11 +513,22 @@ fn inference_config(args: &Args, settings: &Settings, secrets: &Secrets) -> Infe
     // The saved API belongs to the saved URL; a URL from the command line decides from its host.
     let saved_url = settings.inference.base_url.as_deref().map(|u| u.trim().trim_end_matches('/'));
     let api = settings.inference.api.filter(|_| saved_url == Some(base_url.trim().trim_end_matches('/')));
+    let mut params = byob_types::profile::Params::default();
+    if let Some(eff) = args.reasoning_effort {
+        params.effort = Some(eff);
+    }
+    if let Some(n) = args.max_tokens {
+        params.max_tokens = Some(n);
+    }
+    if let Some(n) = args.thinking_budget.filter(|n| *n > 0) {
+        params.thinking_budget = Some(n);
+    }
     InferenceConfig {
         base_url,
         model: pick(&args.model, &settings.inference.model, defaults.model),
         api_key: args.api_key.clone().or_else(|| secrets.api_key.clone().filter(|k| !k.is_empty())),
         api,
+        params,
         ..Default::default()
     }
 }
@@ -603,6 +655,7 @@ fn run() -> Result<(), String> {
     config.chats_folder = storage.chats_folder;
     // Beats every settings level for this run (testing).
     config.adapt.tool_mode = args.tool_mode;
+    config.adapt.wv_psam = args.wv_psam;
     // The global level of the layered settings (tool mode, approvals, compaction,
     // subagents, instructions); workspaces and chats may override them.
     config.defaults = byob_agent::Layer { base_url: None, model: None, ..saved.settings.global_layer() };
@@ -1112,5 +1165,20 @@ mod tests {
         assert_eq!(workspace(&Args::default(), &gone).unwrap(), None);
         let bad_flag = Args { workspace: Some(dir.path().join("missing")), ..Default::default() };
         assert!(workspace(&bad_flag, &settings).is_err());
+    }
+
+    #[test]
+    fn thinking_budget_cli_flag_parses_and_wires_into_inference_config() {
+        let argv = |a: &[&str]| parse_args_from(a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().into_iter()).unwrap();
+        let a_set = argv(&["--thinking-budget", "2048"]);
+        assert_eq!(a_set.thinking_budget, Some(2048));
+        let (settings, secrets) = saved(None, None, None);
+        let cfg = inference_config(&a_set, &settings, &secrets);
+        assert_eq!(cfg.params.thinking_budget, Some(2048));
+
+        let a_zero = argv(&["--thinking-budget", "0"]);
+        assert_eq!(a_zero.thinking_budget, None);
+        let cfg_zero = inference_config(&a_zero, &settings, &secrets);
+        assert_eq!(cfg_zero.params.thinking_budget, None);
     }
 }

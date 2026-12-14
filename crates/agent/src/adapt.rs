@@ -29,6 +29,35 @@ const ANTHROPIC_CONTEXT_TOKENS: usize = 200_000;
 /// `byob_types::config`); `--tool-mode` forces it for a run.
 pub use byob_types::config::ToolMode;
 
+/// How `byob` uses `wv-serve v1.5.22+` `p-SAM` engine hooks (`X-Session-Id`,
+/// non-blocking `POST /v1/sam/seed` dual-codec seeding, `POST /v1/sam/reset`, and
+/// mid-stream `greedy_tool_calls`). Set via `--wv-psam` or `BYOB_WV_PSAM`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WvPsamMode {
+    /// Automatically enable when probing detects `wv-serve` (`>= 1.5.19` for SAM, `>= 1.5.22` for `greedy_tool_calls`).
+    #[default]
+    Auto,
+    /// Force `p-SAM` hooks and `greedy_tool_calls: true` immediately without waiting for probe completion.
+    On,
+    /// Disable all `p-SAM` hooks (`X-Session-Id`, `/v1/sam/seed`, `/v1/sam/reset`) and send `greedy_tool_calls: false` on `wv-serve` (clean A/B baseline).
+    Off,
+}
+
+impl WvPsamMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "on" | "1" | "true" => Some(Self::On),
+            "off" | "0" | "false" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn from_env() -> Self {
+        std::env::var("BYOB_WV_PSAM").ok().and_then(|v| Self::parse(&v)).unwrap_or_default()
+    }
+}
+
 /// Endpoint adaptation settings of an engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdaptOptions {
@@ -37,11 +66,13 @@ pub struct AdaptOptions {
     /// Probe endpoints in the background. Off in this crate's unit tests, whose scripted
     /// fake servers expect an exact sequence of requests.
     pub probe: bool,
+    /// `wv-serve` `p-SAM` / mid-stream greedy tool-call policy (`--wv-psam`, `BYOB_WV_PSAM`).
+    pub wv_psam: WvPsamMode,
 }
 
 impl Default for AdaptOptions {
     fn default() -> Self {
-        Self { tool_mode: ToolMode::Auto, probe: !cfg!(test) }
+        Self { tool_mode: ToolMode::Auto, probe: !cfg!(test), wv_psam: WvPsamMode::Auto }
     }
 }
 
@@ -67,6 +98,8 @@ pub struct Plan {
     pub slots: Option<u64>,
     /// Session-scoped SAM hooks are supported (`wv-serve >= 1.5.19`).
     pub sam: bool,
+    /// Per-request `"greedy_tool_calls"` override for `wv-serve >= 1.5.22` (`None` on non-`wv-serve`).
+    pub greedy_tool_calls: Option<bool>,
 }
 
 impl Plan {
@@ -276,7 +309,17 @@ impl Endpoints {
             },
         };
         let vision = if self.blind.contains(&key) { Some(false) } else { caps.and_then(|c| c.vision) };
-        Plan { key, prompt_tools, fallback, context, reserve, vision, image_quality: 0, slots: caps.and_then(|c| c.slots), sam: caps.is_some_and(|c| c.sam) }
+        let is_wv_serve = caps.is_some_and(|c| c.server == ServerKind::WvServe);
+        let (sam, greedy_tool_calls) = match self.opts.wv_psam {
+            WvPsamMode::Off => (false, is_wv_serve.then_some(false)),
+            WvPsamMode::On => (true, Some(true)),
+            WvPsamMode::Auto => {
+                let sam = caps.is_some_and(|c| c.sam);
+                let gtc = (sam && caps.is_some_and(|c| c.tool_call_greedy)).then_some(true);
+                (sam, gtc)
+            }
+        };
+        Plan { key, prompt_tools, fallback, context, reserve, vision, image_quality: 0, slots: caps.and_then(|c| c.slots), sam, greedy_tool_calls }
     }
 
     /// How many requests the endpoint runs in parallel, if its probe found out.
@@ -341,7 +384,7 @@ mod tests {
     }
 
     fn with(tools: ToolSupport, mode: ToolMode) -> Endpoints {
-        let mut e = Endpoints::new(AdaptOptions { tool_mode: mode, probe: false });
+        let mut e = Endpoints::new(AdaptOptions { tool_mode: mode, probe: false, ..Default::default() });
         let caps = Capabilities { tools, context_length: Some(8192), vision: Some(false), ..Default::default() };
         e.handle(Event::Probed { key: key(&config()), caps: Box::new(caps) });
         e
@@ -350,13 +393,21 @@ mod tests {
     #[test]
     fn plan_follows_probe_and_overrides() {
         let p = with(ToolSupport::Native, ToolMode::Auto).plan(&config());
-        assert!(!p.prompt_tools && p.fallback && !p.sam);
+        assert!(!p.prompt_tools && p.fallback && !p.sam && p.greedy_tool_calls.is_none());
         assert_eq!(server_name(ServerKind::WvServe), "wv-serve");
-        let mut e = Endpoints::new(AdaptOptions { tool_mode: ToolMode::Auto, probe: false });
-        let caps = Capabilities { server: ServerKind::WvServe, tools: ToolSupport::Native, sam: true, ..Default::default() };
-        e.handle(Event::Probed { key: key(&config()), caps: Box::new(caps) });
+        let mut e = Endpoints::new(AdaptOptions { tool_mode: ToolMode::Auto, probe: false, ..Default::default() });
+        let caps = Capabilities { server: ServerKind::WvServe, tools: ToolSupport::Native, sam: true, tool_call_greedy: true, ..Default::default() };
+        e.handle(Event::Probed { key: key(&config()), caps: Box::new(caps.clone()) });
         assert!(e.plan(&config()).sam);
+        assert_eq!(e.plan(&config()).greedy_tool_calls, Some(true));
         assert_eq!(e.info(&config()).server, "wv-serve");
+        let mut off = Endpoints::new(AdaptOptions { tool_mode: ToolMode::Auto, probe: false, wv_psam: WvPsamMode::Off });
+        off.handle(Event::Probed { key: key(&config()), caps: Box::new(caps) });
+        assert!(!off.plan(&config()).sam);
+        assert_eq!(off.plan(&config()).greedy_tool_calls, Some(false));
+        let forced_on = Endpoints::new(AdaptOptions { tool_mode: ToolMode::Auto, probe: false, wv_psam: WvPsamMode::On });
+        assert!(forced_on.plan(&config()).sam);
+        assert_eq!(forced_on.plan(&config()).greedy_tool_calls, Some(true));
         assert_eq!((p.context, p.reserve), (8192, 1024));
         assert!(with(ToolSupport::InContent, ToolMode::Auto).plan(&config()).prompt_tools);
         assert!(with(ToolSupport::Unsupported, ToolMode::Auto).plan(&config()).prompt_tools);
@@ -424,7 +475,7 @@ mod tests {
         assert_eq!(p.context, ANTHROPIC_CONTEXT_TOKENS);
         assert_eq!(Endpoints::default().info(&claude).tools, ToolsMode::Native);
         // A forced prompt mode still wins.
-        assert!(Endpoints::new(AdaptOptions { tool_mode: ToolMode::Prompt, probe: false }).plan(&claude).prompt_tools);
+        assert!(Endpoints::new(AdaptOptions { tool_mode: ToolMode::Prompt, probe: false, ..Default::default() }).plan(&claude).prompt_tools);
     }
 
     #[test]

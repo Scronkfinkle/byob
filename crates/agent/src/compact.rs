@@ -401,7 +401,7 @@ pub fn summarize(
     let started = Instant::now();
     let (mut content, mut reasoning) = (0usize, 0usize);
     let mut overthought = false;
-    let hint = byob_llm::StreamHint { slot: None, session };
+    let hint = byob_llm::StreamHint { slot: None, session, ..Default::default() };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let until = byob_llm::StopWhen { cancel, also: Some(&stop), deadline: started.checked_add(SUMMARY_TIMEOUT) };
         llm.stream_chat_with_hint_until(&request, &[], hint, until, |ev| {
@@ -550,6 +550,8 @@ pub struct Tally {
     pub agent_prompt: u64,
     pub agent_completion: u64,
     pub agent_calls: u64,
+    /// Live `wv-serve` engine telemetry for this chat.
+    pub engine: Option<byob_protocol::EngineMetrics>,
 }
 
 impl Tally {
@@ -606,6 +608,29 @@ impl Tally {
         self.prompt_tokens = self.prompt_tokens.saturating_add(prompt);
         self.completion_tokens = self.completion_tokens.saturating_add(completion);
         self.model_calls = self.model_calls.saturating_add(1);
+    }
+
+    /// Fold one model call's live `wv-serve` metrics sample into the chat's running summary.
+    pub fn merge_engine(&mut self, sample: byob_protocol::EngineMetrics) {
+        let cur = self.engine.get_or_insert_with(byob_protocol::EngineMetrics::default);
+        if sample.last_decode_tps_x10 > 0 {
+            cur.last_decode_tps_x10 = sample.last_decode_tps_x10;
+            cur.peak_decode_tps_x10 = cur.peak_decode_tps_x10.max(sample.last_decode_tps_x10);
+        }
+        if sample.last_prefill_tps > 0 {
+            cur.last_prefill_tps = sample.last_prefill_tps;
+        }
+        if sample.last_ttft_ms > 0 {
+            cur.last_ttft_ms = sample.last_ttft_ms;
+        }
+        if sample.last_al_x100 > 0 {
+            cur.last_al_x100 = sample.last_al_x100;
+        }
+        cur.last_prefix_hit = sample.last_prefix_hit;
+        cur.psam_flips = cur.psam_flips.saturating_add(sample.psam_flips);
+        cur.prefix_cache_hits = cur.prefix_cache_hits.saturating_add(sample.prefix_cache_hits);
+        cur.sam_seeds = sample.sam_seeds;
+        cur.sam_seeded_tokens = sample.sam_seeded_tokens;
     }
 }
 
@@ -693,14 +718,14 @@ impl crate::hooks::NativeHook for CompactionHook {
         if after >= before {
             // A summary longer than what it replaces: keep the messages, stop trying.
             st.failed = true;
-            (ctx.emit)(TurnEvent::Usage { id, prompt, completion, context: to_u64(before), estimated: true });
+            (ctx.emit)(TurnEvent::Usage { id, prompt, completion, context: to_u64(before), estimated: true, engine: None });
             let text = "The conversation summary came out longer than the conversation; older messages were shortened instead.".to_owned();
             (ctx.emit)(TurnEvent::Notice { id, text });
             return Flow::Continue;
         }
         *ctx.messages = messages;
         st.compacted_to = after;
-        (ctx.emit)(TurnEvent::Usage { id, prompt, completion, context: to_u64(after), estimated: true });
+        (ctx.emit)(TurnEvent::Usage { id, prompt, completion, context: to_u64(after), estimated: true, engine: None });
         let made = Compacted {
             through,
             summary: summary.text,
@@ -730,6 +755,7 @@ mod tests {
             image_quality: 0,
             slots: None,
             sam: false,
+            greedy_tool_calls: None,
         }
     }
 

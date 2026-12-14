@@ -109,6 +109,9 @@ pub struct Params {
     /// Most tokens of one reply (Anthropic: replaces byob's 64000, thinking included).
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+    /// Soft `<think>` token budget (`0` / unset = unlimited; forwarded as `max_thinking_tokens` on OpenAI chat-completions).
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub thinking_budget: Option<usize>,
     /// Anthropic only: `output_config.effort`; unset is the API's default.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,

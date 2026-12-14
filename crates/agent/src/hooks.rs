@@ -880,6 +880,7 @@ mod tests {
             image_quality: 0,
             slots: None,
             sam: false,
+            greedy_tool_calls: None,
         };
         let (mut messages, mut specs, mut usage, mut calls, mut state) =
             (vec![ChatMessage::system("s"), ChatMessage::user("u")], Vec::new(), Usage::default(), 0, BTreeMap::new());
@@ -953,6 +954,7 @@ mod tests {
             image_quality: 0,
             slots: None,
             sam: false,
+            greedy_tool_calls: None,
         };
         let original = vec![
             ChatMessage::system("s"),

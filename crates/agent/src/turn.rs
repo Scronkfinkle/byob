@@ -154,6 +154,7 @@ pub enum TurnEvent {
         completion: u64,
         context: u64,
         estimated: bool,
+        engine: Option<byob_protocol::EngineMetrics>,
     },
     /// A compaction started (`true`) or ended in entry `id`'s turn.
     Compacting {
@@ -280,6 +281,8 @@ pub struct Setup {
     /// A child turn shares its parent's ledger of calls the reviewer denied. `None`: a new
     /// one.
     pub review_denied: Option<crate::review::Denied>,
+    /// Asynchronous `wv-serve` `p-SAM` seed/reset worker (`None` for child subagents).
+    pub(crate) sam: Option<crate::sam_worker::SamHandle>,
 }
 
 /// A turn's tools, swappable between rounds (never during a call: a round works on the
@@ -469,6 +472,11 @@ struct Turn {
     /// Calls the reviewer denied since the user's latest message, and why, by `name:args`:
     /// not put to it again. A child turn shares its parent's.
     review_denied: crate::review::Denied,
+    /// True after async `sam.seed(...)` calls were enqueued this round and need a brief
+    /// barrier before the next model request so `p-SAM` sees the newly read/edited files.
+    sam_pending: bool,
+    /// Last `wv-serve /health` counter snapshot in this turn, for live per-round deltas.
+    last_wv_health: Option<byob_llm::WvHealthCounters>,
 }
 
 /// A call that passed the checks and the gate, about to run.
@@ -561,6 +569,8 @@ impl Turn {
             called: Vec::new(),
             review_denied: review_denied.unwrap_or_default(),
             tool_images: Default::default(),
+            sam_pending: false,
+            last_wv_health: None,
         }
     }
 
@@ -941,7 +951,18 @@ impl Turn {
         let child = self.s.child;
         let slot = self.s.slot.as_ref().map(SlotLease::id);
         let session = (self.s.plan.sam && self.s.child.is_none()).then_some(self.s.chat.as_str());
-        let hint = byob_llm::StreamHint { slot, session };
+        if self.sam_pending {
+            self.sam_pending = false;
+            if let Some(sam) = &self.s.sam {
+                sam.flush(Duration::from_millis(250));
+            }
+        }
+        let greedy_tool_calls = if self.s.child.is_none() { self.s.plan.greedy_tool_calls } else { None };
+        let hint = byob_llm::StreamHint { slot, session, greedy_tool_calls };
+        let track_wv_health = self.s.child.is_none() && (self.s.plan.sam || self.s.plan.greedy_tool_calls.is_some());
+        if track_wv_health && self.last_wv_health.is_none() {
+            self.last_wv_health = self.s.llm.wv_health_counters();
+        }
         let streamed = &mut self.content;
         // Set when the model runs on into results it made up: the reply ends there.
         let made_up = AtomicBool::new(false);
@@ -995,8 +1016,70 @@ impl Turn {
         };
         self.add_usage(prompt_tokens, completion);
         self.context_tokens = context;
-        self.emit(TurnEvent::Usage { id, prompt: prompt_tokens, completion, context, estimated });
+        let engine_sample = self.collect_engine_metrics(out.timings, prompt_tokens, track_wv_health);
+        if let Some(tim) = out.timings {
+            log::debug!(
+                "wv-serve timings (chat={} call={}): tok/s={:?} decode_tok/s={:?} ttft_ms={:?} mean_tau={:?}",
+                self.s.chat,
+                self.model_calls,
+                tim.tok_per_s,
+                tim.decode_tok_per_s,
+                tim.ttft_ms,
+                tim.mean_tau,
+            );
+        }
+        self.emit(TurnEvent::Usage { id, prompt: prompt_tokens, completion, context, estimated, engine: engine_sample });
         Ok(out)
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+    fn collect_engine_metrics(
+        &mut self,
+        timings: Option<byob_llm::Timings>,
+        prompt_tokens: u64,
+        track_wv_health: bool,
+    ) -> Option<byob_protocol::EngineMetrics> {
+        let after_health = if track_wv_health { self.s.llm.wv_health_counters() } else { None };
+        if timings.is_none() && after_health.is_none() {
+            return None;
+        }
+        let (d_rounds, d_acc, d_flips, d_hits) = match (self.last_wv_health, after_health) {
+            (Some(h0), Some(h1)) => (
+                h1.spec_rounds.saturating_sub(h0.spec_rounds),
+                h1.spec_accepted.saturating_sub(h0.spec_accepted),
+                h1.tool_call_greedy_flips.saturating_sub(h0.tool_call_greedy_flips),
+                h1.prefix_cache_hits.saturating_sub(h0.prefix_cache_hits),
+            ),
+            _ => (0, 0, 0, 0),
+        };
+        if let Some(h1) = after_health {
+            self.last_wv_health = Some(h1);
+        }
+        let dec = timings.and_then(|t| t.decode_tok_per_s.or(t.tok_per_s)).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+        let ttft_ms = timings.and_then(|t| t.ttft_ms).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+        let al = timings
+            .and_then(|t| t.mean_tau)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or_else(|| if d_rounds > 0 { d_acc as f64 / d_rounds as f64 } else { 0.0 });
+        let last_prefix_hit = d_hits > 0;
+        let last_prefill_tps = if !last_prefix_hit && ttft_ms >= 1.0 && prompt_tokens > 0 {
+            ((prompt_tokens as f64) / (ttft_ms / 1000.0)).clamp(0.0, f64::from(u32::MAX)).round() as u32
+        } else {
+            0
+        };
+        let (sam_seeds, sam_seeded_tokens) = self.s.sam.as_ref().map_or((0, 0), crate::sam_worker::SamHandle::stats);
+        Some(byob_protocol::EngineMetrics {
+            last_decode_tps_x10: (dec * 10.0).clamp(0.0, f64::from(u32::MAX)).round() as u32,
+            peak_decode_tps_x10: (dec * 10.0).clamp(0.0, f64::from(u32::MAX)).round() as u32,
+            last_prefill_tps,
+            last_ttft_ms: ttft_ms.clamp(0.0, f64::from(u32::MAX)).round() as u32,
+            last_al_x100: (al * 100.0).clamp(0.0, f64::from(u32::MAX)).round() as u32,
+            last_prefix_hit,
+            psam_flips: d_flips,
+            sam_seeds,
+            sam_seeded_tokens,
+            prefix_cache_hits: d_hits,
+        })
     }
 
     /// The reply ended early (the model's output limit, a content filter): say `why` after
@@ -1303,7 +1386,7 @@ impl Turn {
         if output.failed && !text.starts_with("Error") {
             text.insert_str(0, "Error: ");
         } else if !output.failed {
-            self.seed_sam(&output.changes, &text);
+            self.seed_sam(&name, &args, &output.changes, &text);
         }
         if !showed_images {
             // Looking at an image again is allowed (it may have left the context).
@@ -1318,24 +1401,46 @@ impl Turn {
         (self.s.plan.sam && self.s.child.is_none()).then_some(self.s.chat.as_str())
     }
 
-    /// Best-effort warm-seeding of wv-serve's session SAM from created/modified files or
-    /// substantive tool output. Failures are ignored so SAM never disrupts a turn.
-    fn seed_sam(&self, changes: &[byob_tools::FileChange], text: &str) {
-        let Some(session) = self.sam_session() else { return };
+    /// Best-effort asynchronous warm-seeding of `wv-serve`'s session `p-SAM` from read,
+    /// created, modified, or moved workspace files (capped at `<= 32 KiB` per file so
+    /// dual-codec seeding stays within SAM's rolling capacity). Failures never disrupt a turn.
+    fn seed_sam(&mut self, tool_name: &str, args: &Value, changes: &[byob_tools::FileChange], text: &str) {
+        let Some(session) = self.sam_session().map(str::to_owned) else { return };
         let mut seeded_file = false;
+        let mut dispatch = |content: String| {
+            if let Some(sam) = &self.s.sam {
+                if sam.seed(self.s.llm.clone(), session.clone(), content, false) {
+                    self.sam_pending = true;
+                }
+            } else {
+                let _ = self.s.llm.sam_seed(&session, &content, false);
+            }
+        };
         for change in changes.iter().take(4) {
             let path = match change {
-                byob_tools::FileChange::Created(p) | byob_tools::FileChange::Modified(p) => p,
-                byob_tools::FileChange::Deleted(_) | byob_tools::FileChange::Moved { .. } => continue,
+                byob_tools::FileChange::Created(p) | byob_tools::FileChange::Modified(p) | byob_tools::FileChange::Moved { to: p, .. } => p,
+                byob_tools::FileChange::Deleted(_) => continue,
             };
             if let Some(content) = read_sam_seed_file(path) {
-                let _ = self.s.llm.sam_seed(session, &content, false);
+                dispatch(content);
                 seeded_file = true;
             }
         }
+        // `read_file` returns no `FileChange`, and its tool output is capped/annotated at 16 KiB;
+        // seed the clean <= 32 KiB file directly from disk so dual-codec JSON-escaped & Baker
+        // identifier matches stay 100% intact.
+        if !seeded_file
+            && tool_name == "read_file"
+            && let Some(rel) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty())
+            && let Ok(resolved) = byob_tools::sandbox::resolve_follow(&self.s.workspace, rel)
+            && let Some(content) = read_sam_seed_file(&resolved.abs)
+        {
+            dispatch(content);
+            seeded_file = true;
+        }
         if !seeded_file && text.len() >= 64 {
             let body = if text.starts_with("File: ") { text.split_once("\n---\n").map_or(text, |(_, b)| b) } else { text };
-            let _ = self.s.llm.sam_seed(session, body, false);
+            dispatch(body.to_owned());
         }
     }
 
@@ -1950,10 +2055,10 @@ fn display_change(c: &byob_tools::FileChange, workspace: &Path) -> FileChange {
     }
 }
 
-/// Read up to 128 KiB of UTF-8 text from a workspace file for best-effort SAM seeding.
+/// Read up to 32 KiB of UTF-8 text from a workspace file for best-effort `p-SAM` seeding.
 fn read_sam_seed_file(path: &Path) -> Option<String> {
     use std::io::Read as _;
-    const MAX_BYTES: u64 = 128 * 1024;
+    const MAX_BYTES: u64 = 32 * 1024;
     let file = std::fs::File::open(path).ok()?;
     let mut buf = Vec::new();
     file.take(MAX_BYTES).read_to_end(&mut buf).ok()?;

@@ -401,7 +401,7 @@ fn ask_title(llm: &byob_llm::Client, messages: &[ChatMessage], session: Option<&
     let cancel = AtomicBool::new(false);
     let started = Instant::now();
     let (mut content, mut reasoning) = (0usize, 0usize);
-    let hint = byob_llm::StreamHint { slot: None, session };
+    let hint = byob_llm::StreamHint { slot: None, session, ..Default::default() };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let until = byob_llm::StopWhen { cancel: &cancel, also: None, deadline: started.checked_add(TITLE_TIMEOUT) };
         llm.stream_chat_with_hint_until(messages, &[], hint, until, |ev| {

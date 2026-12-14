@@ -85,6 +85,7 @@ mod room_tools;
 mod rooms;
 mod routine_tools;
 pub mod routines;
+mod sam_worker;
 #[cfg(test)]
 mod scenarios;
 mod slot_leases;
@@ -113,7 +114,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use adapt::{AdaptOptions, ToolMode};
+pub use adapt::{AdaptOptions, ToolMode, WvPsamMode};
 pub use byob_plugins::AgentDef;
 use byob_protocol::{
     ApprovalAnswer, Artifact, ArtifactRef, ChatCursor, ChatSummary, ClientMsg, Connection, DelegationState, EngineState, Entry, EntryRole, Link, MediaRef,
@@ -782,6 +783,8 @@ struct Engine {
     messaging: messaging::Messaging,
     /// See [`EngineConfig::review_timeout`].
     review_timeout: Duration,
+    /// Lazy non-blocking background worker for `wv-serve` persistent `p-SAM` seed/reset calls.
+    sam: sam_worker::SamHandle,
 }
 
 fn run(mut engine: Engine, rx: Receiver<Input>) {
@@ -942,6 +945,7 @@ impl Engine {
             room_inbox: BTreeMap::new(),
             messaging,
             review_timeout: config.review_timeout,
+            sam: sam_worker::SamHandle::new(),
         };
         engine.rebuild_models();
         engine.check_link();
@@ -1173,6 +1177,7 @@ impl Engine {
             log::info!("{} is a workspace now", chat.workspace.display());
         }
         self.broadcast_workspaces();
+        self.reset_sam_if_idle(&chat.id);
         Ok(chat.id)
     }
 
@@ -1195,7 +1200,20 @@ impl Engine {
         };
         self.live.insert(chat.id.clone(), live);
         self.broadcast(ServerMsg::ChatUpdated(self.chat_summary(&chat)));
+        self.reset_sam_if_idle(&chat.id);
         Ok(chat.id)
+    }
+
+    /// Fire a non-blocking `POST /v1/sam/reset` when starting a new chat with no other turn in flight.
+    fn reset_sam_if_idle(&mut self, chat: &str) {
+        if !self.turns.is_empty() {
+            return;
+        }
+        let settings = self.chat_settings(Some(chat), None);
+        let Ok(llm) = self.llm_for(&settings.inference) else { return };
+        if self.endpoints.plan(llm.config()).sam {
+            self.sam.reset(llm);
+        }
     }
 
     /// Tell every client about a chat's new title, pin, activity or busy state.
@@ -2470,6 +2488,7 @@ impl Engine {
             steer: Some(steer),
             review_parent: None,
             review_denied: None,
+            sam: Some(self.sam.clone()),
         };
         if let Err(e) = turn::spawn(setup) {
             self.handle_turn(turn::TurnEvent::Finished { id: reply, error: Some(format!("could not start turn: {e}")), stats: None });
@@ -2505,11 +2524,14 @@ impl Engine {
             }
             turn::TurnEvent::Undo { id, ops, complete } => self.add_undo(id, ops, complete),
             turn::TurnEvent::Finished { id, error, stats } => self.finish_turn(id, error, stats),
-            turn::TurnEvent::Usage { id, prompt, completion, context, estimated } => {
+            turn::TurnEvent::Usage { id, prompt, completion, context, estimated, engine } => {
                 let Some(chat) = self.turns.get(&id).map(|t| t.chat.clone()) else { return };
                 if let Some(live) = self.live.get_mut(&chat) {
                     live.tally.call(prompt, completion);
                     live.tally.context = Some((context, estimated));
+                    if let Some(m) = engine {
+                        live.tally.merge_engine(m);
+                    }
                 }
                 self.send_usage(&chat);
             }
@@ -2754,6 +2776,7 @@ impl Engine {
             agent_prompt_tokens: t.agent_prompt,
             agent_completion_tokens: t.agent_completion,
             agent_calls: t.agent_calls,
+            engine: t.engine.clone(),
         })
     }
 

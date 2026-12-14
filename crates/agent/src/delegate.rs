@@ -704,6 +704,7 @@ fn run(job: Job, l: &Launch, step: &mut Step, (slots, leases): (&Arc<Slots>, &Ar
         steer: None,
         review_parent: Some(l.review_parent.clone()),
         review_denied: Some(Arc::clone(&l.review_denied)),
+        sam: None,
     };
     let out = turn::run_child(setup);
     done.store(true, Ordering::Relaxed);
@@ -884,6 +885,7 @@ mod tests {
             image_quality: 85,
             slots: None,
             sam: false,
+            greedy_tool_calls: None,
         }
     }
 

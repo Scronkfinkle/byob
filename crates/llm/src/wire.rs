@@ -204,6 +204,20 @@ pub struct Usage {
     pub completion_tokens: u64,
 }
 
+/// Optional server-side decode/speculative timing summary reported on the final chunk
+/// (e.g. `wv-serve` `"timings"`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+pub struct Timings {
+    #[serde(default)]
+    pub tok_per_s: Option<f64>,
+    #[serde(default)]
+    pub decode_tok_per_s: Option<f64>,
+    #[serde(default)]
+    pub ttft_ms: Option<f64>,
+    #[serde(default)]
+    pub mean_tau: Option<f64>,
+}
+
 #[derive(Serialize)]
 pub struct ChatRequest<'a> {
     model: &'a str,
@@ -252,6 +266,7 @@ pub struct Chunk {
     pub tool_calls: Vec<ToolCallDelta>,
     pub finish_reason: Option<String>,
     pub usage: Option<Usage>,
+    pub timings: Option<Timings>,
 }
 
 fn str_at(v: &Value, key: &str) -> Option<String> {
@@ -264,7 +279,11 @@ impl Chunk {
         if let Some(err) = v.get("error") {
             return Err(error_from_value(err));
         }
-        let mut chunk = Chunk { usage: v.get("usage").and_then(|u| serde_json::from_value(u.clone()).ok()), ..Default::default() };
+        let mut chunk = Chunk {
+            usage: v.get("usage").and_then(|u| serde_json::from_value(u.clone()).ok()),
+            timings: v.get("timings").and_then(|t| serde_json::from_value(t.clone()).ok()),
+            ..Default::default()
+        };
         let Some(choice) = v.get("choices").and_then(|c| c.get(0)) else { return Ok(chunk) };
         chunk.finish_reason = str_at(choice, "finish_reason");
         let Some(delta) = choice.get("delta") else { return Ok(chunk) };
