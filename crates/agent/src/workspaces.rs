@@ -973,6 +973,7 @@ pub(crate) fn prompt_inputs(
         artifacts: crate::artifact::prompt_list(types, &live.artifacts),
         app_context: crate::web::context_section(&live.app_context),
         rooms,
+        loaded: cp.on_demand.instructions(&cp.on_demand.loaded_from(&live.entries, |e| live.sent.get(&e.id).and_then(|s| s.text.clone()))),
     }
 }
 

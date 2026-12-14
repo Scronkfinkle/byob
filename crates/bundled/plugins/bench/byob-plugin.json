@@ -4,6 +4,9 @@
   "version": "1.0.0",
   "description": "Token throughput of the model a chat runs on: the bench tool and /bench measure generation and prompt speed and time to first token at each concurrency up to the server's slots, for several prompt sizes, and chart them. The model interprets the numbers; /bench shows them without it.",
   "icon": "gauge",
+  "load": "on_demand",
+  "summary": "measure the model server's speed (tokens per second, prompt processing, time to first token) and chart it",
+  "load_when": ["benchmark", "tokens per second", "throughput"],
   "tools": [
     { "native": "bench" }
   ],

@@ -54,6 +54,7 @@ pub mod hooks;
 mod hooks_tests;
 mod incognito;
 pub mod layout;
+mod lazy;
 mod limits;
 mod live_views;
 pub mod look;
@@ -69,6 +70,8 @@ mod plugins;
 #[cfg(test)]
 mod profile_tests;
 mod profiles;
+#[cfg(test)]
+mod prompt_budget_tests;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
@@ -652,6 +655,8 @@ struct ChatPrompt {
     hooks: hooks::Hooks,
     /// Its plugins left the compaction hook on.
     compaction: bool,
+    /// Its on-demand plugins (see [`lazy`]).
+    on_demand: lazy::Catalog,
 }
 
 struct Engine {
@@ -2342,6 +2347,7 @@ impl Engine {
             delegation: delegation.as_ref().map(|env| delegate::prompt_section(&env.agents, &env.offered())),
             hooks: composed.as_ref().map_or_else(|| self.default_hooks.clone(), |c| hooks::Hooks::new(c.hooks.clone())),
             compaction: composed.as_ref().is_none_or(|c| c.hooks.iter().any(|b| b.id == compact::HOOK)),
+            on_demand: composed.as_ref().map(|c| c.on_demand.clone()).unwrap_or_default(),
         };
         self.chat_prompts.insert(chat.clone(), chat_prompt.clone());
         let compaction = self.compact_options(eff);
@@ -2374,16 +2380,35 @@ impl Engine {
             name: bench::TOOL.into(),
             arguments: args.to_string(),
         });
+        let rooms_prompt = self.rooms.prompt(&chat);
+        // On-demand plugins: what the chat loaded before, then what this message calls for
+        // (its words, its files; a chat in a room has the room tools).
+        let lazy = (!chat_prompt.on_demand.is_empty()).then(|| {
+            let catalog = chat_prompt.on_demand.clone();
+            let mut ids = self.live.get(&chat).map(|l| catalog.loaded_from(&l.entries, |e| l.sent.get(&e.id).and_then(|s| s.text.clone()))).unwrap_or_default();
+            for id in catalog.triggered(&model_text, &attached) {
+                catalog.add(&mut ids, &id);
+            }
+            if let Some(id) = catalog.owner(room_tools::POST).filter(|_| !rooms_prompt.is_empty()).map(str::to_owned) {
+                catalog.add(&mut ids, &id);
+            }
+            lazy::Loaded::new(catalog, ids)
+        });
+        if let Some(l) = &lazy {
+            extra.push(Arc::new(lazy::LoadTools(Arc::clone(l))));
+        }
         for t in &extra {
             turn_tools.register(Arc::clone(t));
         }
         let tool_set = turn::ToolSet::new(turn_tools);
-        let rooms_prompt = self.rooms.prompt(&chat);
         let (mut history, ids, prior, workspace, first, inputs) = {
             let types = self.artifact_types.clone();
             let base = self.system_prompt.clone();
             let live = self.live(&chat)?;
-            let inputs = workspaces::prompt_inputs(&base, &chat, eff, live, &chat_prompt, &types, rooms_prompt);
+            let mut inputs = workspaces::prompt_inputs(&base, &chat, eff, live, &chat_prompt, &types, rooms_prompt);
+            if let Some(l) = &lazy {
+                inputs.loaded = l.catalog.instructions(&l.ids());
+            }
             let system_prompt = chat_prompt.hooks.native_prompt(&inputs);
             let (history, ids) = compact::history(&live.entries, latest(live), &live.sent, Some(&model_text), &system_prompt);
             let prior = live.entries.last().map_or(0, |e| e.id);
@@ -2470,6 +2495,7 @@ impl Engine {
             steer: Some(steer),
             review_parent: None,
             review_denied: None,
+            lazy,
         };
         if let Err(e) = turn::spawn(setup) {
             self.handle_turn(turn::TurnEvent::Finished { id: reply, error: Some(format!("could not start turn: {e}")), stats: None });
@@ -2730,8 +2756,12 @@ impl Engine {
                     &self.artifact_types,
                     self.rooms.prompt(chat),
                 ));
+                let live = self.live.get(chat)?;
+                // On-demand plugins' tools count once loaded.
+                let loaded = chat_prompt.on_demand.loaded_from(&live.entries, |e| live.sent.get(&e.id).and_then(|s| s.text.clone()));
+                let specs = chat_prompt.on_demand.specs(turn::specs(&self.tools), &loaded);
                 let messages = self.sent_history(chat, &prompt, settings.effective.image_quality.value)?;
-                (u64::try_from(plan.raw_tokens(&messages, &turn::specs(&self.tools))).unwrap_or(u64::MAX), true)
+                (u64::try_from(plan.raw_tokens(&messages, &specs)).unwrap_or(u64::MAX), true)
             }
         };
         let live = self.live.get(chat)?;

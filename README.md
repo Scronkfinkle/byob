@@ -281,6 +281,13 @@ Settings → Plugins lists what the chat in view can use. Any bundled plugin can
 own plugins and edited (**Fork to edit**), or just ask byob to change or write one: it has
 authoring tools, and a broken plugin's errors come back to the model so it can fix it.
 
+Plugins you use now and then don't weigh on every request: spreadsheets, charts, routines,
+mail, the calendar, seitan.chat rooms, appearance, help, bench and plugin authoring load on
+demand. Until a chat needs one, the model sees one line about it; it loads one (or your
+words or an attached file do) and keeps it for the rest of the chat. A plugin of your own
+does the same with `"load": "on_demand"` in its `byob-plugin.json` (with an optional
+one-line `"summary"` and `"load_when"` words).
+
 - [docs/views.md](docs/views.md): view trees, the UI plugins draw (panes, chips, cards, grids).
 - [docs/plugins-backend.md](docs/plugins-backend.md): long-lived backends (Python or Rust) and hooks.
 - [docs/environments.md](docs/environments.md): where commands run, and adding your own.

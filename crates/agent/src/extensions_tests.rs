@@ -121,7 +121,7 @@ pub(crate) fn system(req: &Value) -> String {
 }
 
 /// A plugin folder with one Python tool `tool` that prints `out` (a Python expression).
-fn write_plugin(root: &Path, id: &str, tool: &str, out: &str, extra: Value) -> PathBuf {
+pub(crate) fn write_plugin(root: &Path, id: &str, tool: &str, out: &str, extra: Value) -> PathBuf {
     let dir = root.join(id);
     fs::create_dir_all(dir.join("tools")).unwrap();
     let mut m = json!({

@@ -313,8 +313,15 @@ impl Engine {
             c.tools.remove(name);
         }
         let owned: Vec<String> = c.owners.iter().filter(|(_, o)| o.plugin == MEMORY_PLUGIN).map(|(n, _)| n.clone()).collect();
-        for name in owned {
-            c.tools.remove(&name);
+        for name in &owned {
+            c.tools.remove(name);
+        }
+        // On-demand plugins list only what is left (routines go altogether).
+        let on_demand = c.on_demand.without(|t| OFF.contains(&t) || owned.iter().any(|o| o == t));
+        if on_demand != c.on_demand {
+            let (old, new) = (c.on_demand.index(), on_demand.index());
+            c.prompt = c.prompt.replace(&old, &new).trim().to_owned();
+            c.on_demand = on_demand;
         }
         c.hooks.retain(|b| matches!(b.run, crate::hooks::Runner::Native(_)));
     }

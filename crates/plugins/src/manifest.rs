@@ -20,6 +20,24 @@ pub const OLD_MANIFEST: &str = "hob-plugin.json";
 /// Prompt length caps (characters), as in hob: built-in plugins carry longer how-tos.
 const PROMPT_MAX: usize = 600;
 const PROMPT_MAX_BUILTIN: usize = 1500;
+/// An on-demand plugin's prompt costs nothing until it's loaded: it may be longer.
+const PROMPT_MAX_ON_DEMAND: usize = 4000;
+/// Longest `summary` (characters) and most `load_when` phrases.
+const SUMMARY_MAX: usize = 200;
+const MAX_LOAD_WHEN: usize = 16;
+
+/// When a switched-on plugin's prompt line, `system_prompt` section and tools' schemas go to
+/// the model (`load`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Load {
+    /// In every request (the default).
+    #[default]
+    Always,
+    /// Listed in one line of the system prompt until the model (or a `load_when` phrase, or
+    /// a file of one of its types) loads it for the chat; from then on all of it.
+    OnDemand,
+}
 
 /// A checked plugin manifest with defaults filled in.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -73,6 +91,28 @@ pub struct Manifest {
     /// Ways byob reaches the user outside the app that its backend provides (`channels`),
     /// see [`ManifestChannel`].
     pub channels: Vec<ManifestChannel>,
+    /// When its prompt and tools go to the model (`load`: `"always"` or `"on_demand"`).
+    pub load: Load,
+    /// What it's for in one line, for the system prompt's list of on-demand plugins
+    /// (`summary`; the description's first sentence when left out).
+    pub summary: Option<String>,
+    /// Words or phrases in the user's message that load an on-demand plugin before the
+    /// turn's first request (`load_when`; matched whole-word, ignoring case).
+    pub load_when: Vec<String>,
+}
+
+impl Manifest {
+    /// The line the on-demand list shows: `summary`, else the description's first sentence.
+    pub fn summary_line(&self) -> String {
+        let text = self.summary.as_deref().filter(|s| !s.is_empty()).unwrap_or(&self.description);
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let first = match flat.find(". ").or_else(|| flat.find(": ")) {
+            Some(i) if self.summary.is_none() => flat.get(..i).unwrap_or(&flat).to_owned(),
+            _ => flat.trim_end_matches('.').to_owned(),
+        };
+        let first = if first.is_empty() { self.name.clone() } else { first };
+        truncate_chars(&first, SUMMARY_MAX)
+    }
 }
 
 /// Most channels one plugin declares.
@@ -576,9 +616,28 @@ fn parse(raw: &Value, builtin: bool) -> R<Manifest> {
         })
         .collect::<R<Vec<_>>>()?;
     let network = r.get("permissions").and_then(Value::as_object).and_then(|p| p.get("network")) == Some(&Value::Bool(true));
+    let load = match r.get("load") {
+        None | Some(Value::Null) => Load::Always,
+        Some(Value::String(s)) if s == "always" => Load::Always,
+        Some(Value::String(s)) if s == "on_demand" => Load::OnDemand,
+        Some(_) => return Err("load must be \"always\" or \"on_demand\"".into()),
+    };
+    let summary = opt_str(r.get("summary"), "summary")?.filter(|s| !s.is_empty()).map(|s| truncate_chars(&s, SUMMARY_MAX));
+    let load_when = list(r.get("load_when"), "load_when")?
+        .iter()
+        .take(MAX_LOAD_WHEN)
+        .map(|w| {
+            w.as_str().map(|w| truncate_chars(w.trim(), 64)).filter(|w| !w.is_empty()).ok_or_else(|| "load_when must be a list of words or phrases".to_owned())
+        })
+        .collect::<R<Vec<_>>>()?;
+    let prompt_max = match (load, builtin) {
+        (Load::OnDemand, _) => PROMPT_MAX_ON_DEMAND,
+        (Load::Always, true) => PROMPT_MAX_BUILTIN,
+        (Load::Always, false) => PROMPT_MAX,
+    };
     let prompt = match r.get("prompt") {
         None => None,
-        p => Some(truncate_chars(&req_str(p, "prompt")?, if builtin { PROMPT_MAX_BUILTIN } else { PROMPT_MAX })),
+        p => Some(truncate_chars(&req_str(p, "prompt")?, prompt_max)),
     };
     let platforms = r.get("platforms").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect());
     let author = match r.get("author") {
@@ -642,6 +701,9 @@ fn parse(raw: &Value, builtin: bool) -> R<Manifest> {
         hooks,
         environments: parse_environments(r.get("environments"))?,
         channels: parse_channels(r.get("channels"), backend_some)?,
+        load,
+        summary,
+        load_when,
     })
 }
 
@@ -1351,6 +1413,26 @@ mod tests {
         assert_eq!(m.provides.as_deref(), Some("spreadsheets"));
         let m = parse_user(json!({"id": "a", "name": "x"})).unwrap();
         assert!(m.on_by_default && m.provides.is_none());
+    }
+
+    #[test]
+    fn load_on_demand_with_a_summary_and_phrases() {
+        let m = parse_user(json!({"id": "a", "name": "x", "description": "Does things. Many of them."})).unwrap();
+        assert_eq!((m.load, m.summary_line().as_str(), m.load_when.len()), (Load::Always, "Does things", 0));
+        let long = "y".repeat(3000);
+        let m = parse_user(json!({"id": "a", "name": "x", "load": "on_demand", "summary": "  Spreadsheets with formulas.  ",
+            "load_when": ["spreadsheet", " .xlsx "], "prompt": long}))
+        .unwrap();
+        assert_eq!(m.load, Load::OnDemand);
+        assert_eq!(m.summary_line(), "Spreadsheets with formulas");
+        assert_eq!(m.load_when, ["spreadsheet", ".xlsx"]);
+        assert_eq!(m.prompt.unwrap().len(), 3000, "an on-demand prompt may be longer: it costs nothing until loaded");
+        assert_eq!(parse_user(json!({"id": "a", "name": "x", "load": "lazy"})).unwrap_err(), "byob-plugin.json: load must be \"always\" or \"on_demand\"");
+        assert_eq!(
+            parse_user(json!({"id": "a", "name": "x", "load_when": [1]})).unwrap_err(),
+            "byob-plugin.json: load_when must be a list of words or phrases"
+        );
+        assert_eq!(parse_user(json!({"id": "a", "name": "Named"})).unwrap().summary_line(), "Named");
     }
 
     #[test]

@@ -135,6 +135,9 @@ pub struct PromptInputs {
     /// The chat's seitan.chat rooms and how to behave in them (a section, or empty; see
     /// `rooms.rs`).
     pub rooms: String,
+    /// The instructions of the on-demand plugins the chat loaded (a section, or empty; see
+    /// `lazy.rs`).
+    pub loaded: String,
 }
 
 /// What a `before_request` hook sees (natives get the turn's internals).
@@ -773,6 +776,8 @@ pub(crate) fn prompt_parts() -> Vec<(&'static str, i64, fn(&PromptInputs) -> Vec
         ("app_context", 650, |i| if i.app_context.is_empty() { vec![] } else { vec![i.app_context.clone()] }),
         // the bundled `seitan` plugin names it: the chat's linked rooms, while it's in one
         ("seitan_rooms", 660, |i| if i.rooms.is_empty() { vec![] } else { vec![i.rooms.clone()] }),
+        // what the chat loaded of its on-demand plugins: it grows as it loads more, so late
+        ("loaded_plugins", 680, |i| if i.loaded.is_empty() { vec![] } else { vec![i.loaded.clone()] }),
         // models don't know the date, and "the latest X" needs it; last, so the rest of the
         // prompt stays the same from day to day
         ("date", 690, |_| vec![today()]),
@@ -836,10 +841,14 @@ mod tests {
             instructions: "be brief".into(),
             delegation: Some("## Subagents".into()),
             artifacts: String::new(),
+            loaded: "LOADED".into(),
             ..Default::default()
         };
         let p = Hooks::defaults(&natives).native_prompt(&inputs);
-        assert_eq!(p, format!("BASE\n\nSECTIONS\n\nLINES\n\n## AGENTS\n\nThe user's instructions for this chat:\nbe brief\n\n## Subagents\n\n{}", today()));
+        assert_eq!(
+            p,
+            format!("BASE\n\nSECTIONS\n\nLINES\n\n## AGENTS\n\nThe user's instructions for this chat:\nbe brief\n\n## Subagents\n\nLOADED\n\n{}", today())
+        );
         assert!(today().starts_with("Today is ") && today().len() >= "Today is Monday, 2026-11-11.".len(), "{}", today());
     }
 
