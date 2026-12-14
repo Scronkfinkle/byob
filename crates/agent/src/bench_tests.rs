@@ -247,8 +247,12 @@ mod engine {
         let (_, error, _ws) = send(&url, "/benchmark this please");
         assert_eq!(error, None);
         let bodies = seen.bodies.lock().unwrap();
-        // The model got it, with the bench tool offered.
-        assert!(bodies.iter().any(|b| b["tools"].as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == "bench"))), "{bodies:?}");
+        // The model got it, with the bench tool listed to load (it's on demand).
+        let offered = |b: &serde_json::Value, name: &str| b["tools"].as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == name));
+        assert!(
+            bodies.iter().any(|b| offered(b, crate::lazy::TOOL) && b["messages"][0]["content"].as_str().is_some_and(|s| s.contains("\n- bench: "))),
+            "{bodies:?}"
+        );
     }
 }
 

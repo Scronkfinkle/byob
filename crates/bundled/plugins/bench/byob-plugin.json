@@ -6,7 +6,7 @@
   "icon": "gauge",
   "load": "on_demand",
   "summary": "measure the model server's speed (tokens per second, prompt processing, time to first token) and chart it",
-  "load_when": ["benchmark", "tokens per second", "throughput"],
+  "load_when": ["tokens per second"],
   "tools": [
     { "native": "bench" }
   ],

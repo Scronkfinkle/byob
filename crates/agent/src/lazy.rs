@@ -430,6 +430,49 @@ mod tests {
         assert!(c.triggered("nothing here", &[MediaRef::new("a.png", 1)]).is_empty());
     }
 
+    /// byob's own on-demand plugins, from their manifests.
+    fn bundled() -> Catalog {
+        use byob_plugins::manifest::{Load, ParseOptions, parse_manifest_str};
+        let plugins = byob_bundled::plugins()
+            .into_iter()
+            .filter_map(|(_, files)| {
+                let text = files.iter().find(|(p, _)| *p == byob_plugins::MANIFEST).map(|(_, t)| *t)?;
+                let m = parse_manifest_str(text, ParseOptions { builtin: true, file: None }).ok()?;
+                (m.load == Load::OnDemand).then(|| OnDemand::of(&m))
+            })
+            .collect();
+        Catalog::new(plugins)
+    }
+
+    /// The bundled triggers fire only on what can't mean anything else: an everyday message
+    /// that merely brushes a plugin's subject loads nothing (the model still can, with
+    /// load_tools, from the list).
+    #[test]
+    fn bundled_triggers_skip_everyday_words() {
+        let c = bundled();
+        assert!(c.get("sheets").is_some() && c.get("seitan").is_some(), "{c:?}");
+        for text in [
+            "can you plot my week?",
+            "check my mail later",
+            "what is byob?",
+            "I had seitan for lunch",
+            "what's the theme of this poem?",
+            "remind me what we said about the routine",
+            "graph theory homework",
+            "is there an email address on that page?",
+            "chart a course to Lisbon",
+            "set up a meeting agenda",
+        ] {
+            assert!(c.triggered(text, &[]).is_empty(), "{text:?} loaded {:?}", c.triggered(text, &[]));
+        }
+        let attach = |name: &str| vec![MediaRef::new(name, 1)];
+        assert_eq!(c.triggered("what's in here?", &attach("uploads/Budget 2027.xlsx")), ["sheets"]);
+        assert_eq!(c.triggered("look", &attach("export.csv")), ["sheets"]);
+        assert_eq!(c.triggered("join https://seitan.chat/i#k3Jx9 please", &[]), ["seitan"]);
+        assert_eq!(c.triggered("Make me a spreadsheet of fruit prices", &[]), ["sheets"]);
+        assert_eq!(c.triggered("switch to dark mode", &[]), ["appearance"]);
+    }
+
     #[test]
     fn load_tools_takes_ids_tool_names_and_lists_on_a_miss() {
         let loaded = Loaded::new(Catalog::new(vec![plugin("sheets", &["create_sheet"]), plugin("charts", &["make_chart"])]), vec![]);

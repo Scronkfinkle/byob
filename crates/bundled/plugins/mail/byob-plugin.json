@@ -6,7 +6,6 @@
   "icon": "mail",
   "load": "on_demand",
   "summary": "the user's email: search, read, draft, file and send mail",
-  "load_when": ["mail", "email", "emails", "e-mail", "inbox"],
   "enabled": false,
   "permissions": { "network": true },
   "backend": { "native": "mail" },

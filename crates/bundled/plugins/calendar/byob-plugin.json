@@ -6,7 +6,7 @@
   "icon": "calendar",
   "load": "on_demand",
   "summary": "the user's calendar: events, free time, add, move or delete events",
-  "load_when": ["calendar", "meeting", "meetings", "appointment", "appointments", "agenda"],
+  "load_when": ["my calendar"],
   "enabled": false,
   "permissions": { "network": true },
   "backend": { "native": "calendar" },
