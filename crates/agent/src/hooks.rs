@@ -111,6 +111,35 @@ pub fn join(sections: &[Section]) -> String {
     sections.iter().map(|s| s.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
+/// Sections whose text changes during a chat (a new artifact, a saved note, a web app's
+/// context, a seitan room): they
+/// go to the model with the user's message when they change (see `crate::context`), not in
+/// the system prompt, so every request of a chat starts with the same bytes and the server's
+/// prompt cache holds. A plugin's own such section: an id starting `context.`.
+///
+/// The date stays in the system prompt: it changes once a day, at most one re-read a day.
+pub const CONTEXT_SECTIONS: [&str; 4] = ["artifact_list", "app_context", "seitan_rooms", "memory"];
+
+/// Whether section `id` is chat state rather than instructions (see [`CONTEXT_SECTIONS`]).
+pub fn is_context(id: &str) -> bool {
+    id.starts_with("context.") || CONTEXT_SECTIONS.iter().any(|c| id == *c || id.strip_prefix(c).is_some_and(|rest| rest.starts_with('.')))
+}
+
+/// What the `before_prompt` hooks built: the system prompt, and the chat's state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Prompt {
+    pub system: String,
+    /// The [`is_context`] sections, joined like the system prompt (empty: none).
+    pub context: String,
+}
+
+impl Prompt {
+    pub fn of(sections: &[Section]) -> Self {
+        let (context, system): (Vec<Section>, Vec<Section>) = sections.iter().cloned().partition(|s| is_context(&s.id));
+        Self { system: join(&system), context: join(&context) }
+    }
+}
+
 /// What `before_prompt` contributors build the prompt from (gathered on the engine thread).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptInputs {
@@ -310,7 +339,8 @@ impl Hooks {
         self.0.iter().map(|b| (b.plugin.clone(), b.id.clone(), b.event.name())).collect()
     }
 
-    /// The system prompt from native contributors only (the engine thread's estimates).
+    /// The system prompt (without the chat's state, see [`Prompt`]) from native contributors
+    /// only (the engine thread's estimates).
     pub fn native_prompt(&self, inputs: &PromptInputs) -> String {
         let mut sections = Vec::new();
         for b in self.of(Event::BeforePrompt) {
@@ -320,12 +350,13 @@ impl Hooks {
                 break;
             }
         }
-        join(&sections)
+        Prompt::of(&sections).system
     }
 
-    /// The system prompt: every `before_prompt` hook in order. `Err` (why) if a fail-closed
-    /// hook failed: the turn must not run without what it would have added.
-    pub fn before_prompt(&self, inputs: &PromptInputs, cancel: &AtomicBool) -> Result<String, String> {
+    /// The system prompt and the chat's state: every `before_prompt` hook in order. `Err`
+    /// (why) if a fail-closed hook failed: the turn must not run without what it would have
+    /// added.
+    pub fn before_prompt(&self, inputs: &PromptInputs, cancel: &AtomicBool) -> Result<Prompt, String> {
         let mut sections: Vec<Section> = Vec::new();
         for b in self.of(Event::BeforePrompt) {
             let flow = match &b.run {
@@ -351,7 +382,7 @@ impl Hooks {
                 break;
             }
         }
-        Ok(join(&sections))
+        Ok(Prompt::of(&sections))
     }
 
     /// Run `before_request` hooks; `Stop(reason)` ends the turn.
@@ -809,9 +840,21 @@ mod tests {
             native("z", 20, 0, Push("stops", Flow::Stop("enough".into()))),
             native("y", 30, 0, Push("never", Flow::Continue)),
         ]);
-        let p = hooks.before_prompt(&PromptInputs::default(), &AtomicBool::new(false)).unwrap();
+        let p = hooks.before_prompt(&PromptInputs::default(), &AtomicBool::new(false)).unwrap().system;
         assert_eq!(p, "first\n\nchat\n\nglobal\n\nstops");
         assert_eq!(hooks.native_prompt(&PromptInputs::default()), p);
+    }
+
+    #[test]
+    fn the_chats_state_is_told_apart_from_instructions() {
+        for id in ["artifact_list", "memory", "memory.1", "context.weather", "seitan_rooms"] {
+            assert!(is_context(id), "{id}");
+        }
+        for id in ["date", "base_prompt", "memoryx", "plugin_prompts.1", "weather.0"] {
+            assert!(!is_context(id), "{id}");
+        }
+        let p = Prompt::of(&[Section::new("base_prompt", "B"), Section::new("artifact_list", "A"), Section::new("date", "D")]);
+        assert_eq!((p.system.as_str(), p.context.as_str()), ("B\n\nD", "A"));
     }
 
     #[test]
@@ -849,6 +892,11 @@ mod tests {
             p,
             format!("BASE\n\nSECTIONS\n\nLINES\n\n## AGENTS\n\nThe user's instructions for this chat:\nbe brief\n\n## Subagents\n\nLOADED\n\n{}", today())
         );
+        // The chat's state (here its artifacts) goes with the user's message instead.
+        let inputs = PromptInputs { artifacts: "Artifacts: a".into(), ..inputs };
+        let p = Hooks::defaults(&natives).before_prompt(&inputs, &AtomicBool::new(false)).unwrap();
+        assert!(!p.system.contains("Artifacts: a"));
+        assert_eq!(p.context, "Artifacts: a");
         assert!(today().starts_with("Today is ") && today().len() >= "Today is Monday, 2026-11-11.".len(), "{}", today());
     }
 

@@ -320,7 +320,8 @@ pub fn user_messages(history: &[ChatMessage]) -> Vec<String> {
     history
         .iter()
         .filter(|m| m.role == "user" && !byob_llm::toolprompt::is_tool_result(m))
-        .filter_map(|m| m.content.as_deref())
+        // Not the note of the chat's state byob puts before some (`crate::context`).
+        .filter_map(|m| m.content.as_deref().map(crate::context::without_note))
         .filter(|c| *c != crate::compact::NO_MESSAGE && !c.starts_with(crate::compact::SUMMARY_HEADER))
         // What a seitan room said (delivered as a message) isn't the user's.
         .filter(|c| !c.starts_with(crate::rooms::ROOM_MARK))

@@ -164,6 +164,9 @@ impl ChatStore for Incognito {
     fn set_message_undone(&self, id: MessageId, undone: bool) -> Result<()> {
         self.by_message(id).set_message_undone(id, undone)
     }
+    fn set_model_content(&self, id: MessageId, model: Option<&str>) -> Result<()> {
+        self.by_message(id).set_model_content(id, model)
+    }
     fn finish_interrupted(&self, error: &str) -> Result<usize> {
         self.disk.finish_interrupted(error)
     }

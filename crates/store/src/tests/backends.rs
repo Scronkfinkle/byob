@@ -111,6 +111,28 @@ fn model_content_survives_a_reopen_on_folder() {
     model_content_survives_a_reopen(super::folder());
 }
 
+/// What the model is sent for a message can be set after it was saved (the chat's context
+/// note a turn adds), and stays after a reopen.
+fn model_content_can_be_set_later(f: super::Fixture) {
+    chat(&*f, "c");
+    let id = f.append_message("c", &NewMessage::user("hi")).unwrap();
+    f.set_model_content(id, Some("<note>\n\nhi")).unwrap();
+    let f = f.reopen();
+    assert_eq!(f.messages("c").unwrap()[0].model_content.as_deref(), Some("<note>\n\nhi"));
+    f.set_model_content(id, None).unwrap();
+    assert_eq!(f.reopen().messages("c").unwrap()[0].model_content, None);
+}
+
+#[test]
+fn model_content_can_be_set_later_on_sqlite() {
+    model_content_can_be_set_later(super::sqlite());
+}
+
+#[test]
+fn model_content_can_be_set_later_on_folder() {
+    model_content_can_be_set_later(super::folder());
+}
+
 fn folder_stats_count_every_chat(s: &dyn ChatStore) {
     assert!(s.folder_stats().unwrap().is_empty());
     // More than one page, across two folders.

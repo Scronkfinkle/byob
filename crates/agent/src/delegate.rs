@@ -705,6 +705,7 @@ fn run(job: Job, l: &Launch, step: &mut Step, (slots, leases): (&Arc<Slots>, &Ar
         review_parent: Some(l.review_parent.clone()),
         review_denied: Some(Arc::clone(&l.review_denied)),
         lazy: None,
+        context: None,
     };
     let out = turn::run_child(setup);
     done.store(true, Ordering::Relaxed);

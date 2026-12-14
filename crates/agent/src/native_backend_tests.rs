@@ -454,19 +454,21 @@ fn memory_and_plan_are_bundled_and_on_by_default() {
     for t in ["remember", "forget", "update_plan", "ask_user"] {
         assert!(names.iter().any(|n| n == t), "{t} in {names:?}");
     }
-    let first_system = reqs[0]["messages"][0]["content"].as_str().unwrap().to_owned();
-    assert!(first_system.contains("Memory: notes kept across chats") && first_system.contains("Nothing is saved yet."), "{first_system}");
+    // The notes are the chat's state: they come with the user's message.
+    let first_user = crate::extensions_tests::last_user(&reqs[0]);
+    assert!(first_user.contains("Memory: notes kept across chats") && first_user.contains("Nothing is saved yet."), "{first_user}");
     // After update_plan: its result is the plan (not restated); after list_files it is.
     let last = |req: &Value| req["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap_or_default().to_owned();
     assert!(last(&reqs[2]).starts_with("Plan (0/2 done):") && !last(&reqs[2]).contains("[Current plan]"), "{}", last(&reqs[2]));
     assert!(last(&reqs[3]).ends_with("[Current plan]\nPlan (0/2 done):\n[>] Look around\n[ ] Report"), "{}", last(&reqs[3]));
-    // The next turn: the note is in the system prompt, the open plan on the user message.
+    // The next turn: the saved note and the open plan come before the user's message.
     turn(&mut c, "and now?", |_, _| {});
     let reqs = requests.lock().unwrap().clone();
     let req = reqs.last().unwrap();
-    let system = req["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("Everywhere:\n- Prefers metric units"), "{system}");
-    assert!(last(req).starts_with("and now?\n\n(Your plan in this chat so far"), "{}", last(req));
+    let user = last(req);
+    assert!(user.contains("Everywhere:\n- Prefers metric units") && user.contains("Your plan in this chat so far"), "{user}");
+    assert!(user.ends_with("</byob-context>\n\nand now?"), "{user}");
+    assert!(!req["messages"][0]["content"].as_str().unwrap().contains("metric"), "not in the system prompt");
     // The pane shows it.
     let v = ViewRef::new("memory", "memory", "");
     c.send(ClientMsg::OpenView { view: v.clone() });

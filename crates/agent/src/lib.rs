@@ -38,6 +38,7 @@ mod compact_tests;
 mod connect;
 #[cfg(test)]
 mod connect_tests;
+mod context;
 mod delegate;
 #[cfg(test)]
 mod delegate_tests;
@@ -2430,10 +2431,12 @@ impl Engine {
             *last = attachments::user_message(&workspace, &model_text, &attached, &mut previews, &mut self.model_files, plan.image_quality, shown.new);
         }
         let sent = attachments::Sent { text: (model_text != text).then(|| model_text.clone()), previews };
-        let added = self
-            .add_message(&chat, NewMessage::user(text.clone()), attached.clone(), sent)
-            .and_then(|_| self.add_message(&chat, NewMessage::assistant_streaming(None), Vec::new(), attachments::Sent::default()));
-        let reply = added.map_err(|e| format!("couldn't save the message: {e}"))?;
+        // What the chat last told the model of its state (before this message is added).
+        let told = self.live.get(&chat).map(|l| context::last_told(&l.entries, latest(l).map_or(0, |(t, _)| t), &l.sent)).unwrap_or_default();
+        let added = self.add_message(&chat, NewMessage::user(text.clone()), attached.clone(), sent).and_then(|user| {
+            self.add_message(&chat, NewMessage::assistant_streaming(None), Vec::new(), attachments::Sent::default()).map(|reply| (user, reply))
+        });
+        let (user, reply) = added.map_err(|e| format!("couldn't save the message: {e}"))?;
         // Earlier messages' attachments go along again as first sent (images included, read
         // from the saved files), so the request matches the one before it.
         if let Some(live) = self.live.get(&chat) {
@@ -2496,6 +2499,7 @@ impl Engine {
             review_parent: None,
             review_denied: None,
             lazy,
+            context: Some(turn::TurnContext { told, user }),
         };
         if let Err(e) = turn::spawn(setup) {
             self.handle_turn(turn::TurnEvent::Finished { id: reply, error: Some(format!("could not start turn: {e}")), stats: None });
@@ -2540,6 +2544,7 @@ impl Engine {
                 self.send_usage(&chat);
             }
             turn::TurnEvent::Retract { id, content, reasoning } => self.retract(id, content, reasoning),
+            turn::TurnEvent::Context { id, user, note } => self.keep_context_note(id, user, &note),
             turn::TurnEvent::Steer { id, reply } => {
                 let steered = self.deliver_steering(id);
                 let _ = reply.send(steered);
@@ -2721,6 +2726,20 @@ impl Engine {
         self.send_usage(&chat);
         self.queue_turn_ended(&chat, pause);
         self.gc();
+    }
+
+    /// Keep the note of the chat's state turn `entry` put before user message `user`, so
+    /// later requests send that message as this one did (see [`context`]).
+    fn keep_context_note(&mut self, entry: u64, user: u64, note: &str) {
+        let Some(chat) = self.turns.get(&entry).map(|r| r.chat.clone()) else { return };
+        let Some(live) = self.live.get_mut(&chat) else { return };
+        let Some(e) = live.entries.iter().find(|e| e.id == user) else { return };
+        let sent = live.sent.entry(user).or_default();
+        let text = context::with_note(note, sent.text.as_deref().unwrap_or(&e.content));
+        sent.text = Some(text.clone());
+        if let Err(e) = self.store.set_model_content(chats::message_id(user), Some(&text)) {
+            log::warn!("couldn't keep the context note of message {user}: {e}");
+        }
     }
 
     /// `chat`'s history as the next request sends it (no new message): [`compact::history`]

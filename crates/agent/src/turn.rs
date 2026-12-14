@@ -185,6 +185,22 @@ pub enum TurnEvent {
         id: u64,
         reply: Sender<Option<Steered>>,
     },
+    /// Entry `id`'s turn told the model the chat's state in `note`, before user message
+    /// `user` (see [`crate::context`]): the engine keeps it with that message.
+    Context {
+        id: u64,
+        user: u64,
+        note: String,
+    },
+}
+
+/// What a top-level turn needs to tell the model the chat's state ([`crate::context`]).
+#[derive(Debug, Clone, Default)]
+pub struct TurnContext {
+    /// The note the model last got in this chat (empty: none).
+    pub told: String,
+    /// The user's message the turn answers (the note goes before it).
+    pub user: u64,
 }
 
 /// What a turn gets when the user steered it (see [`TurnEvent::Steer`]).
@@ -283,6 +299,8 @@ pub struct Setup {
     /// The chat's on-demand plugins and what it has loaded of them (`None`: every tool goes
     /// to the model, as in child turns); see [`crate::lazy`].
     pub lazy: Option<Arc<crate::lazy::Loaded>>,
+    /// Tell the model the chat's state before the user's message (`None`: child turns).
+    pub context: Option<TurnContext>,
 }
 
 /// A turn's tools, swappable between rounds (never during a call: a round works on the
@@ -579,11 +597,35 @@ impl Turn {
             inputs.loaded = l.catalog.instructions(&ids);
             self.prompt_loaded = ids.len();
         }
-        let text = self.s.hooks.before_prompt(&inputs, &self.s.cancel).map_err(End::Error)?;
+        let prompt = self.s.hooks.before_prompt(&inputs, &self.s.cancel).map_err(End::Error)?;
         if let Some(first) = self.messages.first_mut().filter(|m| m.role == "system") {
-            *first = ChatMessage::system(text);
+            *first = ChatMessage::system(prompt.system);
+        }
+        // Once, before the first request: the chat's state, if the model hasn't got it so.
+        if let Some(c) = self.s.context.take() {
+            let mut state = prompt.context;
+            if let Some(plan) = self.plan_state() {
+                state = [state, plan].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+            }
+            let note = crate::context::note(&state);
+            if !note.is_empty() && note != c.told {
+                if let Some(last) = self.messages.last_mut().filter(|m| m.role == "user") {
+                    let text = last.content.take().unwrap_or_default();
+                    last.content = Some(crate::context::with_note(&note, &text));
+                }
+                self.emit(TurnEvent::Context { id: self.s.entry, user: c.user, note });
+            }
         }
         Ok(())
+    }
+
+    /// The chat's plan while a step is open and the `plan` plugin's hook is on.
+    fn plan_state(&self) -> Option<String> {
+        if !self.s.hooks.describe().iter().any(|(_, id, _)| id == crate::plan_hook::HOOK) {
+            return None;
+        }
+        let plan = byob_tools::plan::load(self.s.workspace.as_path(), &self.s.chat).filter(byob_tools::plan::Plan::unfinished)?;
+        Some(format!("{}\n{}", crate::plan_hook::LEAD, plan.text()))
     }
 
     /// A request's tool definitions: on-demand plugins' only once loaded, after the others.
@@ -1653,7 +1695,12 @@ impl Turn {
 /// Bound one call's result by the per-call cap.
 /// The newest user message is a seitan room's messages (see `room_inbox.rs`).
 fn last_user_is_room(messages: &[ChatMessage]) -> bool {
-    messages.iter().rev().find(|m| m.role == "user").and_then(|m| m.content.as_deref()).is_some_and(|c| c.starts_with(crate::rooms::ROOM_MARK))
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(|m| m.content.as_deref())
+        .is_some_and(|c| crate::context::without_note(c).starts_with(crate::rooms::ROOM_MARK))
 }
 
 fn cap_call(text: String) -> String {

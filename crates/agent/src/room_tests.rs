@@ -99,7 +99,7 @@ fn smart_llm(decide: impl Fn(&str, usize) -> Reply + Send + 'static) -> (String,
             let body = crate::loop_tests::read_request(&mut s);
             let msgs = body["messages"].as_array().cloned().unwrap_or_default();
             let at = msgs.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
-            let user = msgs.get(at).and_then(|m| m["content"].as_str()).unwrap_or_default().to_owned();
+            let user = msgs.get(at).and_then(|m| m["content"].as_str()).map(crate::context::without_note).unwrap_or_default().to_owned();
             let tools = msgs.iter().skip(at + 1).filter(|m| m["role"] == "tool").count();
             let reply = if body.get("tools").is_some() { decide(&user, tools) } else { Reply::Text("title") };
             seen.lock().unwrap().push(body);

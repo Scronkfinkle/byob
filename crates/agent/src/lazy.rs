@@ -129,7 +129,8 @@ impl Catalog {
         for e in entries {
             if e.role == EntryRole::User {
                 let text = sent(e).unwrap_or_else(|| e.content.clone());
-                for id in self.triggered(&text, &e.attachments) {
+                // Not the chat-state note byob put before it: the user's words.
+                for id in self.triggered(crate::context::without_note(&text), &e.attachments) {
                     self.add(&mut out, &id);
                 }
             }

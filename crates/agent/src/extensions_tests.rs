@@ -116,6 +116,11 @@ fn tool_schema(req: &Value, name: &str) -> Value {
     req["tools"].as_array().and_then(|t| t.iter().find(|t| t["function"]["name"] == name)).map(|t| t["function"]["parameters"].clone()).unwrap_or(Value::Null)
 }
 
+/// The newest user message of a request (where the note of the chat's state goes).
+pub(crate) fn last_user(req: &Value) -> String {
+    req["messages"].as_array().and_then(|m| m.iter().rev().find(|m| m["role"] == "user")).and_then(|m| m["content"].as_str()).unwrap_or("").to_owned()
+}
+
 pub(crate) fn system(req: &Value) -> String {
     req["messages"][0]["content"].as_str().unwrap_or("").to_owned()
 }

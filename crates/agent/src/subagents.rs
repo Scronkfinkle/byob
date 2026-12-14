@@ -194,6 +194,8 @@ impl Engine {
             }
             // A subagent's file changes belong to the reply that delegated: one undo for all.
             turn::TurnEvent::Undo { id, ops, complete } => self.add_undo(id, ops, complete),
+            // Child turns tell no chat state.
+            turn::TurnEvent::Context { .. } => {}
             turn::TurnEvent::Usage { id, prompt, completion, .. } => {
                 let Some(run) = self.turns.get_mut(&id) else { return };
                 let chat = run.chat.clone();

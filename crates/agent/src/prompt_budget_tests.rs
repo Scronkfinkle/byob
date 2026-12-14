@@ -379,3 +379,142 @@ fn a_plugin_of_the_users_can_be_on_demand() {
     assert_eq!(names(&reqs[1]).last().map(String::as_str), Some("forecast"));
     assert!(next.contains("Loaded tools:\nWeather: give temperatures in °C."), "{next}");
 }
+
+/// Where two strings first differ (byte offset), if they do.
+fn first_diff(a: &str, b: &str) -> Option<usize> {
+    let n = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    (n < a.len().max(b.len())).then_some(n)
+}
+
+/// A few characters of `s` around byte `at`, on one line.
+fn around(s: &str, at: usize) -> String {
+    let start = s.floor_char_boundary(at.saturating_sub(40));
+    let end = s.ceil_char_boundary((at + 60).min(s.len()));
+    s[start..end].replace('\n', "⏎")
+}
+
+/// How request `b` differs from the one before it, `a`: what the server's prefix cache loses.
+fn prefix_report(a: &serde_json::Value, b: &serde_json::Value) -> String {
+    let (sa, sb) = (system(a), system(b));
+    if let Some(at) = first_diff(&sa, &sb) {
+        return format!("SYSTEM PROMPT changed at byte {at}/{}: …{}…", sa.len(), around(&sb, at));
+    }
+    if a["tools"] != b["tools"] {
+        return format!("TOOLS changed: {:?} → {:?}", names(a).len(), names(b).len());
+    }
+    let (ma, mb) = (a["messages"].as_array().cloned().unwrap_or_default(), b["messages"].as_array().cloned().unwrap_or_default());
+    for (i, (x, y)) in ma.iter().zip(&mb).enumerate() {
+        if x != y {
+            let (tx, ty) = (x.to_string(), y.to_string());
+            let at = first_diff(&tx, &ty).unwrap_or(0);
+            return format!("message {i} ({}) changed: …{}… (was {} messages, now {})", y["role"], around(&ty, at), ma.len(), mb.len());
+        }
+    }
+    format!("prefix kept ({} → {} messages)", ma.len(), mb.len())
+}
+
+/// A chat that makes and changes an artifact, saves a note and keeps a plan.
+fn busy_chat() -> (App, Vec<usize>) {
+    let script = vec![
+        Reply::Text("hi"),
+        call("create_artifact", r#"{"title": "Notes", "filename": "notes.md", "content": "a"}"#),
+        Reply::Text("made"),
+        Reply::Text("you're welcome"),
+        call("remember", r#"{"text": "uses metric units", "scope": "workspace"}"#),
+        Reply::Text("noted"),
+        call("update_artifact", r#"{"id": "notes", "edits": [{"find": "a", "replace": "b"}]}"#),
+        Reply::Text("changed"),
+        call("update_plan", r#"{"steps": [{"text": "one", "status": "in_progress"}, {"text": "two", "status": "pending"}]}"#),
+        Reply::Text("planned"),
+        Reply::Text("ok"),
+        Reply::Text("ok again"),
+    ];
+    let turns = ["hello", "make notes", "thanks", "remember I use metric", "change the notes", "plan it", "go on", "and on"];
+    let mut app = App::new(script, |_| {});
+    let mut starts = Vec::new();
+    for t in turns {
+        starts.push(app.requests().len());
+        app.turn(t);
+    }
+    (app, starts)
+}
+
+/// Request `b` starts with request `a`'s messages, byte for byte.
+fn extends(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    let (ma, mb) = (a["messages"].as_array().cloned().unwrap_or_default(), b["messages"].as_array().cloned().unwrap_or_default());
+    mb.len() >= ma.len() && mb[..ma.len()] == ma[..]
+}
+
+/// Over a chat that makes and changes an artifact, saves a note and keeps a plan, every
+/// request starts with the same system prompt and tools, and with the messages it had
+/// before: the next round of a turn with all of the round before, the next turn with all
+/// of the turn before's first request (its tool calls aren't sent back, so the rounds after
+/// that are the only bytes that go). What changed (the artifact list, the notes, the plan)
+/// comes before the user's message when it changes, and stays there.
+#[test]
+fn a_busy_chat_keeps_every_requests_prefix() {
+    let (app, starts) = busy_chat();
+    let reqs = app.requests();
+    for (i, w) in reqs.windows(2).enumerate() {
+        assert_eq!(system(&w[0]), system(&w[1]), "request {} changed the system prompt: {}", i + 1, prefix_report(&w[0], &w[1]));
+        assert_eq!(w[0]["tools"], w[1]["tools"], "request {} changed the tools", i + 1);
+        if !starts.contains(&(i + 1)) {
+            assert!(extends(&w[0], &w[1]), "round {} rewrote earlier messages: {}", i + 1, prefix_report(&w[0], &w[1]));
+        }
+    }
+    for w in starts.windows(2) {
+        let (a, b) = (&reqs[w[0]], &reqs[w[1]]);
+        assert!(extends(a, b), "the turn at request {} rewrote earlier messages: {}", w[1], prefix_report(a, b));
+    }
+    // The state was told where it changed: notes on the turns after the artifact, the saved
+    // note and the plan, none where nothing changed.
+    let noted: Vec<bool> = starts.iter().map(|&i| crate::context::note_in(&crate::extensions_tests::last_user(&reqs[i])).is_some()).collect();
+    assert_eq!(noted, [true, false, true, false, true, false, true, false], "first turn (empty notes), make notes, remember, plan");
+    let after_plan = crate::extensions_tests::last_user(&reqs[starts[6]]);
+    assert!(after_plan.contains("Artifacts in this chat") && after_plan.contains("uses metric units") && after_plan.contains("[>] one"), "{after_plan}");
+}
+
+/// A request as a chat template lays it out: the system prompt, the tools, the messages.
+fn flat(r: &serde_json::Value) -> String {
+    let msgs = r["messages"].as_array().cloned().unwrap_or_default();
+    let rest: Vec<String> = msgs.iter().skip(1).map(serde_json::Value::to_string).collect();
+    format!("{}\n{}\n{}", system(r), r["tools"], rest.join("\n"))
+}
+
+#[test]
+#[ignore = "prints what changes between requests; run with --ignored --nocapture"]
+fn prefix_stability_report() {
+    let (app, _) = busy_chat();
+    let reqs = app.requests();
+    let (mut total, mut prefill) = (0, 0);
+    for (i, w) in reqs.windows(2).enumerate() {
+        let (a, b) = (flat(&w[0]), flat(&w[1]));
+        let kept = b.floor_char_boundary(first_diff(&a, &b).unwrap_or(a.len().min(b.len())));
+        // What the server must read: everything after the prefix its cache has.
+        let fresh = tok(&b[kept..]);
+        total += tok(&b);
+        prefill += fresh;
+        println!("{} → {}: {} tok, {fresh} to prefill; {}", i, i + 1, tok(&b), prefix_report(&w[0], &w[1]));
+    }
+    println!("{} requests: {total} tok after the first, {prefill} of them prefilled", reqs.len());
+}
+
+/// The note of the chat's state is kept with the message: after a restart the next request
+/// still starts with the earlier one's bytes.
+#[test]
+fn the_state_note_survives_a_restart() {
+    let mut w = crate::scenarios::World::new();
+    w.model.calls("create_artifact", serde_json::json!({"title": "Notes", "filename": "notes.md", "content": "a"}));
+    w.model.says("made");
+    w.send("make notes");
+    w.model.says("hi");
+    w.send("and?");
+    w.restart();
+    w.model.says("ok");
+    w.send("thanks");
+    let reqs: Vec<serde_json::Value> = w.model.requests().into_iter().map(|r| r.0).collect();
+    assert_eq!(reqs.len(), 4);
+    assert!(crate::extensions_tests::last_user(&reqs[2]).contains("Artifacts in this chat"), "the turn after the artifact tells it");
+    assert_eq!(system(&reqs[2]), system(&reqs[3]));
+    assert!(extends(&reqs[2], &reqs[3]), "{}", prefix_report(&reqs[2], &reqs[3]));
+}

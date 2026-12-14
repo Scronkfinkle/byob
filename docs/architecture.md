@@ -1211,6 +1211,23 @@ a new chat's first request per plugin (`prompt_budget_report`, ignored: run with
 `--ignored --nocapture`) and fails if it grows past a budget (6.5k estimated tokens; ~16k
 before on-demand plugins, ~5.8k after).
 
+**The chat's state, out of the system prompt** (`crates/agent/src/context.rs`). The system
+prompt holds instructions only; what changes as a chat goes (`hooks::CONTEXT_SECTIONS`: the
+artifact list, the web apps' context, the seitan rooms, the memory notes, and any plugin
+section whose id starts `context.`; plus the open plan) is split off by `hooks::Prompt` and
+told in a `<byob-context>` note before the user's message, when it differs from the last
+note the chat sent (`context::last_told`, after the latest compaction). The turn emits
+`TurnEvent::Context`; the engine keeps the note in the message's model text
+(`ChatStore::set_model_content`, a `message_model` event in folder storage), so later
+requests send that message the same. The date stays in the system prompt (one change a
+day). Triggers, the reviewer and room detection read the user's words without the note
+(`context::without_note`). Every request of a chat then starts with the bytes of the one
+before (rounds append; a turn starts with the previous turn's first request, its tool
+rounds being the only bytes dropped), except for explicit plugin loads and compactions;
+`a_busy_chat_keeps_every_requests_prefix` checks it, `prefix_stability_report` prints it (a
+chat that makes an artifact, saves a note and keeps a plan: 9.3k tokens to prefill over 11
+requests before, 960 after).
+
 **Starters.** Manifest `starters [{title, prompt}]` reach clients as `PluginInfo::starters`;
 an empty chat lists the switched-on plugins' starters (up to 6), and a click sends the prompt
 (into the composer instead while a file is still uploading).
