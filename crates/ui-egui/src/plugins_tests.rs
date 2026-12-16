@@ -39,6 +39,8 @@ pub(crate) fn info(id: &str, scope: PluginScope, origin: PluginOrigin) -> Plugin
         superseded_by: None,
         fluid: None,
         logo: false,
+        on_demand: false,
+        always_load: false,
     }
 }
 
@@ -50,7 +52,7 @@ fn weather(set: bool) -> PluginInfo {
 }
 
 pub(crate) fn ext(plugins: Vec<PluginInfo>) -> ServerMsg {
-    ServerMsg::Extensions(Box::new(Extensions { chat: Some("c".into()), workspace: Some("w".into()), plugins, errors: vec![], slash: vec![] }))
+    ServerMsg::Extensions(Box::new(Extensions { chat: Some("c".into()), workspace: Some("w".into()), plugins, errors: vec![], slash: vec![], loading: None }))
 }
 
 fn card() -> PluginCard {
@@ -592,4 +594,28 @@ fn telegram_connects_and_sets_up_my_phone_on_its_page() {
         "{:?}",
         ui_state.out
     );
+}
+
+/// Settings → Plugins lists an on-demand plugin with its "Always load"; a click sends it.
+/// Not on a plugin that's always there, nor with an engine that doesn't say how plugins load.
+#[test]
+fn the_panel_rows_of_on_demand_plugins_can_always_load() {
+    let ctx = egui::Context::default();
+    let t = Tokens::dark();
+    let mut charts = info("charts", PluginScope::Bundled, PluginOrigin::Bundled);
+    charts.on_demand = true;
+    let files = info("core-tools", PluginScope::Bundled, PluginOrigin::Bundled);
+    let mut p = PluginsUi::default();
+    p.apply(&ext(vec![charts.clone(), files.clone()]));
+    frame(&ctx, vec![], &mut |ui| p.panel(ui, &t, &Filter::All));
+    let old = frame(&ctx, vec![], &mut |ui| p.panel(ui, &t, &Filter::All));
+    assert!(!has(&old, "Always load"), "an engine before 13.30");
+    let ServerMsg::Extensions(mut e) = ext(vec![charts, files]) else { unreachable!() };
+    e.loading = Some(byob_protocol::plugins::PluginLoading::default());
+    p.apply(&ServerMsg::Extensions(e));
+    frame(&ctx, vec![], &mut |ui| p.panel(ui, &t, &Filter::All));
+    let texts = frame(&ctx, vec![], &mut |ui| p.panel(ui, &t, &Filter::All));
+    assert_eq!(texts.iter().filter(|(s, _)| s == "Always load").count(), 1);
+    click(&ctx, &texts, "Always load", &mut |ui| p.panel(ui, &t, &Filter::All));
+    assert_eq!(p.take(), [ClientMsg::SetAlwaysLoad { plugin: "charts".into(), on: true }]);
 }

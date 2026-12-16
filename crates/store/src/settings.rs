@@ -5,11 +5,11 @@
 //! file is copied aside and replaced by defaults with a warning. Secrets never go in
 //! `settings.json`; `secrets.json` is written with mode 0600 on unix.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub use byob_types::ApiKind;
-pub use byob_types::config::{Approvals, Layer, ToolMode};
+pub use byob_types::config::{Approvals, Layer, PluginLoad, ToolMode};
 pub use byob_types::desktop::KeepRunning;
 use byob_types::layout::Layout;
 pub use byob_types::profile::{Params, Profile};
@@ -252,6 +252,14 @@ pub struct Settings {
     /// in secrets.json ([`Secrets::plugin_settings`]).
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
+    /// When on-demand plugins go to the model (Settings → Chats → Load plugins; default:
+    /// when a chat needs them). A saved model may override it.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub load_plugins: Option<PluginLoad>,
+    /// On-demand plugins sent with every request whatever [`Self::load_plugins`] says (their
+    /// "Always load" on the Plugins page), by id.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "BTreeSet::is_empty")]
+    pub always_load: BTreeSet<String>,
     /// What the interface shows and in what order (only what differs from the defaults).
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Layout::is_default")]
     pub layout: Layout,

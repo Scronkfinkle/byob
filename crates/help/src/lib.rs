@@ -457,6 +457,23 @@ mod tests {
         }
     }
 
+    /// "Why is the first reply slow?" leads to Load plugins, and where it is.
+    #[test]
+    fn a_query_about_prefill_finds_load_plugins() {
+        for q in [
+            "how do I make prefill faster",
+            "where do I set plugin loading",
+            "slow first reply on my local model",
+            "make the prompt size smaller",
+            "load every plugin up front",
+        ] {
+            let out = call(json!({"query": q})).unwrap();
+            let first = out.split("\n--- ").nth(1).unwrap_or_default();
+            assert!(first.starts_with("topic \"byob\", section \"Faster first replies: Load plugins\""), "{q}: {out}");
+            assert!(first.contains("Settings → Chats → Load plugins") && first.contains("Always load"), "{q}: {first}");
+        }
+    }
+
     #[test]
     fn a_query_finds_the_gmail_app_password() {
         let out = call(json!({"query": "how do I connect my Gmail to byob?"})).unwrap();

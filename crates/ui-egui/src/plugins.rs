@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use byob_protocol::plugins::{PluginLoad, PluginLoading};
 use byob_protocol::workspace::Level;
 use byob_protocol::{
     ClientMsg, ConfigScope, Entry, Extensions, PluginAction, PluginCard, PluginInfo, PluginOrigin, PluginScope, PluginSetting, ServerMsg, ServerState,
@@ -90,6 +91,46 @@ impl PluginsUi {
 
     pub fn extensions(&self) -> Option<&Extensions> {
         self.ext.as_ref()
+    }
+
+    /// How on-demand plugins load for the chat in view (`None`: an engine before 13.30).
+    pub fn loading(&self) -> Option<&PluginLoading> {
+        self.ext.as_ref()?.loading.as_ref()
+    }
+
+    /// The switched-on plugins set to always load, with what each adds: (name, tokens).
+    pub fn always_loaded(&self) -> Vec<(String, u32)> {
+        let Some(e) = self.ext.as_ref() else { return Vec::new() };
+        let tokens = |id: &str| e.loading.as_ref().and_then(|l| l.tokens.get(id).copied()).unwrap_or(0);
+        e.plugins.iter().filter(|p| p.in_use() && p.enabled && p.on_demand && p.always_load).map(|p| (p.name.clone(), tokens(&p.id))).collect()
+    }
+
+    /// An on-demand plugin's "Always load" (`p` is on and loads when needed): a small
+    /// checkbox. Checked and dimmed while every plugin goes up front anyway.
+    fn always_load_toggle(&mut self, ui: &mut egui::Ui, t: &Tokens, p: &PluginInfo) -> egui::Response {
+        let Some(loading) = self.loading() else { return ui.allocate_response(vec2(0.0, 0.0), egui::Sense::hover()) };
+        let all = loading.effective() == PluginLoad::Always;
+        let tokens = loading.tokens.get(&p.id).copied();
+        let mut on = p.always_load || all;
+        let label = RichText::new("Always load").small().color(if on { t.text } else { t.text_dim });
+        let r = ui.add_enabled(!all, egui::Checkbox::new(&mut on, label));
+        let cost = tokens.map(|n| format!(" (about {} tokens)", thousands(n))).unwrap_or_default();
+        let r = if all {
+            let why = match &loading.model {
+                Some(m) => format!("{} loads every plugin with every request (its own setting in Settings → Models)", m.name),
+                None => "Every plugin loads with every request (Settings → Chats → Load plugins)".to_owned(),
+            };
+            r.on_disabled_hover_text(why)
+        } else {
+            r.on_hover_text(format!(
+                "Send {}'s tools and instructions with every request{cost}, so chats skip the load step. Off, it loads when a chat needs it",
+                p.name
+            ))
+        };
+        if r.changed() && !all {
+            self.out.push(ClientMsg::SetAlwaysLoad { plugin: p.id.clone(), on });
+        }
+        r
     }
 
     /// Prompt suggestions for an empty chat: the starters of switched-on plugins (at most 6).
@@ -386,6 +427,9 @@ impl PluginsUi {
                     ui.label(RichText::new(text).small().color(t.warning));
                 } else if has_trouble(p) {
                     ui.label(RichText::new("⚠").color(t.warning)).on_hover_text("Has problems: open it for details");
+                }
+                if !shadowed && p.enabled && p.on_demand && self.loading().is_some() {
+                    self.always_load_toggle(ui, t, p);
                 }
             })
             .body(|ui| self.plugin_details(ui, t, p, workspace));
@@ -738,6 +782,47 @@ const NEEDS_SETTINGS: &str = "needs settings:";
 pub const TRUST_STEP: &str = "plugins";
 
 /// An id to keep a plugin under: its own, or for the scratch plugin its first tool's name.
+/// An estimate of tokens as people read it: to the hundred, with thousands separated
+/// (`10,100`); under a hundred as it is.
+pub fn thousands(n: u32) -> String {
+    let n = if n < 100 { n } else { n.saturating_add(50) / 100 * 100 };
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Under Settings → Chats → Load plugins: what the chat's model says if it has its own
+/// setting, and what loading up front costs (`pinned`: the plugins set to always load, with
+/// their tokens).
+pub fn loading_lines(l: &PluginLoading, pinned: &[(String, u32)]) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(m) = &l.model {
+        let what = match m.mode {
+            PluginLoad::Always => "every plugin up front",
+            PluginLoad::WhenNeeded => "only when needed",
+        };
+        out.push(format!("The model of the chat in view, {}, has its own setting: {what} (Settings → Models).", m.name));
+    }
+    if l.every > 0 {
+        out.push(match l.effective() {
+            PluginLoad::WhenNeeded => format!("Every plugin up front would add about {} tokens to each request.", thousands(l.every)),
+            PluginLoad::Always => format!("Each request carries about {} tokens more than when plugins load as needed.", thousands(l.every)),
+        });
+    }
+    if l.effective() == PluginLoad::WhenNeeded && !pinned.is_empty() {
+        let names: Vec<&str> = pinned.iter().map(|(n, _)| n.as_str()).collect();
+        let sum = pinned.iter().fold(0u32, |a, (_, n)| a.saturating_add(*n));
+        out.push(format!("Set to always load on the Plugins page: {} (about {} tokens).", names.join(", "), thousands(sum)));
+    }
+    out
+}
+
 fn suggested_id(card: &PluginCard) -> String {
     if card.plugin != SCRATCH {
         return card.plugin.clone();
@@ -1583,6 +1668,14 @@ impl PluginsUi {
                 }
             });
         }
+        // An on-demand plugin that's on: "Always load", between its mark and its switch.
+        if !waiting && p.enabled && p.on_demand && self.loading().is_some() {
+            let spot = egui::Rect::from_min_max(egui::pos2(mark.right() + 10.0, r.top() + pad), egui::pos2(corner.left() + 40.0, r.top() + pad + 30.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(spot).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                let c = self.always_load_toggle(ui, t, p);
+                on_control |= c.hovered();
+            });
+        }
         // Name, then what it does in up to two lines.
         let text_w = r.width() - 2.0 * pad;
         let paint = ui.painter();
@@ -1959,6 +2052,21 @@ impl PluginsUi {
                 if !p.description.is_empty() {
                     ui.add_space(16.0);
                     ui.add(egui::Label::new(RichText::new(&p.description).color(t.text)).wrap());
+                }
+                // When it reaches the model (one that loads on demand).
+                if p.on_demand && p.enabled && self.loading().is_some() {
+                    section_head(ui, t, "Loading", 0);
+                    self.always_load_toggle(ui, t, p);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Off, it goes to the model only once a chat needs it, which keeps requests small. On, chats have it from the first message. For every plugin at once: Settings → Chats → Load plugins.",
+                            )
+                            .small()
+                            .color(t.text_faint),
+                        )
+                        .wrap(),
+                    );
                 }
                 // A way to text you: My phone's setup, for this channel.
                 if self.phone.offered_by(&p.id) {

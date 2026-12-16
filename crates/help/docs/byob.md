@@ -258,13 +258,36 @@ mail, the calendar, seitan.chat rooms, appearance, help, bench and plugin author
 demand. Until a chat needs one, the model sees one line about it; it loads one (or your
 words or an attached file do) and keeps it for the rest of the chat. A plugin of your own
 does the same with `"load": "on_demand"` in its `byob-plugin.json` (with an optional
-one-line `"summary"` and `"load_when"` words). A model that caches the prompt on its side
-(or that doesn't find what isn't loaded) can take every plugin up front: Settings → Models →
-the model → **Load every plugin up front**.
+one-line `"summary"` and `"load_when"` words). How and when they load is yours to set: see
+[Faster first replies: Load plugins](#faster-first-replies-load-plugins).
 
 - [docs/views.md](docs/views.md): view trees, the UI plugins draw (panes, chips, cards, grids).
 - [docs/plugins-backend.md](docs/plugins-backend.md): long-lived backends (Python or Rust) and hooks.
 - [docs/environments.md](docs/environments.md): where commands run, and adding your own.
 - [demos/](demos/README.md): hands-on tours, each in a throwaway profile (`demos/run.sh todo`).
 - [examples/plugins/todo-demo](examples/plugins/todo-demo): a small plugin with a backend, a pane and cards to copy from.
+
+### Faster first replies: Load plugins
+
+On a local server, the wait before a reply starts is mostly prefill: the server reads the whole
+request (system prompt, tool definitions, the conversation) before the first word. Every
+plugin's tools make that request bigger, so byob sends the ones you use now and then only when
+a chat needs them. With byob's bundled plugins, a new chat's first request is then about
+7,300 tokens instead of about 17,600 (measured on llama.cpp). Where plugin loading is set:
+
+- **Settings → Chats → Load plugins** sets it for every chat: **When a chat needs them**
+  (the default: smaller requests, faster replies on local models) or **Always, with every
+  request** (every plugin's tools from the first message, for hosted models that cache the
+  prompt, so a big prompt costs little after the first time). Under it, byob shows about how
+  many tokens sending every plugin up front adds to each request. Search the settings for
+  "prefill", "prompt size" or "slow first reply" to find it.
+- **Always load** on a plugin's tile on the Plugins page (and on its own page) sends just
+  that one with every request, so a plugin you use daily, like spreadsheets, skips the load
+  step. Plugins that are always there (files, the web, memory) don't have it.
+- **Settings → Models → a model → Load plugins** overrides it for chats on that model: **As in
+  Settings → Chats** (the default), **Every plugin up front** or **Only when needed**. Plugins
+  set to Always load go either way.
+
+In `settings.json` these are `load_plugins` (`"when_needed"` or `"always"`), `always_load`
+(plugin ids) and a profile's `load_plugins`.
 

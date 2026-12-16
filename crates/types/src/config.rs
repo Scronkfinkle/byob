@@ -197,6 +197,42 @@ impl EnvKind {
     }
 }
 
+/// When the plugins that load on demand (manifest `"load": "on_demand"`: spreadsheets,
+/// charts, mail…) send their tools and instructions to the model. Global (Settings → Chats,
+/// settings.json `load_plugins`); a saved model can override it (`Profile::load_plugins`).
+/// (Protocol 13.30; an older peer reads an unknown value as unset.)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginLoad {
+    /// When a chat needs them: a one-line list until then, so requests stay small (what a
+    /// local server prefills before the first word of a reply).
+    #[default]
+    WhenNeeded,
+    /// Every plugin's tools and instructions in every request: for hosted models that cache
+    /// the prompt, or a model that doesn't find what isn't loaded.
+    Always,
+}
+
+impl PluginLoad {
+    pub const ALL: [Self; 2] = [Self::WhenNeeded, Self::Always];
+
+    /// For Settings → Chats.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WhenNeeded => "When a chat needs them",
+            Self::Always => "Always, with every request",
+        }
+    }
+
+    /// What it's for, in a few words.
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::WhenNeeded => "Smaller requests, faster replies on local models",
+            Self::Always => "For hosted models that cache the prompt",
+        }
+    }
+}
+
 /// Deserialize a field, falling back to `None` when the stored value has the wrong shape:
 /// one bad value shouldn't reset a whole layer.
 fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {

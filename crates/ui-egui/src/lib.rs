@@ -1117,6 +1117,7 @@ impl ByobApp {
             "palette" => self.sidebar.open_palette(""),
             "footer-menu" => self.sidebar.open_footer_menu(),
             "projects" => self.page = Page::Projects,
+            "plugins-page" => self.open_plugins_page(),
             "routines" => self.open_routines(None),
             "new-routine" => {
                 self.routines.new_routine(None);
@@ -1203,7 +1204,7 @@ impl ByobApp {
     }
 
     /// The names [`ByobApp::open_panel`] knows.
-    pub const PANELS: &'static str = "new-workspace, new-workspace-container, workspace-settings, chat-settings, more-menu, model-menu, models, plugins, new-chat-menu, workspace-menu, sidebar-hover, chat-list, new-chat, palette, footer-menu, projects, projects-grid, new-project-empty, routines, new-routine";
+    pub const PANELS: &'static str = "new-workspace, new-workspace-container, workspace-settings, chat-settings, more-menu, model-menu, models, plugins, plugins-page, new-chat-menu, workspace-menu, sidebar-hover, chat-list, new-chat, palette, footer-menu, projects, projects-grid, new-project-empty, routines, new-routine";
     /// Names [`ByobApp::open_panel`] takes with an argument: `search:<text>`,
     /// `new-workspace-folder:<path>`.
     pub const ARG_PANELS: &'static str = "search:<text>, palette:<text>, new-workspace-folder:<path>, workspace-settings:<part>, routine:<id>, chat:<id>";
@@ -2276,6 +2277,9 @@ mod app_tests {
 
     /// Settings → Plugins → My phone, and Text me on a routine's page.
     mod phone_settings;
+
+    /// Settings → Chats → Load plugins, and "Always load" on the Plugins page.
+    mod plugin_loading;
 
     /// The window across arrangements, themes and sizes, checked for layout invariants.
     mod matrix;

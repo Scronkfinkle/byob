@@ -75,6 +75,8 @@ impl ByobApp {
             Key::StartAtLogin => self.desktop.as_ref().is_some_and(|d| d.start_at_login().is_some()),
             // The engine keeps it: only with one that does.
             Key::Phone => self.engine_has(byob_protocol::phone::CAP_PHONE),
+            // Engines before 13.30 don't say how plugins load.
+            Key::PluginLoading => self.plugins.loading().is_some(),
             _ => true,
         }
     }
@@ -100,6 +102,7 @@ impl ByobApp {
             Key::Subagents => layer(self, ui, Field::Subagents),
             Key::Compaction => layer(self, ui, Field::Compaction),
             Key::ModelImages => layer(self, ui, Field::ModelImages),
+            Key::PluginLoading => self.plugin_loading_control(ui, t),
             Key::ToolCalling => layer(self, ui, Field::ToolMode),
             Key::WorkspaceSettings => match self.sidebar.current_workspace().map(|w| (w.id.clone(), w.name.clone())) {
                 Some((id, name)) => {
@@ -278,6 +281,26 @@ impl ByobApp {
             Key::KeepRunning => self.keep_running_control(ui, t),
             Key::StartAtLogin => self.start_at_login_control(ui, t),
         }
+    }
+
+    /// Load plugins: when a chat needs them, or always; what that does, and what it costs in
+    /// tokens (the engine's estimate); the chat's model's own setting when it has one.
+    fn plugin_loading_control(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        use byob_protocol::plugins::PluginLoad;
+        let Some(loading) = self.plugins.loading().cloned() else { return };
+        let mut mode = loading.mode;
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                let choices: Vec<(PluginLoad, &str)> = PluginLoad::ALL.iter().map(|m| (*m, m.label())).collect();
+                if form::select(ui, t, &mut mode, &choices, None) {
+                    self.conn.send(byob_protocol::ClientMsg::SetPluginLoading { mode });
+                }
+                ui.label(RichText::new(mode.note()).color(t.text_dim));
+            });
+            for line in crate::plugins::loading_lines(&loading, &self.plugins.always_loaded()) {
+                ui.add(egui::Label::new(RichText::new(line).small().color(t.text_faint)).wrap());
+            }
+        });
     }
 
     fn keep_running_control(&mut self, ui: &mut egui::Ui, t: &Tokens) {

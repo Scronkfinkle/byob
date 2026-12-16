@@ -58,11 +58,19 @@ fn full_app_with(fake: Fake) -> ByobApp {
     let config = crate::workspace::tests::view(byob_protocol::ConfigScope::Global, byob_protocol::workspace::Layer::default(), None);
     let mut app = crowded_with(fake.clone());
     app.set_desktop(Box::new(FakeDesktop::default()));
+    // An engine that says how plugins load (13.30).
+    let ServerMsg::Extensions(mut ext) =
+        plugins::tests::ext(vec![crate::plugins::tests::info("weather", byob_protocol::PluginScope::Global, byob_protocol::PluginOrigin::User)])
+    else {
+        unreachable!()
+    };
+    ext.loading = Some(byob_protocol::plugins::PluginLoading::default());
     fake.inbox.lock().unwrap().extend([
         ServerMsg::Welcome(Welcome::current()),
         ServerMsg::Profiles(Box::new(list)),
         ServerMsg::Config(Box::new(config)),
         keep_running_state(),
+        ServerMsg::Extensions(ext),
     ]);
     app
 }

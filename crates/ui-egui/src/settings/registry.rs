@@ -23,7 +23,7 @@ macro_rules! keys {
 
 keys! {
     ModelList, VisionRole, SubagentRole, UtilityRole, ReviewerRole,
-    Instructions, Approvals, ReviewTimeout, ToolCalls, Subagents, Compaction, ModelImages, ToolCalling, WorkspaceSettings,
+    Instructions, Approvals, ReviewTimeout, ToolCalls, Subagents, Compaction, ModelImages, PluginLoading, ToolCalling, WorkspaceSettings,
     Phone, PluginList,
     Mode, ThemePair, Accent, Background, Foreground, Font, Radius, ChartColors, MessageLayout, UserBubble, ReplyBubble, BubblePadding, LineSpacing, ShownPreset, ShownList, ThinkingSize, Controls, Backdrop, Glass, Frost, PanelGap, Arrangement, ImportTheme, ExportTheme, ResetLook, ResetAppearance,
     Zoom, TextSize, CodeSize, CodeFont, Density, ColumnWidth, ChatListWidth, ArtifactPane, HighContrast, ReduceMotion, ResetText,
@@ -271,6 +271,15 @@ pub static SETTINGS: &[Setting] = &[
         "Re-encode the images the model looks at as JPEG when that makes them smaller.",
         "jpeg quality vision attachments size compress pictures",
         Row,
+    ),
+    s(
+        Key::PluginLoading,
+        "load-plugins",
+        &REQUESTS,
+        "Load plugins",
+        "When plugins like spreadsheets, charts and mail go to the model. Loading them only when needed keeps requests small.",
+        "prefill prompt size slow first reply faster speed request tokens context on demand up front always cache caching tools load plugins",
+        Wide,
     ),
     s(
         Key::ToolCalling,
@@ -577,6 +586,10 @@ mod tests {
         assert!(find("dark mode").contains(&"mode"), "by keyword");
         assert!(find("SYSTEM PROMPT").contains(&"instructions"), "case ignored");
         assert!(find("sidebar").contains(&"chat-list-width"));
+        // How people put a slow first reply.
+        for q in ["prefill", "prompt size", "slow first reply", "load plugins", "plugins up front"] {
+            assert_eq!(find(q).first(), Some(&"load-plugins"), "{q}: {:?}", find(q));
+        }
         assert!(find("font").iter().take(2).all(|id| ["font", "code-font"].contains(id)), "{:?}", find("font"));
         assert!(find("xyzzy").is_empty());
         assert!(find("").is_empty());
