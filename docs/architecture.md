@@ -1209,10 +1209,17 @@ tools in full. Bundled on-demand plugins: `sheets`, `charts`, `appearance`, `rou
 `seitan`, `mail`, `calendar`, `help`, `bench`, `authoring`. `prompt_budget_tests.rs` measures
 a new chat's first request per plugin (`prompt_budget_report`, ignored: run with
 `--ignored --nocapture`) and fails if it grows past a budget (6.5k estimated tokens; ~16k
-before on-demand plugins, ~5.8k after). A model profile with `load_all_plugins` (Settings →
-Models, "Load every plugin up front"; protocol 13.30) skips all this for its chats: the
-engine drops the list from the plugin lines and adds every on-demand plugin's instructions
-(`Catalog::up_front`), with an empty catalog, so every tool goes in every request.
+before on-demand plugins, ~5.8k after). **Load plugins** (`PluginLoad`, protocol 13.30)
+decides what waits: settings.json `load_plugins` (Settings → Chats; `when_needed` by default),
+which a chat's profile `load_plugins` overrides (Settings → Models; the unreleased
+`load_all_plugins: true` reads as `always`, `Profile::migrate`), and `always_load` (plugin
+ids; "Always load" on the Plugins page), which goes up front whatever the mode says. At the
+turn, `Engine::loading_applied` hands `Catalog::up_front` the plugins that don't wait: their
+instructions join the plugin lines, the list keeps the others (gone when none are left), and
+the catalog left is what `load_tools` and `Catalog::specs` see, so their tools go out like any
+other. `ServerMsg::Extensions::loading` tells clients the settings, the chat's model's own,
+and `Catalog::costs`: the estimated tokens each on-demand plugin adds up front, from the real
+tool specs and instructions (the context meter's estimator), and all of them net of the list.
 
 **The chat's state, out of the system prompt** (`crates/agent/src/context.rs`). The system
 prompt holds instructions only; what changes as a chat goes (`hooks::CONTEXT_SECTIONS`: the

@@ -97,14 +97,39 @@ impl Catalog {
         self.0.iter().find(|p| p.tools.iter().any(|t| t == tool)).map(|p| p.id.as_str())
     }
 
-    /// `prompt` (a composition's plugin lines, with [`Self::index`] in it) as if these were
-    /// always loaded: without the list, with their instructions (a model that loads every
-    /// plugin up front, `Profile::load_all_plugins`).
-    pub fn up_front(&self, prompt: &str) -> String {
-        let index = self.index();
+    /// `prompt` (a composition's plugin lines, with [`Self::index`] in it) and the catalog
+    /// left when the plugins `up_front` picks don't wait to be loaded (Load plugins: always,
+    /// or a plugin's "Always load"): their instructions join the plugin lines, before the
+    /// list of the others (gone when none are left), and their tools go out like any other.
+    pub fn up_front(&self, prompt: &str, up_front: impl Fn(&str) -> bool) -> (String, Self) {
+        let (now, later): (Vec<OnDemand>, Vec<OnDemand>) = self.0.iter().cloned().partition(|p| up_front(&p.id));
+        if now.is_empty() {
+            return (prompt.to_owned(), self.clone());
+        }
+        let rest = Self(later);
+        let (index, left) = (self.index(), rest.index());
         let mut parts: Vec<&str> = prompt.split("\n\n").filter(|p| index.is_empty() || *p != index).collect();
-        parts.extend(self.0.iter().map(|p| p.instructions.trim()).filter(|t| !t.is_empty()));
-        parts.into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
+        parts.extend(now.iter().map(|p| p.instructions.trim()));
+        parts.push(left.as_str());
+        (parts.into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join("\n\n"), rest)
+    }
+
+    /// Estimated tokens each plugin adds to a request when it goes up front (its tools in
+    /// `specs`, the request's, and its instructions), by id; and what all of them together
+    /// add, less the list they then don't need.
+    pub fn costs(&self, specs: &[byob_llm::ToolSpec]) -> (BTreeMap<String, usize>, usize) {
+        use byob_llm::budget::{estimate_tokens, estimate_tools_tokens};
+        let each: BTreeMap<String, usize> = self
+            .0
+            .iter()
+            .map(|p| {
+                let tools: Vec<byob_llm::ToolSpec> = specs.iter().filter(|s| p.tools.contains(&s.name)).cloned().collect();
+                let instructions = if p.instructions.trim().is_empty() { 0 } else { estimate_tokens(p.instructions.trim()) };
+                (p.id.clone(), estimate_tools_tokens(&tools).saturating_add(instructions))
+            })
+            .collect();
+        let all = each.values().fold(0usize, |a, b| a.saturating_add(*b)).saturating_sub(estimate_tokens(&self.index()));
+        (each, all)
     }
 
     /// The system prompt's list of them (empty without any). The same whatever is loaded.
@@ -392,8 +417,38 @@ mod tests {
     fn up_front_drops_the_list_and_adds_every_instruction() {
         let c = Catalog::new(vec![plugin("sheets", &["create_sheet"]), plugin("help", &[])]);
         let prompt = format!("Math: LaTeX.\n\nSkills: none\n\n{}", c.index());
-        assert_eq!(c.up_front(&prompt), "Math: LaTeX.\n\nSkills: none\n\nHow to use help.\n\nHow to use sheets.");
-        assert_eq!(Catalog::default().up_front("a\n\nb"), "a\n\nb");
+        let (all, left) = c.up_front(&prompt, |_| true);
+        assert_eq!(all, "Math: LaTeX.\n\nSkills: none\n\nHow to use help.\n\nHow to use sheets.");
+        assert!(left.is_empty());
+        assert_eq!(Catalog::default().up_front("a\n\nb", |_| true), ("a\n\nb".to_owned(), Catalog::default()));
+        // None picked: as it was.
+        assert_eq!(c.up_front(&prompt, |_| false), (prompt.clone(), c.clone()));
+    }
+
+    /// A plugin set to always load: its instructions go in, the list keeps the others.
+    #[test]
+    fn up_front_takes_one_and_lists_the_rest() {
+        let c = Catalog::new(vec![plugin("sheets", &["create_sheet"]), plugin("charts", &["make_chart"])]);
+        let prompt = format!("Math: LaTeX.\n\n{}", c.index());
+        let (lines, left) = c.up_front(&prompt, |id| id == "sheets");
+        assert_eq!(left.ids().collect::<Vec<_>>(), ["charts"]);
+        assert_eq!(lines, format!("Math: LaTeX.\n\nHow to use sheets.\n\n{}", left.index()));
+        assert!(!lines.contains("- sheets:"));
+        // Its tools no longer wait.
+        let all = vec![spec("create_sheet"), spec("make_chart"), spec("read_file")];
+        let names: Vec<String> = left.specs(all, &[]).into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["create_sheet", "read_file"]);
+    }
+
+    #[test]
+    fn costs_count_tools_and_instructions_per_plugin() {
+        let c = Catalog::new(vec![plugin("sheets", &["create_sheet"]), plugin("help", &[])]);
+        let big = byob_llm::ToolSpec { name: "create_sheet".into(), description: "x".repeat(700), parameters: json!({}) };
+        let (each, all) = c.costs(&[big, spec("read_file")]);
+        assert!(each["sheets"] > 200 && each["sheets"] > each["help"], "{each:?}");
+        assert_eq!(each["help"], byob_llm::budget::estimate_tokens("How to use help."));
+        assert!(all < each["sheets"] + each["help"], "less the list: {all}");
+        assert_eq!(Catalog::default().costs(&[]), (BTreeMap::new(), 0));
     }
 
     #[test]

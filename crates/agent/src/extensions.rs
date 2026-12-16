@@ -1250,6 +1250,8 @@ fn info(plugin: &Plugin, scope: PluginScope, input: &ComposeIn<'_>, tools: &[Str
             superseded_by: None,
             fluid: m.fluid.clone(),
             logo: logo_file(&plugin.dir).is_some(),
+            on_demand: m.load == byob_plugins::manifest::Load::OnDemand,
+            always_load: false,
         }
     }
 }

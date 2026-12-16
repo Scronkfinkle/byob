@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use byob_plugins::mcp::McpConnector;
 use byob_plugins::{Connector, ConnectorTool};
+use byob_protocol::plugins::{ModelLoading, PluginLoad, PluginLoading};
 use byob_protocol::{ConfigScope, Extensions as ExtMsg, NoticeLevel, PluginInfo, PluginLoadError, PluginScope, ServerMsg, Step};
 use byob_store::{GrantScope, PluginTrust, Secrets, Settings};
 use byob_tools::Registry;
@@ -247,7 +248,11 @@ impl Engine {
         let Some(c) = self.compose_for(chat.as_deref(), Some(id), refresh) else { return };
         let ws = self.ext_workspace(chat.as_deref(), Some(id));
         let workspace = self.workspaces.by_folder(&ws).map(|w| w.id.clone());
+        let loading = Some(self.loading_info(&c, &self.chat_settings(chat.as_deref(), Some(id))));
         let mut plugins = c.infos;
+        for p in plugins.iter_mut().filter(|p| self.always_load.contains(&p.id)) {
+            p.always_load = true;
+        }
         let mut errors = c.errors;
         let mut slash = c.slash;
         // Clients before 13.4 don't know the bundled scope: to them it's global (with origin
@@ -272,7 +277,7 @@ impl Engine {
                 global(s);
             }
         }
-        self.send_to(id, ServerMsg::Extensions(Box::new(ExtMsg { chat, workspace, plugins, errors, slash })));
+        self.send_to(id, ServerMsg::Extensions(Box::new(ExtMsg { chat, workspace, plugins, errors, slash, loading })));
     }
 
     /// `Input::Plugins`: a request from an authoring tool or a turn.
@@ -382,6 +387,70 @@ impl Engine {
             self.plugin_op(&chat, PluginOp::Made { id }, &reply);
         }
         self.plugin_op(&chat, PluginOp::Reload, &reply);
+    }
+
+    // ---- when on-demand plugins load ---------------------------------------------------
+
+    /// When a chat with `settings` loads on-demand plugins: its saved model's own setting
+    /// (with the model's name), else Settings → Chats.
+    pub(crate) fn plugin_load_for(&self, settings: &crate::workspaces::ChatSettings) -> (PluginLoad, Option<ModelLoading>) {
+        let model = settings.profile.as_ref().and_then(|id| self.profiles.get(id));
+        match model.and_then(|p| p.load_plugins.map(|mode| (p, mode))) {
+            Some((p, mode)) => (mode, Some(ModelLoading { name: p.label().to_owned(), mode })),
+            None => (self.plugin_load, None),
+        }
+    }
+
+    /// A composition's plugin lines and on-demand catalog as a chat with `settings` sends
+    /// them: with Load plugins at always, nothing waits; otherwise the plugins set to always
+    /// load don't.
+    pub(crate) fn loading_applied(&self, c: &Composed, settings: &crate::workspaces::ChatSettings) -> (String, crate::lazy::Catalog) {
+        let all = self.plugin_load_for(settings).0 == PluginLoad::Always;
+        c.on_demand.up_front(&c.prompt, |id| all || self.always_load.contains(id))
+    }
+
+    /// What clients show of it: the settings, and what each plugin would add up front.
+    fn loading_info(&self, c: &Composed, settings: &crate::workspaces::ChatSettings) -> PluginLoading {
+        let (each, every) = c.on_demand.costs(&crate::turn::specs(&c.tools));
+        let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+        PluginLoading {
+            mode: self.plugin_load,
+            model: self.plugin_load_for(settings).1,
+            tokens: each.into_iter().map(|(k, v)| (k, n(v))).collect(),
+            every: n(every),
+        }
+    }
+
+    /// `ClientMsg::SetPluginLoading`: Settings → Chats → Load plugins.
+    pub(crate) fn set_plugin_loading(&mut self, client: ClientId, mode: PluginLoad) {
+        self.plugin_load = mode;
+        let stored = Some(mode).filter(|m| *m != PluginLoad::default());
+        self.save_loading(client, |s| s.load_plugins = stored);
+        self.extensions_changed();
+    }
+
+    /// `ClientMsg::SetAlwaysLoad`: a plugin's "Always load".
+    pub(crate) fn set_always_load(&mut self, client: ClientId, plugin: &str, on: bool) {
+        if on {
+            if self.always_load.len() >= byob_types::config::MAX_PLUGIN_SWITCHES {
+                self.notice(client, format!("at most {} plugins can always load", byob_types::config::MAX_PLUGIN_SWITCHES));
+                return;
+            }
+            self.always_load.insert(plugin.to_owned());
+        } else {
+            self.always_load.remove(plugin);
+        }
+        let set = self.always_load.clone();
+        self.save_loading(client, |s| s.always_load = set);
+        self.extensions_changed();
+    }
+
+    fn save_loading(&mut self, client: ClientId, change: impl FnOnce(&mut Settings)) {
+        if let Some(paths) = &self.paths
+            && let Err(e) = Settings::update(&paths.settings(), change)
+        {
+            self.notice(client, format!("couldn't save the settings: {e}"));
+        }
     }
 
     // ---- client messages --------------------------------------------------------------

@@ -20,6 +20,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use byob_types::config::PluginLoad;
+
 use crate::workspace::{ConfigScope, Level};
 
 /// Most characters of a plugin setting's value.
@@ -212,6 +214,15 @@ pub struct PluginInfo {
     /// [`crate::ClientMsg::GetPluginLogo`] (17+, cap [`crate::version::CAP_PLUGIN_LOGOS`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub logo: bool,
+    /// Its manifest says `"load": "on_demand"`: while it is on, its tools and instructions
+    /// reach the model once a chat needs them, unless Load plugins says always or the user
+    /// set it to always load ([`Self::always_load`]) (13.30).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_demand: bool,
+    /// The user set it to load with every request ("Always load"; global,
+    /// [`crate::ClientMsg::SetAlwaysLoad`]) (13.30).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_load: bool,
 }
 
 impl PluginInfo {
@@ -263,6 +274,44 @@ pub struct Extensions {
     /// skills (the same name only once).
     #[serde(default)]
     pub slash: Vec<SlashItem>,
+    /// When on-demand plugins load, for this chat (13.30; `None` from older engines, which
+    /// don't have the setting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading: Option<PluginLoading>,
+}
+
+/// When on-demand plugins go to the model ([`PluginLoad`]), and what that costs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginLoading {
+    /// Settings → Chats → Load plugins (global).
+    pub mode: PluginLoad,
+    /// The chat's saved model sets its own (it wins over [`Self::mode`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelLoading>,
+    /// Estimated tokens each on-demand plugin adds to every request when sent up front (its
+    /// tools' definitions and its instructions), by id: the engine's estimate from the real
+    /// tools and prompt, as for the context meter.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tokens: std::collections::BTreeMap<String, u32>,
+    /// Estimated tokens sending every on-demand plugin up front adds to each request, net of
+    /// the list of them it then doesn't need.
+    #[serde(default)]
+    pub every: u32,
+}
+
+/// A saved model's own Load plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelLoading {
+    /// What the user calls the model.
+    pub name: String,
+    pub mode: PluginLoad,
+}
+
+impl PluginLoading {
+    /// What this chat does: its model's setting, else the global one.
+    pub fn effective(&self) -> PluginLoad {
+        self.model.as_ref().map_or(self.mode, |m| m.mode)
+    }
 }
 
 /// What a `/name` at the start of a message is.
@@ -403,7 +452,7 @@ pub(crate) fn check_sizes(msg: &crate::ClientMsg) -> Result<(), String> {
             id(plugin)?;
             new_id.as_deref().map_or(Ok(()), id)
         }
-        ClientMsg::RemovePlugin { plugin, .. } => id(plugin),
+        ClientMsg::RemovePlugin { plugin, .. } | ClientMsg::SetAlwaysLoad { plugin, .. } => id(plugin),
         ClientMsg::TrustPlugins { workspace, plugins, .. } => {
             if workspace.is_empty() || workspace.len() > crate::workspace::MAX_ID_CHARS {
                 return Err("bad id".into());
@@ -455,6 +504,8 @@ mod tests {
             superseded_by: None,
             fluid: None,
             logo: false,
+            on_demand: true,
+            always_load: true,
         }
     }
 
@@ -473,6 +524,12 @@ mod tests {
                 scope: Some(PluginScope::Workspace),
                 plugin: Some("code".into()),
             }],
+            loading: Some(PluginLoading {
+                mode: PluginLoad::Always,
+                model: Some(ModelLoading { name: "Qwen".into(), mode: PluginLoad::WhenNeeded }),
+                tokens: [("weather".to_owned(), 1200)].into(),
+                every: 1100,
+            }),
         };
         let m = ServerMsg::Extensions(Box::new(ext));
         assert_eq!(ServerMsg::from_json(&m.to_json()).unwrap(), m);
@@ -485,6 +542,8 @@ mod tests {
             ClientMsg::KeepPlugin { plugin: "scratch".into(), scope: PluginScope::Workspace, new_id: Some("weather".into()) },
             ClientMsg::RemovePlugin { plugin: "weather".into(), scope: PluginScope::Chat },
             ClientMsg::TrustPlugins { workspace: "w1".into(), plugins: vec![], trust: true },
+            ClientMsg::SetPluginLoading { mode: PluginLoad::Always },
+            ClientMsg::SetAlwaysLoad { plugin: "weather".into(), on: true },
         ];
         for m in ok {
             assert_eq!(ClientMsg::from_json(&m.to_json()).unwrap(), m);
@@ -495,6 +554,7 @@ mod tests {
             ClientMsg::SetPluginSetting { plugin: "weather".into(), key: "K".into(), value: Some("x".repeat(MAX_SETTING_VALUE_CHARS + 1)) },
             ClientMsg::KeepPlugin { plugin: "a".into(), scope: PluginScope::Global, new_id: Some("Bad".into()) },
             ClientMsg::TrustPlugins { workspace: "w1".into(), plugins: vec!["ok".into(); MAX_TRUSTED_AT_ONCE + 1], trust: true },
+            ClientMsg::SetAlwaysLoad { plugin: "Not an id".into(), on: true },
         ] {
             assert!(bad.check_sizes().is_err(), "{}", bad.to_json());
         }

@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use byob_protocol::plugins::PluginLoad;
 use byob_protocol::profiles::{Effort, Params, Profile, ProfileList, ProfileView, ROLE_MAIN, ROLE_REVIEWER, ROLE_SUBAGENTS, ROLE_UTILITY, ROLE_VISION};
 use byob_protocol::workspace::ToolMode;
 use byob_protocol::{ClientMsg, EngineState, InferenceTest, Link, PRESETS, Preset, ServerMsg};
@@ -76,6 +77,15 @@ struct Editor {
     open_advanced: bool,
     /// Frames left to keep the form's end in view (scripted runs).
     scroll_frames: u8,
+}
+
+/// A model's own Load plugins, as its form offers it.
+pub(crate) fn plugins_label(m: Option<PluginLoad>) -> &'static str {
+    match m {
+        None => "As in Settings → Chats",
+        Some(PluginLoad::Always) => "Every plugin up front",
+        Some(PluginLoad::WhenNeeded) => "Only when needed",
+    }
 }
 
 fn opt_text<T: ToString>(v: Option<T>) -> String {
@@ -378,8 +388,8 @@ impl ModelsUi {
             if let Some(m) = p.tool_mode {
                 line.push_str(&format!(" · tool calling: {}", m.label().to_lowercase()));
             }
-            if p.load_all_plugins {
-                line.push_str(" · every plugin up front");
+            if let Some(m) = p.load_plugins {
+                line.push_str(&format!(" · plugins: {}", plugins_label(Some(m)).to_lowercase()));
             }
             ui.label(RichText::new(line).small().color(t.text_faint)).on_hover_text(&what);
             if let Some(Tested::Done(r)) = test
@@ -512,10 +522,18 @@ impl ModelsUi {
                     .response
                     .on_hover_text("A property of the model: when set, it beats the chat's and project's tool calling setting");
                 ui.end_row();
-                ui.label("Plugins");
-                ui.checkbox(&mut e.profile.load_all_plugins, "Load every plugin up front").on_hover_text(
-                    "Send every plugin's tools and instructions with each request. Off, plugins used now and then (spreadsheets, charts, mail…) load when a chat needs them, which keeps requests small for local servers. On suits hosted models that cache the prompt, or a model that doesn't find plugins it hasn't loaded",
-                );
+                ui.label("Load plugins");
+                crate::form::combo(("profile-plugins", &e.profile.id))
+                    .selected_text(plugins_label(e.profile.load_plugins))
+                    .show_ui(ui, |ui| {
+                        for m in [None, Some(PluginLoad::Always), Some(PluginLoad::WhenNeeded)] {
+                            ui.selectable_value(&mut e.profile.load_plugins, m, plugins_label(m));
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "When plugins like spreadsheets, charts and mail go to this model. Usually as Settings → Chats → Load plugins says (when a chat needs them, unless you change it there). Every plugin up front suits hosted models that cache the prompt, or a model that doesn't find plugins it hasn't loaded; only when needed keeps requests small for a local server. Plugins set to Always load on the Plugins page go either way",
+                    );
                 ui.end_row();
             });
             let open = std::mem::take(&mut e.open_advanced).then_some(true);

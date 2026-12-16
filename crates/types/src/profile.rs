@@ -165,11 +165,12 @@ pub struct Profile {
     /// instead of the global setting. A workspace's or chat's own threshold still wins.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub compact_percent: Option<u8>,
-    /// Send every switched-on plugin's tools and instructions with each request, instead of
-    /// loading the on-demand ones as a chat needs them (13.30): for hosted models that cache
-    /// the prompt on their side, or a model that doesn't find what isn't loaded yet.
-    #[serde(default, deserialize_with = "lenient_or_default", skip_serializing_if = "is_false")]
-    pub load_all_plugins: bool,
+    /// When its chats load the on-demand plugins, overriding Settings → Chats → Load plugins
+    /// (`None`: as set there). `Always` suits hosted models that cache the prompt on their
+    /// side, or a model that doesn't find what isn't loaded yet (13.30). Read from the older
+    /// `load_all_plugins: true` too ([`Profile::migrate`]).
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub load_plugins: Option<crate::config::PluginLoad>,
     /// Request parameters, sent with every chat request made with it.
     #[serde(default, deserialize_with = "lenient_or_default", skip_serializing_if = "Params::is_empty")]
     pub params: Params,
@@ -217,6 +218,17 @@ pub fn same_url(a: &str, b: &str) -> bool {
 }
 
 impl Profile {
+    /// Bring fields of older builds up to date: `load_all_plugins: true` (before 0.3.16) is
+    /// [`PluginLoad::Always`](crate::config::PluginLoad::Always).
+    pub fn migrate(&mut self) {
+        if let Some(old) = self.extra.remove("load_all_plugins")
+            && old == Value::Bool(true)
+            && self.load_plugins.is_none()
+        {
+            self.load_plugins = Some(crate::config::PluginLoad::Always);
+        }
+    }
+
     /// Is it usable (a URL and a model)?
     pub fn usable(&self) -> bool {
         !self.base_url.trim().is_empty() && !self.model.trim().is_empty()
@@ -252,6 +264,7 @@ impl Profile {
     /// Check an untrusted profile: trims text, refuses what doesn't fit. The id is the
     /// caller's business (the engine makes new ones).
     pub fn validated(mut self) -> Result<Self, String> {
+        self.migrate();
         self.name = self.name.trim().to_owned();
         self.base_url = self.base_url.trim().to_owned();
         self.model = self.model.trim().to_owned();
@@ -321,6 +334,7 @@ pub fn profiles_from(v: Value, warnings: &mut Vec<String>) -> BTreeMap<String, P
         match serde_json::from_value::<Profile>(entry) {
             Ok(mut p) if out.len() < MAX_PROFILES => {
                 p.id.clone_from(&id);
+                p.migrate();
                 out.insert(id, p);
             }
             Ok(_) => warnings.push(format!("ignored profile {id:?}: at most {MAX_PROFILES} profiles")),
@@ -535,7 +549,7 @@ mod tests {
         });
         let p: Profile = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(p.tool_mode, Some(ToolMode::Native));
-        assert!(!p.load_all_plugins, "on demand unless asked");
+        assert_eq!(p.load_plugins, None, "as Settings → Chats says unless asked");
         assert_eq!((p.subagents, p.max_parallel, p.context), (true, Some(2), Some(32768)));
         assert_eq!(p.params.temperature, Some(0.7));
         assert_eq!(p.params.rest.get("min_p"), Some(&serde_json::json!(0.05)));
@@ -568,6 +582,32 @@ mod tests {
         assert_eq!((p.id.as_str(), p.tool_mode, p.max_parallel, p.params.is_empty()), ("ok", None, None, true));
         assert_eq!(warnings.len(), 2);
         assert!(profiles_from(Value::Null, &mut warnings).is_empty());
+    }
+
+    /// `load_all_plugins: true` (the first build of the setting) reads as "every plugin up
+    /// front" and is written back in the new form; `false` is simply gone.
+    #[test]
+    fn load_all_plugins_becomes_load_plugins_always() {
+        use crate::config::PluginLoad;
+        let mut warnings = Vec::new();
+        let v = serde_json::json!({
+            "big": {"base_url": "http://h/v1", "model": "m", "load_all_plugins": true},
+            "small": {"base_url": "http://h/v1", "model": "m", "load_all_plugins": false},
+            "new": {"base_url": "http://h/v1", "model": "m", "load_plugins": "when_needed", "load_all_plugins": true},
+            "odd": {"base_url": "http://h/v1", "model": "m", "load_plugins": "sometimes"},
+        });
+        let ps = profiles_from(v, &mut warnings);
+        assert_eq!(ps["big"].load_plugins, Some(PluginLoad::Always));
+        assert_eq!(ps["small"].load_plugins, None);
+        assert_eq!(ps["new"].load_plugins, Some(PluginLoad::WhenNeeded), "the new field wins");
+        assert_eq!(ps["odd"].load_plugins, None, "a value this build doesn't know reads as unset");
+        let saved = serde_json::to_value(&ps["big"]).unwrap();
+        assert_eq!((saved.get("load_plugins"), saved.get("load_all_plugins")), (Some(&serde_json::json!("always")), None));
+        assert!(ps.values().all(|p| !p.extra.contains_key("load_all_plugins")));
+        // From a client of that build too.
+        let mut sent = ps["small"].clone();
+        sent.extra.insert("load_all_plugins".into(), Value::Bool(true));
+        assert_eq!(sent.validated().unwrap().load_plugins, Some(PluginLoad::Always));
     }
 
     #[test]

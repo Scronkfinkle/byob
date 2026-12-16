@@ -519,28 +519,137 @@ fn the_state_note_survives_a_restart() {
     assert!(extends(&reqs[2], &reqs[3]), "{}", prefix_report(&reqs[2], &reqs[3]));
 }
 
-/// A model set to load every plugin up front gets all their tools and instructions from the
-/// first request, and no list to load from.
-#[test]
-fn a_model_can_load_every_plugin_up_front() {
-    let mut app = App::new(vec![Reply::Text("hi")], |c| {
-        let p = byob_types::profile::Profile {
-            id: "big".into(),
-            name: "Big".into(),
-            base_url: c.inference.base_url.clone(),
-            model: c.inference.model.clone(),
-            load_all_plugins: true,
-            ..Default::default()
-        };
-        c.profiles.insert("big".into(), p);
-    });
-    app.c.send(ClientMsg::SetLevelProfile { scope: byob_protocol::ConfigScope::Global, profile: Some("big".into()) });
-    app.turn("hello");
-    let req = &app.requests()[0];
+use byob_types::config::PluginLoad;
+
+/// Every on-demand plugin's tools and instructions are in `req`, and no list to load from.
+fn sends_every_plugin(req: &serde_json::Value) {
     let (tools, prompt) = (names(req), system(req));
     for t in ["create_sheet", "make_chart", "ui_look", "create_routine", "room_join", "byob_help", "make_tool"] {
         assert!(tools.iter().any(|n| n == t), "{t} isn't offered: {tools:?}");
     }
     assert!(!tools.iter().any(|n| n == crate::lazy::TOOL) && !prompt.contains("More tools, loaded on demand"), "{prompt}");
     assert!(prompt.contains("Spreadsheets: for a .csv") && prompt.contains("For questions about byob itself"), "{prompt}");
+}
+
+/// `req` lists the on-demand plugins and offers none of their tools.
+fn sends_the_list(req: &serde_json::Value) {
+    let (tools, prompt) = (names(req), system(req));
+    for t in ["create_sheet", "make_chart", "byob_help", "make_tool"] {
+        assert!(!tools.iter().any(|n| n == t), "{t} is offered: {tools:?}");
+    }
+    assert!(tools.iter().any(|n| n == crate::lazy::TOOL) && prompt.contains("More tools, loaded on demand"), "{prompt}");
+    assert!(!prompt.contains("Spreadsheets: for a .csv"), "{prompt}");
+}
+
+/// A saved model for the fake server, its Load plugins set to `mode`, as the default model.
+fn with_model(app: &mut App, url: &str, mode: Option<PluginLoad>) {
+    let p = byob_types::profile::Profile {
+        id: "big".into(),
+        name: "Big".into(),
+        base_url: url.into(),
+        model: "default".into(),
+        load_plugins: mode,
+        ..Default::default()
+    };
+    app.c.send(ClientMsg::CreateProfile { profile: p, api_key: None, assign: None, make_main: true });
+}
+
+/// Settings → Chats → Load plugins: "Always" sends every plugin's tools and instructions from
+/// the first request; back at "When a chat needs them", the list again. It's saved.
+#[test]
+fn load_plugins_always_sends_every_plugin_and_when_needed_the_list() {
+    let mut app = App::new(vec![Reply::Text("hi"), Reply::Text("hi")], |_| {});
+    let loading = app.ext.as_ref().and_then(|e| e.loading.clone()).expect("the engine says how plugins load");
+    assert_eq!((loading.mode, loading.model.is_none()), (PluginLoad::WhenNeeded, true));
+    // What going up front costs: the engine's estimate from the real tools and prompt.
+    assert!(loading.every > 3_000, "{loading:?}");
+    assert!(loading.tokens.get("sheets").is_some_and(|n| *n > 500), "{loading:?}");
+    sends_the_list(&{
+        app.turn("hello");
+        app.requests()[0].clone()
+    });
+    app.c.send(ClientMsg::SetPluginLoading { mode: PluginLoad::Always });
+    app.c.send(ClientMsg::NewChat { workspace: None });
+    app.turn("hello");
+    sends_every_plugin(&app.requests()[1]);
+    assert_eq!(app.ext.as_ref().and_then(|e| e.loading.as_ref()).map(|l| l.mode), Some(PluginLoad::Always));
+    let saved = byob_store::Settings::load(&Paths::at(app._home.path()).settings()).value;
+    assert_eq!(saved.load_plugins, Some(PluginLoad::Always));
+    app.c.send(ClientMsg::SetPluginLoading { mode: PluginLoad::WhenNeeded });
+    while !matches!(recv(&mut app.c), ServerMsg::Extensions(e) if e.loading.as_ref().is_some_and(|l| l.mode == PluginLoad::WhenNeeded)) {}
+    let saved = byob_store::Settings::load(&Paths::at(app._home.path()).settings()).value;
+    assert_eq!(saved.load_plugins, None, "the default isn't written down");
+}
+
+/// A plugin set to "Always load" goes with every request: its tools and instructions from
+/// the first one, out of the list, which keeps the others.
+#[test]
+fn a_plugin_set_to_always_load_skips_the_load_step() {
+    let mut app = App::new(vec![Reply::Text("hi")], |_| {});
+    app.c.send(ClientMsg::SetAlwaysLoad { plugin: "sheets".into(), on: true });
+    app.turn("hello");
+    let req = &app.requests()[0];
+    let (tools, prompt) = (names(req), system(req));
+    assert!(tools.iter().any(|n| n == "create_sheet") && !tools.iter().any(|n| n == "make_chart"), "{tools:?}");
+    assert!(prompt.contains("Spreadsheets: for a .csv"), "{prompt}");
+    assert!(prompt.contains("More tools, loaded on demand") && prompt.contains("\n- charts: ") && !prompt.contains("\n- sheets: "), "{prompt}");
+    let ext = app.ext.clone().unwrap();
+    let sheets = ext.plugins.iter().find(|p| p.id == "sheets").unwrap();
+    assert!(sheets.on_demand && sheets.always_load);
+    assert!(ext.plugins.iter().find(|p| p.id == "charts").is_some_and(|p| p.on_demand && !p.always_load));
+    assert!(ext.plugins.iter().find(|p| p.id == "artifacts").is_some_and(|p| !p.on_demand), "always loaded anyway");
+    let saved = byob_store::Settings::load(&Paths::at(app._home.path()).settings()).value;
+    assert_eq!(saved.always_load.iter().collect::<Vec<_>>(), ["sheets"]);
+}
+
+/// A saved model's own Load plugins beats Settings → Chats, either way; unset, it follows it.
+#[test]
+fn a_models_own_load_plugins_beats_the_global_one() {
+    let script = vec![Reply::Text("hi"), Reply::Text("hi"), Reply::Text("hi")];
+    let url = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let u = std::sync::Arc::clone(&url);
+    let mut app = App::new(script, move |c| *u.lock().unwrap() = c.inference.base_url.clone());
+    let url = url.lock().unwrap().clone();
+    // Global: when needed; the model: every plugin up front.
+    with_model(&mut app, &url, Some(PluginLoad::Always));
+    app.turn("hello");
+    sends_every_plugin(&app.requests()[0]);
+    let loading = app.ext.as_ref().and_then(|e| e.loading.clone()).unwrap();
+    assert_eq!((loading.mode, loading.effective()), (PluginLoad::WhenNeeded, PluginLoad::Always));
+    assert_eq!(loading.model.map(|m| m.name), Some("Big".to_owned()));
+    // Global: always; the model: only when needed.
+    app.c.send(ClientMsg::SetPluginLoading { mode: PluginLoad::Always });
+    let p = byob_types::profile::Profile {
+        id: "big".into(),
+        name: "Big".into(),
+        base_url: url.clone(),
+        model: "default".into(),
+        load_plugins: Some(PluginLoad::WhenNeeded),
+        ..Default::default()
+    };
+    app.c.send(ClientMsg::UpdateProfile { profile: p.clone(), api_key: None });
+    app.c.send(ClientMsg::NewChat { workspace: None });
+    app.turn("hello");
+    sends_the_list(&app.requests()[1]);
+    // The model as the Plugins page… as Settings → Chats says: always.
+    app.c.send(ClientMsg::UpdateProfile { profile: byob_types::profile::Profile { load_plugins: None, ..p }, api_key: None });
+    app.c.send(ClientMsg::NewChat { workspace: None });
+    app.turn("hello");
+    sends_every_plugin(&app.requests()[2]);
+}
+
+/// A model saved by the first build of the setting (`load_all_plugins: true`) still loads
+/// every plugin up front.
+#[test]
+fn an_old_load_all_plugins_model_still_loads_every_plugin() {
+    let mut app = App::new(vec![Reply::Text("hi")], |c| {
+        let home = c.paths.clone().unwrap();
+        let old = serde_json::json!({"profiles": {"big": {"name": "Big", "base_url": c.inference.base_url, "model": "default", "load_all_plugins": true}}});
+        std::fs::write(home.settings(), old.to_string()).unwrap();
+        // As the app does: profiles from settings.json.
+        c.profiles = byob_store::Settings::load(&home.settings()).value.profiles;
+    });
+    app.c.send(ClientMsg::SetLevelProfile { scope: byob_protocol::ConfigScope::Global, profile: Some("big".into()) });
+    app.turn("hello");
+    sends_every_plugin(&app.requests()[0]);
 }

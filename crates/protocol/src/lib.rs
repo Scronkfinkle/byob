@@ -380,6 +380,20 @@ pub enum ClientMsg {
     },
     /// Read the plugin folders of the chat in view again now.
     ReloadPlugins,
+    /// Settings → Chats → Load plugins: when on-demand plugins go to the model, everywhere
+    /// (a saved model may override it). Applies from the next request. Answered with
+    /// [`ServerMsg::Extensions`] (13.30; send it only to an engine whose
+    /// [`plugins::Extensions::loading`] is set).
+    SetPluginLoading {
+        mode: plugins::PluginLoad,
+    },
+    /// "Always load" on an on-demand plugin: send it with every request (`on`), or when a
+    /// chat needs it like the rest. Global. Answered with [`ServerMsg::Extensions`] (13.30, as
+    /// [`ClientMsg::SetPluginLoading`]).
+    SetAlwaysLoad {
+        plugin: String,
+        on: bool,
+    },
     /// Let the plugins that came with workspace `workspace`'s folder run their tools and
     /// servers (`trust: true`), or keep them to skills and prompt lines without asking again
     /// (`false`). `plugins` empty: all of them.

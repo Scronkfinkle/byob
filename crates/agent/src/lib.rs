@@ -729,6 +729,11 @@ struct Engine {
     layout: byob_protocol::layout::Layout,
     /// Whether closing the desktop window keeps byob running (settings.json `keep_running`).
     keep_running: byob_types::desktop::KeepRunning,
+    /// When on-demand plugins go to the model (settings.json `load_plugins`, Settings →
+    /// Chats); a chat's saved model may override it ([`Self::plugin_load_for`]).
+    plugin_load: byob_types::config::PluginLoad,
+    /// On-demand plugins that go with every request anyway (settings.json `always_load`).
+    always_load: BTreeSet<String>,
     /// Look reports and requests, numbered; requests waiting for a window's answer ([`look`]).
     look_seq: u64,
     look_waits: BTreeMap<u64, look::Waiting>,
@@ -864,7 +869,8 @@ impl Engine {
         let layout = Self::load_layout(config.paths.as_ref());
         let routines = routines::Routines::open(config.paths.as_ref(), config.clock);
         let messaging = messaging::Messaging::open(config.paths.as_ref());
-        let keep_running = config.paths.as_ref().map(|p| byob_store::Settings::load(&p.settings()).value.keep_running).unwrap_or_default();
+        let saved = config.paths.as_ref().map(|p| byob_store::Settings::load(&p.settings()).value).unwrap_or_default();
+        let (keep_running, plugin_load, always_load) = (saved.keep_running, saved.load_plugins.unwrap_or_default(), saved.always_load);
         let sink_inbox = inbox.clone();
         let sink: backends::SinkFor = Arc::new(move |dir, plugin, generation| {
             let (inbox, dir, plugin) = (sink_inbox.clone(), dir.to_path_buf(), plugin.to_owned());
@@ -933,6 +939,8 @@ impl Engine {
             roles: config.roles,
             layout,
             keep_running,
+            plugin_load,
+            always_load,
             look_seq: 0,
             look_waits: BTreeMap::new(),
             capture_waits: BTreeMap::new(),
@@ -1780,6 +1788,8 @@ impl Engine {
             ClientMsg::CheckContainers => self.check_containers(id),
             ClientMsg::GetExtensions => self.send_extensions(id, true),
             ClientMsg::SetPluginEnabled { scope, plugin, enabled } => self.set_plugin_enabled(id, scope, &plugin, enabled),
+            ClientMsg::SetPluginLoading { mode } => self.set_plugin_loading(id, mode),
+            ClientMsg::SetAlwaysLoad { plugin, on } => self.set_always_load(id, &plugin, on),
             ClientMsg::SetPluginSetting { plugin, key, value } => self.set_plugin_setting(id, &plugin, &key, value),
             ClientMsg::KeepPlugin { plugin, scope, new_id } => self.keep_plugin_msg(id, &plugin, scope, new_id),
             ClientMsg::RemovePlugin { plugin, scope } => self.remove_plugin_msg(id, &plugin, scope),
@@ -2342,17 +2352,19 @@ impl Engine {
             .filter(|_| eff.subagents.value && delegate_on)
             .and_then(|ws| self.delegation_env(&settings, &llm, &plan, ws, &plugin_agents, plugin_guidance))
             .map(Arc::new);
-        // A model that loads every plugin up front: no on-demand list, all of it now.
-        let up_front = settings.profile.as_ref().and_then(|id| self.profiles.get(id)).is_some_and(|p| p.load_all_plugins);
-        let on_demand = composed.as_ref().map(|c| c.on_demand.clone()).unwrap_or_default();
-        let plugin_lines = composed.as_ref().map(|c| c.prompt.clone()).unwrap_or_default();
+        // Load plugins (Settings → Chats, or the model's own): what goes up front, and the
+        // list of what waits.
+        let (plugin_lines, on_demand) = match &composed {
+            Some(c) => self.loading_applied(c, &settings),
+            None => (String::new(), lazy::Catalog::default()),
+        };
         let chat_prompt = ChatPrompt {
             plugin_sections: composed.as_ref().map(|c| c.sections.clone()).unwrap_or_default(),
-            plugin_lines: if up_front { on_demand.up_front(&plugin_lines) } else { plugin_lines },
+            plugin_lines,
             delegation: delegation.as_ref().map(|env| delegate::prompt_section(&env.agents, &env.offered())),
             hooks: composed.as_ref().map_or_else(|| self.default_hooks.clone(), |c| hooks::Hooks::new(c.hooks.clone())),
             compaction: composed.as_ref().is_none_or(|c| c.hooks.iter().any(|b| b.id == compact::HOOK)),
-            on_demand: if up_front { lazy::Catalog::default() } else { on_demand },
+            on_demand,
         };
         self.chat_prompts.insert(chat.clone(), chat_prompt.clone());
         let compaction = self.compact_options(eff);

@@ -136,6 +136,8 @@ impl Engine {
         }
         self.broadcast_profiles();
         self.broadcast_workspaces();
+        // A model's own Load plugins shows on the Plugins page and in Settings → Chats.
+        self.extensions_changed();
         saved
     }
 

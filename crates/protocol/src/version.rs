@@ -75,7 +75,12 @@ pub const PROTOCOL_MINOR: u32 = 30;
 // and `LibraryFile::picture` (cap `artifact_pictures`); `.svg` media are `image`s (served as PNG).
 // 28 — seitan.chat rooms: `ClientMsg::Room` (`RoomAction`), `ServerMsg::Rooms` (`LinkedRoom`) (cap
 // `seitan_rooms`).
-// 30 — `Profile::load_all_plugins` (no cap: an older peer keeps it in `Profile::extra`).
+// 30 — when on-demand plugins load (`PluginLoad`): `Profile::load_plugins` (a saved model's
+// override; read from the unreleased `load_all_plugins: true` too), `Extensions::loading`
+// (Settings → Chats → Load plugins, the chat's model's override, estimated tokens),
+// `PluginInfo::{on_demand, always_load}`, `ClientMsg::{SetPluginLoading, SetAlwaysLoad}` (no cap:
+// sent only to an engine whose `Extensions::loading` is set; an older peer keeps
+// `load_plugins` in `Profile::extra`).
 
 /// Cap: the engine takes [`crate::ClientMsg::Rewind`] (and the client offers it).
 pub const CAP_REWIND: &str = "rewind";
