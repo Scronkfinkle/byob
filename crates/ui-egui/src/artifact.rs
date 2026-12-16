@@ -738,12 +738,19 @@ impl Artifacts {
                             if shape.visible("artifact.kind", false) {
                                 kind_badge(ui, t, &caps.label);
                             }
-                            ui.add(egui::Label::new(RichText::new(&a.title).strong().color(t.text_strong)).truncate());
-                            if shape.visible("artifact.version", false) {
-                                ui.label(RichText::new(format!("v{version}")).small().color(t.text_dim));
+                            let shown = shape.visible("artifact.version", false);
+                            let v = shown.then(|| RichText::new(format!("v{version}")).small().color(t.text_dim));
+                            let note_text = (shown && !note.is_empty()).then(|| RichText::new(&note).small().color(t.text_dim));
+                            // A long note gets at most a third of the row; the title the rest.
+                            let note_room = note_text.as_ref().map(|n| text_width(ui, n).min(ui.available_width() / 3.0));
+                            let gap = ui.spacing().item_spacing.x;
+                            let tail = v.as_ref().map_or(0.0, |v| text_width(ui, v) + gap) + note_room.map_or(0.0, |w| w + gap);
+                            title_label(ui, RichText::new(&a.title).strong().color(t.text_strong), tail);
+                            if let Some(v) = v {
+                                ui.label(v);
                             }
-                            if !note.is_empty() && shape.visible("artifact.version", false) {
-                                ui.add(egui::Label::new(RichText::new(&note).small().color(t.text_dim)).truncate()).on_hover_text(&note);
+                            if let Some(n) = note_text {
+                                ui.add(egui::Label::new(n).truncate()).on_hover_text(&note);
                             }
                         });
                     });
@@ -811,13 +818,18 @@ impl Artifacts {
                             if shape.visible("artifact.kind", false) {
                                 kind_badge(ui, t, &caps.label);
                             }
-                            ui.add(egui::Label::new(RichText::new(&a.title).color(t.text_strong)).truncate()).on_hover_text(&a.filename);
-                            if shape.visible("artifact.version", false) {
-                                ui.label(RichText::new(format!("v{version}")).small().color(t.text_dim));
+                            let v = shape.visible("artifact.version", false).then(|| RichText::new(format!("v{version}")).small().color(t.text_dim));
+                            let label = status.label().map(|l| RichText::new(l).small().color(t.text_dim));
+                            let gap = ui.spacing().item_spacing.x;
+                            let tail = v.as_ref().map_or(0.0, |v| text_width(ui, v) + gap)
+                                + label.as_ref().map_or(0.0, |l| STATUS_DOT + gap + text_width(ui, l) + gap);
+                            title_label(ui, RichText::new(&a.title).color(t.text_strong), tail).on_hover_text(&a.filename);
+                            if let Some(v) = v {
+                                ui.label(v);
                             }
-                            if let Some(label) = status.label() {
+                            if let Some(label) = label {
                                 status_dot(ui, t, status);
-                                ui.label(RichText::new(label).small().color(t.text_dim));
+                                ui.label(label);
                             }
                         });
                     });
@@ -1064,9 +1076,12 @@ fn status_color(t: &Tokens, status: AppStatus) -> Option<egui::Color32> {
     }
 }
 
+/// How wide [`status_dot`] is.
+const STATUS_DOT: f32 = 8.0;
+
 /// A small live (green) / paused (gray) / stopped (red) dot.
 fn status_dot(ui: &mut egui::Ui, t: &Tokens, status: AppStatus) {
-    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(STATUS_DOT, STATUS_DOT), egui::Sense::hover());
     if let Some(c) = status_color(t, status) {
         ui.painter().circle_filled(rect.center(), 3.5, c);
     }
@@ -1103,6 +1118,23 @@ fn rail_icon(ui: &mut egui::Ui, t: &Tokens, a: &Artifact, active: bool, status: 
         p.circle_filled(at, 3.2, c);
     }
     resp
+}
+
+/// A card's or chip's title, cut short to leave `tail` points of the row for what follows it
+/// (version, note, status). Cut short to the whole row, it left nothing for them, and they
+/// were laid out past the card's right edge, widening the chat past the window (#9).
+fn title_label(ui: &mut egui::Ui, title: RichText, tail: f32) -> egui::Response {
+    let room = (ui.available_width() - tail).max(0.0);
+    ui.scope(|ui| {
+        ui.set_max_width(room);
+        ui.add(egui::Label::new(title).truncate())
+    })
+    .inner
+}
+
+/// How wide `text` is on one line.
+fn text_width(ui: &egui::Ui, text: &RichText) -> f32 {
+    egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
 }
 
 fn kind_badge(ui: &mut egui::Ui, t: &Tokens, label: &str) {
@@ -1198,6 +1230,54 @@ mod tests {
     fn frame(ctx: &egui::Context, f: impl FnMut(&mut egui::Ui)) {
         let mut out = ctx.run_ui(egui::RawInput::default(), f);
         out.textures_delta.clear();
+    }
+
+    /// A card and a minimized chip with a long title and version note at phone widths: the
+    /// title is cut short and what follows it stays inside the card, clear of its buttons (it
+    /// was laid out past the right edge, over the minimize button, widening the chat, #9).
+    #[test]
+    fn a_long_titles_card_and_chip_stay_inside_their_width() {
+        let mut s = Artifacts::default();
+        let mut a = artifact("issue", ArtifactKind::Text, "issue.md", &[1, 2]);
+        a.title = "byob issue: images dropped on replay, with a title much longer than a phone is wide".into();
+        a.versions[1].note = "A note about this version that is also far too long to fit".into();
+        s.apply(&ServerMsg::Artifacts { chat: Some("c".into()), artifacts: vec![a] });
+        let ctx = egui::Context::default();
+        let t = Tokens::dark();
+        let refs = [ArtifactRef { id: "issue".into(), version: 2 }];
+        for minimized in [false, true] {
+            s.pane.set_minimized("issue", minimized);
+            for width in [200.0, 260.0, 390.0, 530.0] {
+                let mut used = egui::Rect::NOTHING;
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    s.begin_frame(ui.ctx(), &t, false);
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        s.cards(ui, &t, &refs);
+                        used = ui.min_rect();
+                    });
+                });
+                out.textures_delta.clear();
+                s.end_frame(&ctx);
+                assert!(used.width() <= width + 0.5, "minimized: {minimized}, {width} wide: the card takes {:.1}", used.width());
+                // Nor is anything drawn over something else (the version over Show).
+                fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+                    match shape {
+                        egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                        egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                        _ => {}
+                    }
+                }
+                let mut texts = Vec::new();
+                out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+                for (i, (a, ra)) in texts.iter().enumerate() {
+                    for (b, rb) in &texts[i + 1..] {
+                        assert!(!ra.shrink(0.1).intersects(rb.shrink(0.1)), "minimized: {minimized}, {width} wide: {a:?} {ra:?} overlaps {b:?} {rb:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// A chart drawn from a sheet says so under it, and Open sheet shows the sheet.

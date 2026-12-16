@@ -71,6 +71,9 @@ struct Chat {
     /// Texts to click, this far right of where they start (left of it: an arrow).
     clicks: Vec<(&'static str, f32)>,
     shown: Vec<&'static str>,
+    /// More the engine says with the transcript, and once asked (with the media).
+    before: Vec<ServerMsg>,
+    after: Vec<ServerMsg>,
 }
 
 /// Lays `chat` out at `width` points (zoom and the display's scaling only change how many
@@ -83,6 +86,7 @@ fn chat_overflow(width: f32, knobs: theme::Knobs, chat: &Chat) -> Vec<String> {
     prefs.knobs = knobs;
     app.set_prefs(prefs);
     fake.inbox.lock().unwrap().push(ServerMsg::Transcript { entries: chat.entries.clone() });
+    fake.inbox.lock().unwrap().extend(chat.before.iter().cloned());
     let ctx = egui::Context::default();
     ctx.global_style_mut(|s| s.animation_time = 0.0);
     let mut shapes = Vec::new();
@@ -98,6 +102,7 @@ fn chat_overflow(width: f32, knobs: theme::Knobs, chat: &Chat) -> Vec<String> {
             for (path, content) in &chat.media {
                 fake.inbox.lock().unwrap().push(ServerMsg::Media { path: path.clone(), content: content.clone() });
             }
+            fake.inbox.lock().unwrap().extend(chat.after.iter().cloned());
         }
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         let mut events = Vec::new();
@@ -170,7 +175,7 @@ fn overflow(width: f32, knobs: theme::Knobs) -> Vec<String> {
         .into_iter()
         .map(|p| (p.to_owned(), byob_protocol::MediaContent::Image { mime: "image/png".into(), data: shot.clone() }))
         .collect();
-    chat_overflow(width, knobs, &Chat { entries, media, clicks: vec![], shown: vec!["shot.png", "photo.png"] })
+    chat_overflow(width, knobs, &Chat { entries, media, clicks: vec![], shown: vec!["shot.png", "photo.png"], ..Chat::default() })
 }
 
 /// `content` in a reply (which may carry `steps`), then a paragraph of yours and a reply
@@ -214,6 +219,7 @@ fn charts_fit_a_phone_chat() {
         media: vec![("sales.chart.json".into(), byob_protocol::MediaContent::Chart { spec })],
         clicks: vec![("Show data", 5.0)],
         shown: vec!["Sales"],
+        ..Chat::default()
     });
 }
 
@@ -349,6 +355,55 @@ fn questions_and_subagents_fit() {
         ..Default::default()
     }));
     check(&Chat { entries: with_reply("", vec![q, d]), shown: vec!["Which one", "Skip", "Found /home"], ..Chat::default() });
+}
+
+/// A document artifact's card in a reply on a phone, with a long title, version note and
+/// preview lines and three versions: the card, its buttons and the messages after it stay
+/// inside the chat (issue #9).
+#[test]
+fn artifact_cards_fit_a_phone_chat() {
+    use byob_protocol::{Artifact, ArtifactKind, ArtifactRef, ArtifactVersion};
+    let title = "byob issue: images dropped on replay from the chat history, with a title much longer than a phone is wide";
+    let versions = (1..=3)
+        .map(|n| ArtifactVersion {
+            n,
+            path: format!(".byob/artifacts/issue/v{n}"),
+            created_at: 0,
+            note: format!("Revision {n}: {LONG}"),
+            size: 3,
+            turn: String::new(),
+        })
+        .collect();
+    let artifact = Artifact {
+        id: "issue".into(),
+        kind: ArtifactKind::Text,
+        content_type: ArtifactKind::Text.content_type("byob-issue-image-replay.md").into(),
+        title: title.into(),
+        filename: "byob-issue-image-replay.md".into(),
+        versions,
+        network: false,
+    };
+    let doc = format!(
+        "# {title}\n\n**Type:** bug (behavior gap) · **Area:** chat storage / history {}\n\n{}\n\nEnvironment and more lines after it.",
+        unbroken(),
+        unbroken()
+    );
+    let mut s = step(10, &format!("Made {title}"));
+    s.artifacts = vec![ArtifactRef { id: "issue".into(), version: 3 }];
+    s.media = vec![byob_protocol::MediaRef::new("byob-issue-image-replay.md", 10)];
+    check(&Chat {
+        entries: with_reply("Drafted.", vec![s]),
+        before: vec![ServerMsg::Artifacts { chat: None, artifacts: vec![artifact] }],
+        after: vec![ServerMsg::ArtifactFile {
+            id: "issue".into(),
+            version: 3,
+            data: Some(byob_protocol::media::encode(doc.as_bytes())),
+            error: None,
+            picture: None,
+        }],
+        shown: vec!["Show", "Export", "3 versions", "**Type:"],
+        ..Chat::default()
+    });
 }
 
 /// Images wider than the chat (a screenshot in a reply, a photo you attached) at every
