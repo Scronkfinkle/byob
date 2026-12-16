@@ -185,6 +185,22 @@ pub enum TurnEvent {
         id: u64,
         reply: Sender<Option<Steered>>,
     },
+    /// Entry `id`'s turn told the model the chat's state in `note`, before user message
+    /// `user` (see [`crate::context`]): the engine keeps it with that message.
+    Context {
+        id: u64,
+        user: u64,
+        note: String,
+    },
+}
+
+/// What a top-level turn needs to tell the model the chat's state ([`crate::context`]).
+#[derive(Debug, Clone, Default)]
+pub struct TurnContext {
+    /// The note the model last got in this chat (empty: none).
+    pub told: String,
+    /// The user's message the turn answers (the note goes before it).
+    pub user: u64,
 }
 
 /// What a turn gets when the user steered it (see [`TurnEvent::Steer`]).
@@ -280,6 +296,11 @@ pub struct Setup {
     /// A child turn shares its parent's ledger of calls the reviewer denied. `None`: a new
     /// one.
     pub review_denied: Option<crate::review::Denied>,
+    /// The chat's on-demand plugins and what it has loaded of them (`None`: every tool goes
+    /// to the model, as in child turns); see [`crate::lazy`].
+    pub lazy: Option<Arc<crate::lazy::Loaded>>,
+    /// Tell the model the chat's state before the user's message (`None`: child turns).
+    pub context: Option<TurnContext>,
 }
 
 /// A turn's tools, swappable between rounds (never during a call: a round works on the
@@ -469,6 +490,8 @@ struct Turn {
     /// Calls the reviewer denied since the user's latest message, and why, by `name:args`:
     /// not put to it again. A child turn shares its parent's.
     review_denied: crate::review::Denied,
+    /// How many on-demand plugins the system prompt has the instructions of.
+    prompt_loaded: usize,
 }
 
 /// A call that passed the checks and the gate, about to run.
@@ -561,6 +584,56 @@ impl Turn {
             called: Vec::new(),
             review_denied: review_denied.unwrap_or_default(),
             tool_images: Default::default(),
+            prompt_loaded: 0,
+        }
+    }
+
+    /// Build the system prompt with every `before_prompt` hook (plugins' backends included),
+    /// with the instructions of the on-demand plugins loaded so far. Child turns keep theirs.
+    fn system_prompt(&mut self) -> Result<(), End> {
+        let Some(mut inputs) = self.s.prompt.clone() else { return Ok(()) };
+        if let Some(l) = &self.s.lazy {
+            let ids = l.ids();
+            inputs.loaded = l.catalog.instructions(&ids);
+            self.prompt_loaded = ids.len();
+        }
+        let prompt = self.s.hooks.before_prompt(&inputs, &self.s.cancel).map_err(End::Error)?;
+        if let Some(first) = self.messages.first_mut().filter(|m| m.role == "system") {
+            *first = ChatMessage::system(prompt.system);
+        }
+        // Once, before the first request: the chat's state, if the model hasn't got it so.
+        if let Some(c) = self.s.context.take() {
+            let mut state = prompt.context;
+            if let Some(plan) = self.plan_state() {
+                state = [state, plan].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+            }
+            let note = crate::context::note(&state);
+            if !note.is_empty() && note != c.told {
+                if let Some(last) = self.messages.last_mut().filter(|m| m.role == "user") {
+                    let text = last.content.take().unwrap_or_default();
+                    last.content = Some(crate::context::with_note(&note, &text));
+                }
+                self.emit(TurnEvent::Context { id: self.s.entry, user: c.user, note });
+            }
+        }
+        Ok(())
+    }
+
+    /// The chat's plan while a step is open and the `plan` plugin's hook is on.
+    fn plan_state(&self) -> Option<String> {
+        if !self.s.hooks.describe().iter().any(|(_, id, _)| id == crate::plan_hook::HOOK) {
+            return None;
+        }
+        let plan = byob_tools::plan::load(self.s.workspace.as_path(), &self.s.chat).filter(byob_tools::plan::Plan::unfinished)?;
+        Some(format!("{}\n{}", crate::plan_hook::LEAD, plan.text()))
+    }
+
+    /// A request's tool definitions: on-demand plugins' only once loaded, after the others.
+    fn request_specs(&self) -> Vec<byob_llm::ToolSpec> {
+        let all = specs(&self.tools);
+        match &self.s.lazy {
+            Some(l) => l.catalog.specs(all, &l.ids()),
+            None => all,
         }
     }
 
@@ -584,18 +657,18 @@ impl Turn {
             return self.run_scripted(call);
         }
         // The system prompt: every before_prompt hook, in order (plugins' backends included).
-        if let Some(inputs) = self.s.prompt.take() {
-            let text = self.s.hooks.before_prompt(&inputs, &self.s.cancel).map_err(End::Error)?;
-            if let Some(first) = self.messages.first_mut().filter(|m| m.role == "system") {
-                *first = ChatMessage::system(text);
-            }
-        }
+        self.system_prompt()?;
         let max_rounds = self.s.max_calls.saturating_add(EXTRA_ROUNDS);
         for round in 0..max_rounds {
             // Plugins may have changed since the last round (the model made a tool).
             self.tools = self.s.tools.snapshot();
+            // The last round loaded an on-demand plugin: its instructions join the prompt
+            // (its tools the list, below), once; the rest of the chat keeps them.
+            if self.s.lazy.as_ref().is_some_and(|l| l.ids().len() != self.prompt_loaded) {
+                self.system_prompt()?;
+            }
             let tools_on = self.tools_on();
-            let mut specs = if tools_on { specs(&self.tools) } else { Vec::new() };
+            let mut specs = if tools_on { self.request_specs() } else { Vec::new() };
             self.before_request(&mut specs, round)?;
             // A hook may have hidden tools: calls to those are refused like unknown ones.
             self.offered = specs.iter().map(|s| s.name.clone()).collect();
@@ -1170,7 +1243,14 @@ impl Turn {
             return Err(refused);
         }
         let name = call.name.trim().to_owned();
-        let Some(tool) = self.tools.get(&name).filter(|_| self.offered.contains(&name)).cloned() else {
+        // A call to a tool of an on-demand plugin that isn't loaded yet (the system prompt
+        // names them; some servers let a model call them anyway) loads it.
+        let waiting = self.s.lazy.as_ref().filter(|_| self.tools.get(&name).is_some()).and_then(|l| l.waiting(&name).map(|id| (Arc::clone(l), id)));
+        let offered = self.offered.contains(&name) || waiting.is_some();
+        if let Some((l, id)) = waiting {
+            l.load(&id);
+        }
+        let Some(tool) = self.tools.get(&name).filter(|_| offered).cloned() else {
             self.failed_step(&name, format!("Unknown tool {name:?}"), ToolAccess::Read, "no such tool");
             let known: Vec<&str> = self.offered.iter().map(String::as_str).collect();
             return Err(format!("Error: there is no tool called {name:?}. Available tools: {}.", known.join(", ")));
@@ -1615,7 +1695,12 @@ impl Turn {
 /// Bound one call's result by the per-call cap.
 /// The newest user message is a seitan room's messages (see `room_inbox.rs`).
 fn last_user_is_room(messages: &[ChatMessage]) -> bool {
-    messages.iter().rev().find(|m| m.role == "user").and_then(|m| m.content.as_deref()).is_some_and(|c| c.starts_with(crate::rooms::ROOM_MARK))
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(|m| m.content.as_deref())
+        .is_some_and(|c| crate::context::without_note(c).starts_with(crate::rooms::ROOM_MARK))
 }
 
 fn cap_call(text: String) -> String {

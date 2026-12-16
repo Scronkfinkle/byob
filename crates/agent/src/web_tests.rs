@@ -147,7 +147,8 @@ fn an_mcp_app_shows_on_its_step_and_its_calls_go_through_the_gate() {
     }
     assert!(user.is_some(), "ui/message became a user message");
     let sent = h.requests.lock().unwrap().clone();
-    let last = system(sent.last().unwrap());
+    let last = crate::extensions_tests::last_user(sent.last().unwrap());
+    assert!(!system(sent.last().unwrap()).contains("Lisbon"), "the app's context is the chat's state, not the system prompt");
     assert!(last.contains("The user picked Lisbon") && last.contains(r#"{"city":"Lisbon"}"#), "{last}");
     assert!(last.contains("weather/main app ui://weather/dash"));
     // An empty update clears it.

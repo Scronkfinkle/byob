@@ -110,8 +110,8 @@ fn a_chart_from_a_csv_is_still_the_chats_after_a_restart() {
     // chat's artifact list is).
     let charts_id = charts[0].clone();
     w.model.answers(move |sent| {
-        let system = sent.system();
-        assert!(system.contains("Artifacts in this chat") && system.contains(&format!("{}: \"Harvest by crop\" (chart", charts_id)), "{system}");
+        let state = sent.user_texts().pop().unwrap_or_default();
+        assert!(state.contains("Artifacts in this chat") && state.contains(&format!("{}: \"Harvest by crop\" (chart", charts_id)), "{state}");
         Answer::text("It's the bar chart above.")
     });
     assert_eq!(w.send("Which chart was that?").text(), "It's the bar chart above.");
@@ -151,7 +151,9 @@ fn undone_sheet_requests_leave_the_chat_listing_what_is_left() {
     assert_eq!(versions(&w), [(sheet.clone(), 1)], "the client is told");
     let v1 = format!("- {sheet}: \"Harvest\" (");
     w.model.answers(move |sent| {
-        let listed = sent.system().lines().find(|l| l.starts_with(&v1)).unwrap_or_default().to_owned();
+        // The newest note of the chat's state says it (the one before the undone request: the
+        // state is that again, so this message needs none).
+        let listed = sent.user_texts().iter().rev().find_map(|t| t.lines().find(|l| l.starts_with(&v1)).map(str::to_owned)).unwrap_or_default();
         assert!(listed.contains(", v1,"), "the model is told version 1: {listed:?}");
         Answer::call("read_cells", json!({"sheet": "harvest.csv"}))
     });

@@ -264,8 +264,15 @@ fn the_sheets_plugin_is_native_and_on_by_default() {
     assert!(made.detail.contains("New spreadsheet \"Budget\" (budget.xlsx).") && made.detail.contains("Saved: artifact"), "{}", made.detail);
     let wrote = step(&entry, "write_cells");
     assert!(wrote.detail.contains("Wrote 4 cells.") && wrote.detail.contains("Food 300"), "{}", wrote.detail);
-    let tools = tool_names(&h.requests.lock().unwrap()[0]);
+    // On demand: the first request lists the plugin, not its tools; the call to one of them
+    // loaded it, and the next request offers them once, after the others.
+    let reqs = h.requests.lock().unwrap().clone();
+    let first = tool_names(&reqs[0]);
+    assert!(!first.iter().any(|t| t == "create_sheet") && crate::extensions_tests::system(&reqs[0]).contains("- sheets: "), "{first:?}");
+    let tools = tool_names(&reqs[1]);
     assert_eq!(tools.iter().filter(|t| t.contains("create_sheet")).count(), 1, "{tools:?}");
+    assert_eq!(&tools[tools.len() - 8..], ["create_sheet", "describe_sheet", "read_cells", "write_cells", "fill", "edit_sheet", "format_cells", "chart_sheet"]);
+    assert_eq!(&tools[..first.len()], &first[..], "the tools before them stay as they were");
     let id = wrote.artifacts[0].id.clone();
     let meta = byob_tools::artifact::load(h._ws.path(), &id).unwrap();
     assert_eq!(meta.artifact.versions.len(), 1, "made and written in one request: one version");
@@ -447,19 +454,21 @@ fn memory_and_plan_are_bundled_and_on_by_default() {
     for t in ["remember", "forget", "update_plan", "ask_user"] {
         assert!(names.iter().any(|n| n == t), "{t} in {names:?}");
     }
-    let first_system = reqs[0]["messages"][0]["content"].as_str().unwrap().to_owned();
-    assert!(first_system.contains("Memory: notes kept across chats") && first_system.contains("Nothing is saved yet."), "{first_system}");
+    // The notes are the chat's state: they come with the user's message.
+    let first_user = crate::extensions_tests::last_user(&reqs[0]);
+    assert!(first_user.contains("Memory: notes kept across chats") && first_user.contains("Nothing is saved yet."), "{first_user}");
     // After update_plan: its result is the plan (not restated); after list_files it is.
     let last = |req: &Value| req["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap_or_default().to_owned();
     assert!(last(&reqs[2]).starts_with("Plan (0/2 done):") && !last(&reqs[2]).contains("[Current plan]"), "{}", last(&reqs[2]));
     assert!(last(&reqs[3]).ends_with("[Current plan]\nPlan (0/2 done):\n[>] Look around\n[ ] Report"), "{}", last(&reqs[3]));
-    // The next turn: the note is in the system prompt, the open plan on the user message.
+    // The next turn: the saved note and the open plan come before the user's message.
     turn(&mut c, "and now?", |_, _| {});
     let reqs = requests.lock().unwrap().clone();
     let req = reqs.last().unwrap();
-    let system = req["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("Everywhere:\n- Prefers metric units"), "{system}");
-    assert!(last(req).starts_with("and now?\n\n(Your plan in this chat so far"), "{}", last(req));
+    let user = last(req);
+    assert!(user.contains("Everywhere:\n- Prefers metric units") && user.contains("Your plan in this chat so far"), "{user}");
+    assert!(user.ends_with("</byob-context>\n\nand now?"), "{user}");
+    assert!(!req["messages"][0]["content"].as_str().unwrap().contains("metric"), "not in the system prompt");
     // The pane shows it.
     let v = ViewRef::new("memory", "memory", "");
     c.send(ClientMsg::OpenView { view: v.clone() });
@@ -554,7 +563,10 @@ fn the_help_plugin_is_on_by_default_and_answers_from_byobs_docs() {
     let (entry, _) = turn(&mut c, "how do I connect my Gmail?", |s, _| panic!("byob_help was asked about: {}", s.title));
     assert_eq!(step(&entry, "byob_help").status, StepStatus::Done);
     let reqs = h.requests.lock().unwrap();
-    assert!(crate::extensions_tests::system(&reqs[0]).contains("look it up with byob_help"));
+    // On demand: listed at first; calling its tool loaded it, and its line came with it.
+    let (first, next) = (crate::extensions_tests::system(&reqs[0]), crate::extensions_tests::system(&reqs[1]));
+    assert!(first.contains("- help: ") && !first.contains("look it up with byob_help"), "{first}");
+    assert!(next.contains("look it up with byob_help"), "{next}");
     let result = reqs[1]["messages"].as_array().unwrap().iter().rev().find(|m| m["role"] == "tool").unwrap()["content"].as_str().unwrap().to_owned();
     assert!(result.contains("section \"Gmail\"") && result.contains("2-Step Verification"), "{result}");
 }

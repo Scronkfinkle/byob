@@ -259,6 +259,7 @@ impl ChatState {
                 msg.error.get_or_insert_with(|| error.clone());
             }
             Event::MessageUndone { m, undone } => self.msg(*m)?.undone = *undone,
+            Event::MessageModel { m, model } => self.msg(*m)?.model.clone_from(model),
             Event::MessagesDeleted { from } => {
                 self.messages.retain(|n, _| n < from);
                 // Same as SQLite: a summary of any removed message goes with it.

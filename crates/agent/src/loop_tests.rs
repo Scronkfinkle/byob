@@ -979,8 +979,11 @@ fn artifacts_are_created_versioned_served_and_restored() {
     let (view, updated) = artifact_turn(&mut c, "make the button blue");
     assert_eq!(view.reply().steps[0].status, StepStatus::Done, "{}", view.reply().steps[0].detail);
     assert_eq!(updated[0].versions.iter().map(|v| v.n).collect::<Vec<_>>(), vec![1, 2]);
-    let system = requests.lock().unwrap()[0]["messages"][0]["content"].as_str().unwrap_or_default().to_owned();
-    assert!(system.contains(&format!("{}: \"Calc\" (app, v1, calc.html)", a.id)), "{system}");
+    // The chat's artifacts come with the user's message, not in the system prompt.
+    let req = requests.lock().unwrap()[0].clone();
+    let user = crate::extensions_tests::last_user(&req);
+    assert!(user.contains(&format!("{}: \"Calc\" (app, v1, calc.html)", a.id)) && user.ends_with("make the button blue"), "{user}");
+    assert!(!crate::extensions_tests::system(&req).contains("calc.html"));
     c.send(ClientMsg::GetArtifact { id: a.id.clone(), version: 2 });
     let ServerMsg::ArtifactFile { data: Some(data), .. } = artifact_file(&mut c) else { panic!("no file") };
     assert_eq!(byob_protocol::media::decode(&data).unwrap(), br#"<button style="color:blue">Go</button>"#);

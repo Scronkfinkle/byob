@@ -879,6 +879,12 @@ impl ChatStore for FolderStore {
         inner.write(&chat, vec![Event::MessageUndone { m, undone }], true, true)
     }
 
+    fn set_model_content(&self, id: MessageId, model: Option<&str>) -> Result<()> {
+        let mut inner = self.lock();
+        let (chat, _, m) = inner.target(id)?;
+        inner.write(&chat, vec![Event::MessageModel { m, model: model.map(str::to_owned) }], true, true)
+    }
+
     fn finish_interrupted(&self, error: &str) -> Result<usize> {
         let mut inner = self.lock();
         let open: Vec<String> = inner.entries.values().filter(|e| e.summary.open > 0).map(|e| e.summary.id.clone()).collect();

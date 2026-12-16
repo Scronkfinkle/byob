@@ -12,13 +12,16 @@ use crate::hooks::{Flow, NativeHook, RequestCtx};
 pub const HOOK: &str = "plan";
 /// After compaction (100), so the note lands on what is actually sent.
 pub const PRIORITY: i64 = 200;
+/// What the plan is introduced with in the chat's state.
+pub const LEAD: &str = "Your plan in this chat so far; keep it current with update_plan, or clear it with [] if it no longer applies.";
 
 /// Restates the plan (see the module docs).
 pub struct PlanHook;
 
 impl NativeHook for PlanHook {
     fn before_request(&self, ctx: &mut RequestCtx<'_>) -> Flow {
-        if ctx.child {
+        // A turn's first request has it in the chat's state (`crate::context`).
+        if ctx.child || ctx.round == 0 {
             return Flow::Continue;
         }
         let Some(plan) = plan::load(ctx.workspace, ctx.chat) else { return Flow::Continue };
@@ -35,11 +38,7 @@ impl NativeHook for PlanHook {
         if content.contains(&text) {
             return Flow::Continue;
         }
-        let note = if ctx.round == 0 {
-            format!("\n\n(Your plan in this chat so far; keep it current with update_plan, or clear it with [] if it no longer applies.)\n{text}")
-        } else {
-            format!("\n\n[Current plan]\n{text}")
-        };
+        let note = format!("\n\n[Current plan]\n{text}");
         content.push_str(&note);
         Flow::Continue
     }
@@ -105,12 +104,10 @@ mod tests {
         run(ws, "c1", 0, false, &mut m);
         assert_eq!(m, base);
         plan::save(ws, "c1", &steps(&[("Read", Status::Done), ("Chart", Status::Doing)])).unwrap();
+        // The first request: the turn's note of the chat's state has it (`crate::context`).
         let mut m = base.clone();
         run(ws, "c1", 0, false, &mut m);
-        let last = m[1].content.clone().unwrap();
-        assert!(last.starts_with("go on\n\n(Your plan in this chat so far"), "{last}");
-        assert!(last.ends_with("Plan (1/2 done):\n[x] Read\n[>] Chart"), "{last}");
-        assert_eq!(m[0], base[0], "the system prompt stays");
+        assert_eq!(m, base);
         // Later rounds: on the newest tool result, once.
         let mut m = vec![ChatMessage::system("s"), ChatMessage::user("u"), ChatMessage::tool_result("1", "file text")];
         run(ws, "c1", 2, false, &mut m);

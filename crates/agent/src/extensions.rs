@@ -306,6 +306,11 @@ pub(crate) struct Composed {
     pub env_providers: byob_tools::EnvProviders,
     /// The switched-on plugins' MCP servers that are up (for MCP Apps' calls).
     pub apps: Vec<crate::web::AppServer>,
+    /// Switched-on plugins that wait until the chat loads them (`"load": "on_demand"`):
+    /// their tools are in [`Self::tools`] but go to the model only once loaded, and their
+    /// prompt line and section aren't in [`Self::prompt`] / [`Self::sections`] (see
+    /// [`crate::lazy`]).
+    pub on_demand: crate::lazy::Catalog,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -541,6 +546,9 @@ impl Extensions {
         let mut skill_from: BTreeMap<String, (PluginScope, Option<String>)> = BTreeMap::new();
         let mut command_from: Vec<(PluginScope, String)> = Vec::new();
         let mut agent_lists = Vec::new();
+        // On-demand plugins (their tools come later: every plugin's go into `plugin_tools`).
+        let mut lazy_parts: Vec<crate::lazy::OnDemand> = Vec::new();
+        let mut plugin_tools: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let ws_local = input.workspace.to_path_buf();
         let empty = BTreeMap::new();
         for set in &order {
@@ -566,13 +574,15 @@ impl Extensions {
                 let mut servers = Vec::new();
                 let mut native_problems = Vec::new();
                 let values = input.values.get(&id).unwrap_or(&empty);
+                let on_demand = on && plugin.manifest.load == byob_plugins::manifest::Load::OnDemand;
+                lazy_parts.extend(on_demand.then(|| crate::lazy::OnDemand::of(&plugin.manifest)));
                 if on {
                     // Artifact types and the prompt section are data (like the prompt line),
                     // so they apply even before a workspace plugin is trusted.
                     native_problems.extend(native.data(plugin, &cfg.natives, input.types));
                     // So are native hooks and providers: in-tree code, whoever names it.
                     native_problems.extend(native.natives_of(plugin, set.scope, &cfg.natives, trusted));
-                    if let Some(p) = &plugin.manifest.prompt {
+                    if let Some(p) = plugin.manifest.prompt.as_ref().filter(|_| !on_demand) {
                         prompt_lines.push(p.clone());
                     }
                     for s in &plugin.skills {
@@ -691,6 +701,7 @@ impl Extensions {
                         out.undecided.push(id.clone());
                     }
                 }
+                plugin_tools.insert(id.clone(), tool_names.clone());
                 tools_of.insert(plugin.dir.clone(), tool_names.iter().cloned().collect());
                 out.tool_prompts.extend(tool_prompt(plugin, &tool_names).filter(|_| on));
                 let mut info = info(plugin, set.scope, input, &tool_names, fp, last);
@@ -704,7 +715,9 @@ impl Extensions {
                 out.infos.push(info);
             }
         }
-        native.finish(&mut out, &cfg.natives, input.types);
+        native.lazy = lazy_parts.iter().map(|p| p.id.clone()).collect();
+        let lazy_sections = native.finish(&mut out, &cfg.natives, input.types);
+        out.on_demand = on_demand_catalog(lazy_parts, plugin_tools, lazy_sections);
         // Standalone skills: the workspace's, then the global ones, then the built-in one.
         for set in &order {
             for s in &set.skills {
@@ -726,7 +739,7 @@ impl Extensions {
         out.slash.retain(|i| bench || !(i.kind == SlashKind::Builtin && i.name == crate::bench::TOOL));
         out.tools.register(Arc::new(UseSkillTool::new(skills.clone())));
         let mut prompt = prompt_lines.join("\n");
-        for part in [byob_plugins::skills_prompt(&skills), AUTHORING_LINE.to_owned()] {
+        for part in [byob_plugins::skills_prompt(&skills), authoring_line(&out.on_demand), out.on_demand.index()] {
             if !part.is_empty() {
                 if !prompt.is_empty() {
                     prompt.push_str("\n\n");
@@ -740,6 +753,32 @@ impl Extensions {
         pool.gc();
         out
     }
+}
+
+/// The authoring line, unless make_tool waits to be loaded (its plugin's instructions have it).
+fn authoring_line(on_demand: &crate::lazy::Catalog) -> String {
+    if on_demand.owner("make_tool").is_some() { String::new() } else { AUTHORING_LINE.to_owned() }
+}
+
+/// The on-demand plugins with their tools and instructions: the prompt line, then the
+/// `system_prompt` section (and the authoring line with make_tool).
+fn on_demand_catalog(
+    parts: Vec<crate::lazy::OnDemand>,
+    mut tools: BTreeMap<String, Vec<String>>,
+    mut sections: BTreeMap<String, String>,
+) -> crate::lazy::Catalog {
+    crate::lazy::Catalog::new(
+        parts
+            .into_iter()
+            .map(|mut p| {
+                p.tools = tools.remove(&p.id).unwrap_or_default();
+                let authoring = p.tools.iter().any(|t| t == "make_tool").then(|| AUTHORING_LINE.to_owned());
+                let parts = [Some(std::mem::take(&mut p.instructions)), sections.remove(&p.id), authoring];
+                p.instructions = parts.into_iter().flatten().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+                p
+            })
+            .collect(),
+    )
 }
 
 /// One composition's native bindings (see [`crate::natives`]): what the plugins it sees
@@ -764,6 +803,8 @@ struct NativeParts {
     /// The chat's artifact types, filled in by [`NativeParts::finish`]; backend tools hold a
     /// clone (registrations are shared) to save the artifact versions they return.
     chat_types: ArtifactTypes,
+    /// Switched-on plugins that wait to be loaded: their sections are kept apart.
+    lazy: BTreeSet<String>,
 }
 
 impl NativeParts {
@@ -793,6 +834,7 @@ impl NativeParts {
             external_envs: Vec::new(),
             hooks: Vec::new(),
             chat_types: ArtifactTypes::empty(),
+            lazy: BTreeSet::new(),
         }
     }
 
@@ -896,8 +938,9 @@ impl NativeParts {
         problems
     }
 
-    /// Into `out`: the chat's artifact types, its native tools, the sections.
-    fn finish(self, out: &mut Composed, natives: &Natives, types: &ArtifactTypes) {
+    /// Into `out`: the chat's artifact types, its native tools, the sections. Returns the
+    /// sections of the plugins that wait to be loaded, by plugin id.
+    fn finish(self, out: &mut Composed, natives: &Natives, types: &ArtifactTypes) -> BTreeMap<String, String> {
         let Self {
             claimed_tools,
             claimed_types,
@@ -910,6 +953,7 @@ impl NativeParts {
             external_envs,
             mut hooks,
             chat_types,
+            lazy,
             ..
         } = self;
         // A native hook runs once per event, for the plugin with the highest precedence
@@ -956,17 +1000,23 @@ impl NativeParts {
             Section::Native(n) => native_sections.insert(n.clone()),
             Section::Text(_) => true,
         });
-        let texts: Vec<String> = sections
-            .into_iter()
-            .filter_map(|(_, _, s)| match s {
+        let mut waiting: BTreeMap<String, String> = BTreeMap::new();
+        let mut texts: Vec<String> = Vec::new();
+        for (_, id, s) in sections {
+            let text = match s {
                 Section::Text(t) => Some(t),
                 Section::Native(n) => natives.prompts.get(&n).map(|build| build(&chat_types)),
-            })
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty())
-            .collect();
+            };
+            let Some(text) = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) else { continue };
+            if lazy.contains(&id) {
+                waiting.insert(id, text);
+            } else {
+                texts.push(text);
+            }
+        }
         out.sections = texts.join("\n\n");
         out.artifact_types = chat_types;
+        waiting
     }
 }
 

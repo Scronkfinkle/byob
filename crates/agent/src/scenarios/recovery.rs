@@ -49,7 +49,9 @@ fn the_model_reads_its_tool_errors_and_recovers() {
 /// answer; after a restart the chat still continues from that summary.
 #[test]
 fn a_turn_that_outgrows_the_context_is_compacted_and_carries_on() {
-    let mut w = World::new();
+    // A threshold the logs pass (the tool output a turn gets is capped, and the prompt and
+    // tool definitions alone are small now that on-demand plugins wait to be loaded).
+    let mut w = World::with(|c| c.compaction.at_tokens = Some(15_000));
     const LOGS: usize = 8;
     for i in 1..=LOGS {
         let lines: String = (0..1000).map(|n| format!("log {i} line {n}: watered bed {}\n", n % 7)).collect();

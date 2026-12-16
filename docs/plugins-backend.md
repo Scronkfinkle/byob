@@ -255,6 +255,12 @@ confirmed still ask), `{"action": "deny", "message"}` (not run; the model gets "
 `--auto-approve`). An `error` reply, a timeout or an unknown action is a fault in the
 plugin's status and fails open or closed as declared.
 
+A `before_prompt` section is instructions and stays the same through a chat, so the server's
+prompt cache holds. Text that changes as the chat goes (what's in a file now, a count, a
+status) gets an `id` starting `context.`: like byob's own artifact list and memory notes it
+goes to the model before the user's message, and only when it changed since the model last
+got it.
+
 ## Channels
 
 A backend can be a way byob reaches the user outside the app ("text me") and they answer:

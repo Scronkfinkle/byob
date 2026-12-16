@@ -1114,8 +1114,9 @@ the others switch like any plugin. Since the hooks phase they also include `prom
 the base prompt, plugins' prompt parts, the user's instructions), `workspace-instructions`
 (AGENTS.md), `compaction`, `subagents` (`delegate`) and `environments` (nix, pixi, mise,
 containers); see Hooks below. Then `memory`, `plan` and `ask-user` (Memory, plan and
-questions below), and `bench` (Benchmark below). Authoring tools (make_tool & co.) and `use_skill` stay kernel,
-never plugins.
+questions below), and `bench` (Benchmark below). The authoring tools (make_tool & co.) are
+registered by the engine and named by the locked, on-demand `authoring` plugin; `use_skill`
+stays kernel.
 
 **Materialized to disk.** A bundled plugin that runs code (a `backend`, script tools) gets its
 files written once to `<data>/bundled-plugins/<id>-<byob version>-<content hash>/`
@@ -1147,7 +1148,8 @@ A native tool or type that some plugin the chat sees names is offered only while
 those plugins is on (`NativeParts` in `extensions.rs`); one nobody names is always there
 (third-party in-tree code, engines without bundled plugins). An id this build doesn't have is
 a plugin problem ("… isn't a tool built into this byob"), never a crash. With the defaults the
-system prompt and tool list are byte-identical to before (`bundled_tests.rs`).
+system prompt and tool list are what they were before bundled plugins, less what waits to be
+loaded (`bundled_tests.rs`).
 
 **Fork to edit.** `KeepPlugin { plugin, scope: global|workspace }` on a bundled plugin (Settings
 → Plugins → "Fork to edit") and the model's `keep_plugin` on one (asks a person for global)
@@ -1181,6 +1183,53 @@ then the smaller id); the others stay switched on but contribute nothing and car
 "Use this one" button (switches the other off and this one on); `plugin_status` says so to
 the model; a switch that makes a plugin lose stops its backend (its views reset and clients
 reopen them on the winner).
+
+**On-demand plugins** (`"load": "on_demand"`, `crates/agent/src/lazy.rs`). Most requests need
+few of the plugins that are on, and on local servers every token of the prompt is prefill. A
+switched-on plugin that loads on demand contributes one line to the system prompt (its
+`summary`, else its description's first sentence, with its tools' names) under a fixed
+header pointing at `load_tools`; its tools stay registered but go to the model only once the
+chat has loaded it, and its `prompt` line and `system_prompt` section with them
+(`Composed::on_demand`, a `lazy::Catalog`). A chat loads one by: `load_tools {"name": id}`
+(result: "Loaded id." and its instructions); a call to one of its tools (servers that let a
+model call an unlisted tool); one of its `load_when` phrases in the user's message (whole
+words, any case) or an attached file with one of its artifact types' suffixes; a chat linked
+to a seitan room loads the plugin that owns `room_post`. What is loaded isn't stored: each turn
+works it out from the chat's entries (`Catalog::loaded_from`: user messages as sent, done
+`load_tools` steps, finished calls of its tools), so rewinding drops loads with their entries.
+
+The request's prefix stays stable for the server's cache (llama.cpp, vLLM reuse the KV cache
+for an unchanged prefix only): the list of on-demand plugins never changes within a chat,
+loaded plugins' tools come after every other tool in load order (`Catalog::specs`; in
+prompt-tools mode at the end of the tool section), and their instructions in a
+`loaded_plugins` prompt part at 680, just before the date. Loading changes the tool list once
+(chat templates render tools before the conversation, so the server reads the conversation
+again); a load mid-turn rebuilds the system prompt for the next round. Subagents get their
+tools in full. Bundled on-demand plugins: `sheets`, `charts`, `appearance`, `routines`,
+`seitan`, `mail`, `calendar`, `help`, `bench`, `authoring`. `prompt_budget_tests.rs` measures
+a new chat's first request per plugin (`prompt_budget_report`, ignored: run with
+`--ignored --nocapture`) and fails if it grows past a budget (6.5k estimated tokens; ~16k
+before on-demand plugins, ~5.8k after). A model profile with `load_all_plugins` (Settings →
+Models, "Load every plugin up front"; protocol 13.30) skips all this for its chats: the
+engine drops the list from the plugin lines and adds every on-demand plugin's instructions
+(`Catalog::up_front`), with an empty catalog, so every tool goes in every request.
+
+**The chat's state, out of the system prompt** (`crates/agent/src/context.rs`). The system
+prompt holds instructions only; what changes as a chat goes (`hooks::CONTEXT_SECTIONS`: the
+artifact list, the web apps' context, the seitan rooms, the memory notes, and any plugin
+section whose id starts `context.`; plus the open plan) is split off by `hooks::Prompt` and
+told in a `<byob-context>` note before the user's message, when it differs from the last
+note the chat sent (`context::last_told`, after the latest compaction). The turn emits
+`TurnEvent::Context`; the engine keeps the note in the message's model text
+(`ChatStore::set_model_content`, a `message_model` event in folder storage), so later
+requests send that message the same. The date stays in the system prompt (one change a
+day). Triggers, the reviewer and room detection read the user's words without the note
+(`context::without_note`). Every request of a chat then starts with the bytes of the one
+before (rounds append; a turn starts with the previous turn's first request, its tool
+rounds being the only bytes dropped), except for explicit plugin loads and compactions;
+`a_busy_chat_keeps_every_requests_prefix` checks it, `prefix_stability_report` prints it (a
+chat that makes an artifact, saves a note and keeps a plan: 9.3k tokens to prefill over 11
+requests before, 960 after).
 
 **Starters.** Manifest `starters [{title, prompt}]` reach clients as `PluginInfo::starters`;
 an empty chat lists the switched-on plugins' starters (up to 6), and a click sends the prompt

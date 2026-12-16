@@ -57,8 +57,8 @@ fn an_incognito_chat_leaves_nothing_on_disk_and_its_folder_goes_when_it_ends() {
     // A normal chat first: its turns have the tools incognito ones go without.
     w.model.says("Hello.");
     w.send("hi");
-    let normal_tools = w.model.last().tools();
-    assert!(normal_tools.iter().any(|t| t == "create_routine"), "{normal_tools:?}");
+    let normal = w.model.last().system().to_owned();
+    assert!(normal.contains("- routines: ") && normal.contains("- authoring: "), "{normal}");
 
     assert!(w.new_incognito(), "the state says the new chat is incognito");
     let upload = w.upload("diary.txt", b"zebra-secret-diary");
@@ -72,6 +72,9 @@ fn an_incognito_chat_leaves_nothing_on_disk_and_its_folder_goes_when_it_ends() {
     for off in crate::incognito::OFF {
         assert!(!tools.iter().any(|t| t == off), "{off} is offered in an incognito chat: {tools:?}");
     }
+    // Nor are they listed to load: routines not at all, authoring with only plugin_status.
+    let system = w.model.last().system().to_owned();
+    assert!(!system.contains("- routines: ") && system.contains("(plugin_status)") && system.contains("- sheets: "), "{system}");
 
     let folder = w.folder_of(&chat.id);
     let base = crate::incognito::Root::new(Some(&byob_store::Paths::at(w.home.path()))).base;

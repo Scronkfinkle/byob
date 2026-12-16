@@ -99,6 +99,7 @@ fn bundled_plugins_load_with_no_files_on_disk() {
             "appearance",
             "artifacts",
             "ask-user",
+            "authoring",
             "bench",
             "calendar",
             "charts",
@@ -146,7 +147,7 @@ fn bundled_plugins_load_with_no_files_on_disk() {
     assert!(c.sections.contains("a spreadsheet (create_sheet)"), "{}", c.sections);
     assert!(c.artifact_types.for_filename("budget.xlsx").label == "spreadsheet" && !c.artifact_types.for_filename("budget.xlsx").text);
     let locked: Vec<&str> = c.infos.iter().filter(|p| p.locked).map(|p| p.id.as_str()).collect();
-    assert_eq!(locked, ["artifacts", "core-tools", "prompt"]);
+    assert_eq!(locked, ["artifacts", "authoring", "core-tools", "prompt"]);
     let html = c.infos.iter().find(|p| p.id == "html-apps").unwrap();
     assert_eq!((html.renderers[0].content_type.as_str(), html.renderers[0].renderer.as_str()), ("text/html", "web"));
     assert!(!html.starters.is_empty());
@@ -235,11 +236,21 @@ fn the_system_prompt_is_byte_identical_with_the_defaults() {
         turn(&mut c, "hello", |_, _| {});
         let reqs = requests.lock().unwrap().clone();
         prompts.push(system(&reqs[0]));
-        tools.push(serde_json::to_string(&reqs[0]["tools"]).unwrap());
+        tools.push(tool_names(&reqs[0]));
     }
     assert!(prompts[1].contains("Pick the format that fits") && prompts[1].contains(EXEC));
-    assert_eq!(prompts[0], prompts[1]);
-    assert_eq!(tools[0], tools[1]);
+    // The on-demand plugins (charts, authoring) wait to be loaded: the list of them takes the
+    // authoring line's place and their tools stay out until then. The rest is as it was.
+    let without = |p: &str, start: &str| p.split("\n\n").filter(|part| !part.starts_with(start)).collect::<Vec<_>>().join("\n\n");
+    assert_eq!(without(&prompts[0], "You can give yourself new tools"), without(&prompts[1], "More tools, loaded on demand"));
+    assert!(prompts[1].contains("- charts: ") && prompts[1].contains("- authoring: "), "{}", prompts[1]);
+    let waiting = ["make_chart", "make_tool", "edit_plugin", "write_plugin_file", "plugin_status", "keep_plugin", "remove_plugin", "save_skill"];
+    let mut before: Vec<String> = tools[0].iter().filter(|t| !waiting.contains(&t.as_str())).cloned().collect();
+    before.push(crate::lazy::TOOL.to_owned());
+    let mut after = tools[1].clone();
+    after.sort();
+    before.sort();
+    assert_eq!(before, after);
 }
 
 #[test]

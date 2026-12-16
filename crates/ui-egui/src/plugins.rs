@@ -1011,6 +1011,7 @@ pub fn plain_line(p: &PluginInfo) -> &str {
         "core-tools" => "Read, search and change files in the folder",
         "artifacts" => "Keep what it makes beside the chat",
         "prompt" => "Put together what the model is told",
+        "authoring" => "Make its own tools and plugins when you ask",
         _ => &p.description,
     }
 }

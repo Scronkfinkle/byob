@@ -147,6 +147,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_model_content(&self, id: MessageId, model: Option<&str>) -> Result<()> {
+        let n = self.conn.execute("UPDATE messages SET model_content = ?2 WHERE id = ?1", params![id.0, model])?;
+        found(n, || format!("message {}", id.0))
+    }
+
     pub fn set_message_undone(&self, id: MessageId, undone: bool) -> Result<()> {
         let n = self.conn.execute("UPDATE messages SET undone = ?2 WHERE id = ?1", params![id.0, undone])?;
         found(n, || format!("message {}", id.0))

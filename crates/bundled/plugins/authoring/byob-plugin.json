@@ -1,0 +1,19 @@
+{
+  "id": "authoring",
+  "name": "Making tools and plugins",
+  "version": "1.0.0",
+  "description": "The model's tools for extending byob itself: make_tool turns a Python function into a tool it can call from its next step; edit_plugin, write_plugin_file and plugin_status work on plugins; keep_plugin keeps a chat's plugin for a project or everywhere; remove_plugin deletes one; save_skill writes a skill. Changes outside the chat ask you first.",
+  "icon": "puzzle",
+  "locked": true,
+  "load": "on_demand",
+  "summary": "give yourself new tools (a Python function becomes a tool), and make or change skills and plugins",
+  "tools": [
+    { "native": "make_tool", "optional": true },
+    { "native": "edit_plugin", "optional": true },
+    { "native": "write_plugin_file", "optional": true },
+    { "native": "plugin_status", "optional": true },
+    { "native": "keep_plugin", "optional": true },
+    { "native": "remove_plugin", "optional": true },
+    { "native": "save_skill", "optional": true }
+  ]
+}

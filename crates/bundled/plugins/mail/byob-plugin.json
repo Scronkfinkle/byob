@@ -4,6 +4,8 @@
   "version": "0.1.0",
   "description": "Email over IMAP and SMTP (one account): the model searches and reads your mail, saves drafts, marks and files messages, and sends mail only after you approve each message, whatever the approval mode. Pick a provider or fill in the servers, then your username and an app password. Off until you switch it on.",
   "icon": "mail",
+  "load": "on_demand",
+  "summary": "the user's email: search, read, draft, file and send mail",
   "enabled": false,
   "permissions": { "network": true },
   "backend": { "native": "mail" },

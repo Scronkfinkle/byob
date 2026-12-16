@@ -109,6 +109,12 @@ file)` reads one, and these two fix it in place. Don't make a new plugin beside 
 - Python packages: `"python": {"requirements": ["requests>=2.31"]}`. byob installs them into
   the plugin's own environment the first time it runs; if that fails, `plugin_status` shows
   pip's output as a problem.
+- A plugin used now and then can wait to be loaded: `"load": "on_demand"`. Until a chat needs
+  it, the system prompt only lists it (`"summary"`, one line; else the description's first
+  sentence) with its tools' names; `load_tools` (or one of its `"load_when"` words in the
+  user's message, or an attached file of one of its artifact types) brings its tools and
+  `prompt` for the rest of the chat. It keeps every request small; its `prompt` may then be
+  longer (4000 characters).
 
 ## 4. A backend: Python that keeps running
 

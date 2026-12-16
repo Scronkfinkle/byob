@@ -38,6 +38,7 @@ mod compact_tests;
 mod connect;
 #[cfg(test)]
 mod connect_tests;
+mod context;
 mod delegate;
 #[cfg(test)]
 mod delegate_tests;
@@ -54,6 +55,7 @@ pub mod hooks;
 mod hooks_tests;
 mod incognito;
 pub mod layout;
+mod lazy;
 mod limits;
 mod live_views;
 pub mod look;
@@ -69,6 +71,8 @@ mod plugins;
 #[cfg(test)]
 mod profile_tests;
 mod profiles;
+#[cfg(test)]
+mod prompt_budget_tests;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
@@ -652,6 +656,8 @@ struct ChatPrompt {
     hooks: hooks::Hooks,
     /// Its plugins left the compaction hook on.
     compaction: bool,
+    /// Its on-demand plugins (see [`lazy`]).
+    on_demand: lazy::Catalog,
 }
 
 struct Engine {
@@ -2336,12 +2342,17 @@ impl Engine {
             .filter(|_| eff.subagents.value && delegate_on)
             .and_then(|ws| self.delegation_env(&settings, &llm, &plan, ws, &plugin_agents, plugin_guidance))
             .map(Arc::new);
+        // A model that loads every plugin up front: no on-demand list, all of it now.
+        let up_front = settings.profile.as_ref().and_then(|id| self.profiles.get(id)).is_some_and(|p| p.load_all_plugins);
+        let on_demand = composed.as_ref().map(|c| c.on_demand.clone()).unwrap_or_default();
+        let plugin_lines = composed.as_ref().map(|c| c.prompt.clone()).unwrap_or_default();
         let chat_prompt = ChatPrompt {
             plugin_sections: composed.as_ref().map(|c| c.sections.clone()).unwrap_or_default(),
-            plugin_lines: composed.as_ref().map(|c| c.prompt.clone()).unwrap_or_default(),
+            plugin_lines: if up_front { on_demand.up_front(&plugin_lines) } else { plugin_lines },
             delegation: delegation.as_ref().map(|env| delegate::prompt_section(&env.agents, &env.offered())),
             hooks: composed.as_ref().map_or_else(|| self.default_hooks.clone(), |c| hooks::Hooks::new(c.hooks.clone())),
             compaction: composed.as_ref().is_none_or(|c| c.hooks.iter().any(|b| b.id == compact::HOOK)),
+            on_demand: if up_front { lazy::Catalog::default() } else { on_demand },
         };
         self.chat_prompts.insert(chat.clone(), chat_prompt.clone());
         let compaction = self.compact_options(eff);
@@ -2374,16 +2385,35 @@ impl Engine {
             name: bench::TOOL.into(),
             arguments: args.to_string(),
         });
+        let rooms_prompt = self.rooms.prompt(&chat);
+        // On-demand plugins: what the chat loaded before, then what this message calls for
+        // (its words, its files; a chat in a room has the room tools).
+        let lazy = (!chat_prompt.on_demand.is_empty()).then(|| {
+            let catalog = chat_prompt.on_demand.clone();
+            let mut ids = self.live.get(&chat).map(|l| catalog.loaded_from(&l.entries, |e| l.sent.get(&e.id).and_then(|s| s.text.clone()))).unwrap_or_default();
+            for id in catalog.triggered(&model_text, &attached) {
+                catalog.add(&mut ids, &id);
+            }
+            if let Some(id) = catalog.owner(room_tools::POST).filter(|_| !rooms_prompt.is_empty()).map(str::to_owned) {
+                catalog.add(&mut ids, &id);
+            }
+            lazy::Loaded::new(catalog, ids)
+        });
+        if let Some(l) = &lazy {
+            extra.push(Arc::new(lazy::LoadTools(Arc::clone(l))));
+        }
         for t in &extra {
             turn_tools.register(Arc::clone(t));
         }
         let tool_set = turn::ToolSet::new(turn_tools);
-        let rooms_prompt = self.rooms.prompt(&chat);
         let (mut history, ids, prior, workspace, first, inputs) = {
             let types = self.artifact_types.clone();
             let base = self.system_prompt.clone();
             let live = self.live(&chat)?;
-            let inputs = workspaces::prompt_inputs(&base, &chat, eff, live, &chat_prompt, &types, rooms_prompt);
+            let mut inputs = workspaces::prompt_inputs(&base, &chat, eff, live, &chat_prompt, &types, rooms_prompt);
+            if let Some(l) = &lazy {
+                inputs.loaded = l.catalog.instructions(&l.ids());
+            }
             let system_prompt = chat_prompt.hooks.native_prompt(&inputs);
             let (history, ids) = compact::history(&live.entries, latest(live), &live.sent, Some(&model_text), &system_prompt);
             let prior = live.entries.last().map_or(0, |e| e.id);
@@ -2405,10 +2435,12 @@ impl Engine {
             *last = attachments::user_message(&workspace, &model_text, &attached, &mut previews, &mut self.model_files, plan.image_quality, shown.new);
         }
         let sent = attachments::Sent { text: (model_text != text).then(|| model_text.clone()), previews };
-        let added = self
-            .add_message(&chat, NewMessage::user(text.clone()), attached.clone(), sent)
-            .and_then(|_| self.add_message(&chat, NewMessage::assistant_streaming(None), Vec::new(), attachments::Sent::default()));
-        let reply = added.map_err(|e| format!("couldn't save the message: {e}"))?;
+        // What the chat last told the model of its state (before this message is added).
+        let told = self.live.get(&chat).map(|l| context::last_told(&l.entries, latest(l).map_or(0, |(t, _)| t), &l.sent)).unwrap_or_default();
+        let added = self.add_message(&chat, NewMessage::user(text.clone()), attached.clone(), sent).and_then(|user| {
+            self.add_message(&chat, NewMessage::assistant_streaming(None), Vec::new(), attachments::Sent::default()).map(|reply| (user, reply))
+        });
+        let (user, reply) = added.map_err(|e| format!("couldn't save the message: {e}"))?;
         // Earlier messages' attachments go along again as first sent (images included, read
         // from the saved files), so the request matches the one before it.
         if let Some(live) = self.live.get(&chat) {
@@ -2470,6 +2502,8 @@ impl Engine {
             steer: Some(steer),
             review_parent: None,
             review_denied: None,
+            lazy,
+            context: Some(turn::TurnContext { told, user }),
         };
         if let Err(e) = turn::spawn(setup) {
             self.handle_turn(turn::TurnEvent::Finished { id: reply, error: Some(format!("could not start turn: {e}")), stats: None });
@@ -2514,6 +2548,7 @@ impl Engine {
                 self.send_usage(&chat);
             }
             turn::TurnEvent::Retract { id, content, reasoning } => self.retract(id, content, reasoning),
+            turn::TurnEvent::Context { id, user, note } => self.keep_context_note(id, user, &note),
             turn::TurnEvent::Steer { id, reply } => {
                 let steered = self.deliver_steering(id);
                 let _ = reply.send(steered);
@@ -2697,6 +2732,20 @@ impl Engine {
         self.gc();
     }
 
+    /// Keep the note of the chat's state turn `entry` put before user message `user`, so
+    /// later requests send that message as this one did (see [`context`]).
+    fn keep_context_note(&mut self, entry: u64, user: u64, note: &str) {
+        let Some(chat) = self.turns.get(&entry).map(|r| r.chat.clone()) else { return };
+        let Some(live) = self.live.get_mut(&chat) else { return };
+        let Some(e) = live.entries.iter().find(|e| e.id == user) else { return };
+        let sent = live.sent.entry(user).or_default();
+        let text = context::with_note(note, sent.text.as_deref().unwrap_or(&e.content));
+        sent.text = Some(text.clone());
+        if let Err(e) = self.store.set_model_content(chats::message_id(user), Some(&text)) {
+            log::warn!("couldn't keep the context note of message {user}: {e}");
+        }
+    }
+
     /// `chat`'s history as the next request sends it (no new message): [`compact::history`]
     /// with earlier messages made again as first sent, their attachments' images included
     /// ([`attachments::resend`]). `None` if the chat isn't loaded.
@@ -2730,8 +2779,12 @@ impl Engine {
                     &self.artifact_types,
                     self.rooms.prompt(chat),
                 ));
+                let live = self.live.get(chat)?;
+                // On-demand plugins' tools count once loaded.
+                let loaded = chat_prompt.on_demand.loaded_from(&live.entries, |e| live.sent.get(&e.id).and_then(|s| s.text.clone()));
+                let specs = chat_prompt.on_demand.specs(turn::specs(&self.tools), &loaded);
                 let messages = self.sent_history(chat, &prompt, settings.effective.image_quality.value)?;
-                (u64::try_from(plan.raw_tokens(&messages, &turn::specs(&self.tools))).unwrap_or(u64::MAX), true)
+                (u64::try_from(plan.raw_tokens(&messages, &specs)).unwrap_or(u64::MAX), true)
             }
         };
         let live = self.live.get(chat)?;

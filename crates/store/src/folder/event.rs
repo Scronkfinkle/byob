@@ -116,6 +116,12 @@ pub(crate) enum Event {
         m: u32,
         undone: bool,
     },
+    /// What the model is sent for the message, replaced.
+    MessageModel {
+        m: u32,
+        #[serde(default, deserialize_with = "lenient_text")]
+        model: Option<String>,
+    },
     /// Message `from` and every later one removed.
     MessagesDeleted {
         from: u32,
