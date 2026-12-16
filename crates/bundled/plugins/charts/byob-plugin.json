@@ -5,7 +5,7 @@
   "description": "Charts of numbers: the make_chart tool, chart artifacts (.chart.json specs, checked before saving) and the native chart renderer.",
   "icon": "chart-column",
   "load": "on_demand",
-  "summary": "charts of numbers (bar, line, pie, scatter …) as chart artifacts",
+  "summary": "graphs, plots and charts of numbers (bar, line, pie, scatter …) drawn in the chat, no code needed",
   "load_when": ["bar chart", "line chart", "pie chart", "scatter plot"],
   "tools": [
     { "native": "make_chart" }

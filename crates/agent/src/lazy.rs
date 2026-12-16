@@ -118,7 +118,7 @@ impl Catalog {
             .map(|p| if p.tools.is_empty() { format!("- {}: {}", p.id, p.summary) } else { format!("- {}: {} ({})", p.id, p.summary, p.tools.join(", ")) })
             .collect();
         format!(
-            "More tools, loaded on demand. When a request needs one of these, first call {TOOL} with its name (e.g. {TOOL} {{\"name\": \"{}\"}}): its tools work from your next step and stay for the rest of the chat. Don't call them before loading.\n{}",
+            "More tools, loaded on demand. When a request needs one of these, first call {TOOL} with its name (e.g. {TOOL} {{\"name\": \"{}\"}}): its tools work from your next step and stay for the rest of the chat. Don't call them before loading. For a job one of these covers, load it rather than writing code for it.\n{}",
             self.0[0].id,
             lines.join("\n")
         )
